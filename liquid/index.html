@@ -1,0 +1,79 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#06111d">
+  <meta name="description" content="MASSIVE ENGINE 3.0 P2 — WebGPU優先・WebGL2フォールバック。何もない空間に浮かぶ水を触れるインタラクティブ液体デモ。">
+  <meta property="og:title" content="MASSIVE ENGINE — Floating Liquid">
+  <meta property="og:description" content="何もない空間に浮かぶ水を、ブラウザで開いてすぐ触れる3Dデモ。WebGPU優先、WebGL2自動フォールバック。">
+  <meta property="og:type" content="website">
+  <title>MASSIVE ENGINE — Floating Liquid</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%2306111d'/%3E%3Cpath d='M8 38c8-8 16 8 24 0s16 8 24 0' fill='none' stroke='%2338dfff' stroke-width='5' stroke-linecap='round'/%3E%3Cpath d='M32 8c7 10 11 15 11 21a11 11 0 1 1-22 0c0-6 4-11 11-21z' fill='%231b7fbf'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="../assets/liquid.css">
+</head>
+<body>
+  <main id="app">
+    <div id="stage" aria-label="MASSIVE ENGINE 液体デモ"></div>
+
+    <header class="hud hud-top">
+      <div class="brand">
+        <div class="brand-mark" aria-hidden="true">M</div>
+        <div>
+          <p class="eyebrow">MASSIVE ENGINE 3.0 · P2 WEBGPU BACKEND</p>
+          <h1>Floating Liquid</h1>
+        </div>
+      </div>
+      <nav class="links" aria-label="関連ページ">
+        <a href="../">トップ</a>
+        <a href="../examples/webgpu-demo.html">WebGPU比較</a>
+        <a href="../examples/physics-demo.html">物理デモ</a>
+        <a href="../docs/API.md">API</a>
+      </nav>
+    </header>
+
+    <section class="status-card" aria-live="polite">
+      <span id="backend-badge" class="badge">STARTING</span>
+      <span id="fps">-- FPS</span>
+      <span id="status-text">エンジンを起動しています…</span>
+    </section>
+
+    <section class="hint" id="hint">
+      <strong>浮かぶ水をドラッグ</strong><span>何もない空間で波紋が広がります。</span>
+    </section>
+
+    <section class="controls" aria-label="デモ操作">
+      <div class="segmented" role="group" aria-label="操作モード">
+        <button id="mode-liquid" class="active" type="button">液体を触る</button>
+        <button id="mode-camera" type="button">視点を回す</button>
+      </div>
+      <button id="drop-ball" type="button">球を落とす</button>
+      <button id="droplets" class="toggle active" type="button" aria-pressed="true">周りの水滴</button>
+      <label class="slider-label" for="strength">波の強さ
+        <input id="strength" type="range" min="40" max="180" value="100">
+      </label>
+      <button id="reset" type="button">リセット</button>
+      <button id="fullscreen" type="button">全画面</button>
+    </section>
+
+    <div id="loading" class="loading" role="status">
+      <div class="drop" aria-hidden="true"></div>
+      <strong>LIQUID LOADING</strong>
+      <span id="loading-detail">WebGPUを優先して起動しています。使えない環境ではWebGL2へ切り替えます。</span>
+    </div>
+    <div id="error" class="error" hidden></div>
+  </main>
+  <script src="../massive-engine.js"></script>
+  <script src="../assets/liquid.js"></script>
+  <script>
+    setTimeout(function () {
+      if (!window.__massiveLiquidBootStarted) {
+        document.getElementById('loading').hidden = true;
+        var box = document.getElementById('error');
+        box.hidden = false;
+        box.textContent = 'エンジンファイルを読み込めませんでした。ZIPの中身すべてが同じ場所にあるか確認してください。';
+      }
+    }, 800);
+  </script>
+</body>
+</html>

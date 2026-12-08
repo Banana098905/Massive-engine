@@ -6,19 +6,29 @@
 
 1. ZIPを展開する。
 2. 展開した中身をリポジトリ直下へコピーする（フォルダごとではなく、中身を入れる）。
-3. `index.html`、`.nojekyll`、`assets/`、`dist/` がリポジトリ直下にあることを確認する。
+3. `index.html`、`liquid/`、`.nojekyll`、`assets/`、`dist/` がリポジトリ直下にあることを確認する。
 4. コミットして `main` ブランチへpushする。
 5. GitHubの **Settings → Pages → Build and deployment** で、Sourceを **Deploy from a branch**、Branchを **main / (root)** にして保存する。
-6. 数分後、公開URLを開く。トップで液体デモがすぐ始まれば成功。
+6. 数分後、公開URLを開く。トップページが表示され、そこから各デモへ移動できれば成功。
 
-## 動作
+## URL構成
+
+- トップページ: `/`
+- 液体デモ: `/liquid/`
+- 物理デモ: `/examples/physics-demo.html`
+- オープンワールド: `/examples/open-world-demo.html`
+- 地形編集: `/examples/terrain-edit-demo.html`
+- WebGPU: `/examples/webgpu-demo.html`
+- API: `/docs/API.md`
+
+投稿では、紹介したいデモやページのURLを直接貼る。トップページの各カードにもURLコピーボタンがある。
+
+## 液体デモの動作
 
 - WebGPU対応環境: WebGPUバックエンドで描画
 - WebGPU非対応・初期化失敗環境: 新しいcanvasでWebGL2へ自動フォールバック
 - 何もない空間に浮かぶ水をドラッグ: 波紋
 - 球を落とす: 着水で波紋と水しぶき
-- 3Dレバー: 左右ドラッグ／クリックでPOWERを切り替え、カチッという音とスナップ動作付き
-- 3Dボタン: DROP／WAVE／RESET、つまみで波の強さを調整
 - 視点を回す: OrbitControlsへ切り替え
 
 ## ローカル確認

@@ -4,75 +4,153 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="theme-color" content="#06111d">
-  <meta name="description" content="MASSIVE ENGINE 3.0 P2 — WebGPU優先・WebGL2フォールバック。何もない空間に浮かぶ水と、3Dレバー・ボタンを触れるインタラクティブデモ。">
-  <meta property="og:title" content="MASSIVE ENGINE — Floating Liquid">
-  <meta property="og:description" content="浮かぶ水と3Dレバー・ボタンを、ブラウザで開いてすぐ触れるデモ。WebGPU優先、WebGL2自動フォールバック。">
+  <meta name="description" content="MASSIVE ENGINE 3.0 P2 — ブラウザで動く独自3Dエンジン。液体、物理、オープンワールド、WebGPUなどのデモとドキュメントへの入口。">
+  <meta property="og:title" content="MASSIVE ENGINE">
+  <meta property="og:description" content="ブラウザで動く独自3Dエンジン。触れるデモと技術ドキュメントへの入口。">
   <meta property="og:type" content="website">
-  <title>MASSIVE ENGINE — Floating Liquid</title>
-  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%2306111d'/%3E%3Cpath d='M8 38c8-8 16 8 24 0s16 8 24 0' fill='none' stroke='%2338dfff' stroke-width='5' stroke-linecap='round'/%3E%3Cpath d='M32 8c7 10 11 15 11 21a11 11 0 1 1-22 0c0-6 4-11 11-21z' fill='%231b7fbf'/%3E%3C/svg%3E">
-  <link rel="stylesheet" href="./assets/liquid.css">
+  <title>MASSIVE ENGINE — 3D Engine Hub</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%2306111d'/%3E%3Cpath d='M14 44V20l18 16 18-16v24' fill='none' stroke='%2338dfff' stroke-width='6' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="./assets/home.css">
 </head>
 <body>
-  <main id="app">
-    <div id="stage" aria-label="MASSIVE ENGINE 液体デモ"></div>
+  <header>
+    <div class="wrap nav">
+      <a class="brand" href="./" aria-label="MASSIVE ENGINE トップ"><span class="mark">M</span><span>MASSIVE ENGINE</span></a>
+      <nav class="nav-links" aria-label="主要ページ">
+        <a href="./liquid/">液体デモ</a>
+        <a href="#demos">デモ一覧</a>
+        <a href="#docs">ドキュメント</a>
+        <a href="https://banana098905.github.io/3D/studio/">STUDIO</a>
+      </nav>
+    </div>
+  </header>
 
-    <header class="hud hud-top">
-      <div class="brand">
-        <div class="brand-mark" aria-hidden="true">M</div>
-        <div>
-          <p class="eyebrow">MASSIVE ENGINE 3.0 · P2 WEBGPU BACKEND</p>
-          <h1>Floating Liquid</h1>
+  <main class="wrap">
+    <section class="hero">
+      <div>
+        <p class="eyebrow">MASSIVE ENGINE 3.0 · P2 WEBGPU BACKEND</p>
+        <h1>Build worlds<span>in the browser.</span></h1>
+        <p class="lead">AIと作る、Webの独自3Dエンジン。描画、物理、ワールド管理、ポストプロセスまでをブラウザで動かし、触れるデモとして公開しています。</p>
+        <div class="actions">
+          <a class="button primary" href="./liquid/">浮かぶ水を触る</a>
+          <a class="button" href="#demos">デモを見る</a>
+          <a class="button" href="./docs/API.md">APIを読む</a>
         </div>
       </div>
-      <nav class="links" aria-label="関連ページ">
-        <a href="./examples/webgpu-demo.html">WebGPU比較</a>
-        <a href="./examples/physics-demo.html">物理デモ</a>
-        <a href="./docs/API.md">API</a>
-      </nav>
-    </header>
-
-    <section class="status-card" aria-live="polite">
-      <span id="backend-badge" class="badge">STARTING</span>
-      <span id="fps">-- FPS</span>
-      <span id="status-text">エンジンを起動しています…</span>
+      <article class="hero-card" aria-label="注目の液体デモ">
+        <div class="orb" aria-hidden="true"></div>
+        <div class="hero-card-content">
+          <div>
+            <h2>Floating Liquid</h2>
+            <p>何もない空間に浮かぶ水をドラッグして波紋を作る、最初の入口デモ。</p>
+          </div>
+          <span class="path">/liquid/</span>
+        </div>
+      </article>
     </section>
 
-    <section class="hint" id="hint">
-      <strong>水と3Dレバーを触る</strong><span>右下のボタンやつまみも操作できます。</span>
-    </section>
-
-    <section class="controls" aria-label="デモ操作">
-      <div class="segmented" role="group" aria-label="操作モード">
-        <button id="mode-liquid" class="active" type="button">液体を触る</button>
-        <button id="mode-camera" type="button">視点を回す</button>
+    <section class="section" id="demos">
+      <div class="section-head">
+        <div>
+          <h2>触れるデモ</h2>
+          <p>投稿では、紹介したいデモのURLをそのまま貼れる形にしています。各カードからURLもコピーできます。</p>
+        </div>
+        <div class="tools">
+          <input class="search" id="demo-search" type="search" placeholder="デモを検索" aria-label="デモを検索">
+          <button class="filter active" type="button" data-filter="all">すべて</button>
+          <button class="filter" type="button" data-filter="physics">物理</button>
+          <button class="filter" type="button" data-filter="world">ワールド</button>
+          <button class="filter" type="button" data-filter="render">描画</button>
+          <button class="filter" type="button" data-filter="game">ゲーム</button>
+        </div>
       </div>
-      <button id="drop-ball" type="button">球を落とす</button>
-      <button id="droplets" class="toggle active" type="button" aria-pressed="true">周りの水滴</button>
-      <label class="slider-label" for="strength">波の強さ
-        <input id="strength" type="range" min="40" max="180" value="100">
-      </label>
-      <button id="reset" type="button">リセット</button>
-      <button id="fullscreen" type="button">全画面</button>
+
+      <div class="grid">
+        <article class="card" data-category="render physics" style="--glow:rgba(56,223,255,.34)">
+          <span class="tag">FEATURED</span><h3>Floating Liquid</h3>
+          <p>浮かぶ水をドラッグして波紋と水しぶきを作る液体デモ。WebGPU優先、WebGL2へ自動フォールバック。</p>
+          <div class="card-footer"><a class="open" href="./liquid/">開く</a><button class="copy" type="button" data-copy-path="liquid/">URLコピー</button></div>
+        </article>
+        <article class="card" data-category="physics" style="--glow:rgba(46,230,168,.28)">
+          <span class="tag">PHYSICS</span><h3>Physics Demo</h3>
+          <p>衝突と物理演算の基本を確認できるデモ。物体同士の相互作用を見る入口。</p>
+          <div class="card-footer"><a class="open" href="./examples/physics-demo.html">開く</a><button class="copy" type="button" data-copy-path="examples/physics-demo.html">URLコピー</button></div>
+        </article>
+        <article class="card" data-category="world" style="--glow:rgba(139,92,246,.3)">
+          <span class="tag">OPEN WORLD</span><h3>Open World</h3>
+          <p>ワールドストリーミングで広い空間を扱うためのデモ。地形とチャンク管理の方向性。</p>
+          <div class="card-footer"><a class="open" href="./examples/open-world-demo.html">開く</a><button class="copy" type="button" data-copy-path="examples/open-world-demo.html">URLコピー</button></div>
+        </article>
+        <article class="card" data-category="world" style="--glow:rgba(34,197,94,.26)">
+          <span class="tag">TERRAIN</span><h3>Terrain Edit</h3>
+          <p>地形を編集できるデモ。ワールド制作と地形生成をつなぐための実験場。</p>
+          <div class="card-footer"><a class="open" href="./examples/terrain-edit-demo.html">開く</a><button class="copy" type="button" data-copy-path="examples/terrain-edit-demo.html">URLコピー</button></div>
+        </article>
+        <article class="card" data-category="render" style="--glow:rgba(59,130,246,.32)">
+          <span class="tag">WEBGPU</span><h3>WebGPU Backend</h3>
+          <p>P2で追加したWebGPUバックエンドの確認デモ。WebGL2との共存を前提にした描画基盤。</p>
+          <div class="card-footer"><a class="open" href="./examples/webgpu-demo.html">開く</a><button class="copy" type="button" data-copy-path="examples/webgpu-demo.html">URLコピー</button></div>
+        </article>
+        <article class="card" data-category="render" style="--glow:rgba(236,72,153,.26)">
+          <span class="tag">POST PROCESS</span><h3>Post Processing</h3>
+          <p>描画後の画面効果を扱うポストプロセスのデモ。見た目の品質を上げるための層。</p>
+          <div class="card-footer"><a class="open" href="./examples/postprocess-demo.html">開く</a><button class="copy" type="button" data-copy-path="examples/postprocess-demo.html">URLコピー</button></div>
+        </article>
+        <article class="card" data-category="render world" style="--glow:rgba(250,204,21,.24)">
+          <span class="tag">ENVIRONMENT</span><h3>Environment</h3>
+          <p>太陽、空、ライティングなどの環境表現を確認するデモ。</p>
+          <div class="card-footer"><a class="open" href="./examples/environment-demo.html">開く</a><button class="copy" type="button" data-copy-path="examples/environment-demo.html">URLコピー</button></div>
+        </article>
+        <article class="card" data-category="physics game" style="--glow:rgba(249,115,22,.28)">
+          <span class="tag">CONSTRAINT</span><h3>Hinge Tree</h3>
+          <p>ヒンジ拘束を使った接続と揺れのデモ。機械や関節表現への入口。</p>
+          <div class="card-footer"><a class="open" href="./examples/hinge-tree-demo.html">開く</a><button class="copy" type="button" data-copy-path="examples/hinge-tree-demo.html">URLコピー</button></div>
+        </article>
+        <article class="card" data-category="world game" style="--glow:rgba(20,184,166,.28)">
+          <span class="tag">VOXEL</span><h3>Voxel World</h3>
+          <p>ボクセル統合のデモ。ブロック状のワールド構築とレイキャストの実験。</p>
+          <div class="card-footer"><a class="open" href="./examples/voxel-demo.html">開く</a><button class="copy" type="button" data-copy-path="examples/voxel-demo.html">URLコピー</button></div>
+        </article>
+        <article class="card" data-category="game" style="--glow:rgba(168,85,247,.3)">
+          <span class="tag">GAME</span><h3>Game Sample</h3>
+          <p>シーン、入力、アイテムなどを組み合わせたゲームサンプル。</p>
+          <div class="card-footer"><a class="open" href="./examples/game-sample.html">開く</a><button class="copy" type="button" data-copy-path="examples/game-sample.html">URLコピー</button></div>
+        </article>
+        <article class="card" data-category="world" style="--glow:rgba(14,165,233,.3)">
+          <span class="tag">LARGE WORLD</span><h3>Large World</h3>
+          <p>大規模ワールド探索のデモ。広い空間での描画と管理を確認する。</p>
+          <div class="card-footer"><a class="open" href="./examples/large-world-demo.html">開く</a><button class="copy" type="button" data-copy-path="examples/large-world-demo.html">URLコピー</button></div>
+        </article>
+        <article class="card" data-category="render game" style="--glow:rgba(244,114,182,.24)">
+          <span class="tag">CORE</span><h3>Core Modules</h3>
+          <p>Core、Geometry、IK、Occlusionなど、エンジン内部モジュールの確認デモ。</p>
+          <div class="card-footer"><a class="open" href="./examples/core-modules-demo.html">開く</a><button class="copy" type="button" data-copy-path="examples/core-modules-demo.html">URLコピー</button></div>
+        </article>
+      </div>
     </section>
 
-    <div id="loading" class="loading" role="status">
-      <div class="drop" aria-hidden="true"></div>
-      <strong>LIQUID LOADING</strong>
-      <span id="loading-detail">WebGPUを優先して起動しています。使えない環境ではWebGL2へ切り替えます。</span>
-    </div>
-    <div id="error" class="error" hidden></div>
+    <section class="section" id="docs">
+      <div class="section-head">
+        <div><h2>ドキュメント</h2><p>仕組みを読みたい人向けの入口。デモで触って、気になったらここへ。</p></div>
+      </div>
+      <div class="docs">
+        <a class="doc" href="./docs/API.md"><strong>API Reference</strong><span>エンジンの主要APIと使い方。</span></a>
+        <a class="doc" href="./docs/FEATURES.md"><strong>Features</strong><span>実装済み機能と方向性。</span></a>
+        <a class="doc" href="./docs/LIMITATIONS.md"><strong>Limitations</strong><span>現在の制約と未検証範囲。</span></a>
+        <a class="doc" href="./docs/GAME_API.md"><strong>Game API</strong><span>ゲーム制作向けAPIの入口。</span></a>
+      </div>
+    </section>
+
+    <section class="section">
+      <div class="note"><strong>投稿用URLの考え方：</strong>トップは全体の入口、液体は <span class="path">/liquid/</span>、物理は <span class="path">/examples/physics-demo.html</span> のように、紹介したい場所へ直接つながるURLを毎回貼る形にしています。</div>
+    </section>
   </main>
-  <script src="./massive-engine.js"></script>
-  <script src="./assets/liquid.js"></script>
-  <script>
-    setTimeout(function () {
-      if (!window.__massiveLiquidBootStarted) {
-        document.getElementById('loading').hidden = true;
-        var box = document.getElementById('error');
-        box.hidden = false;
-        box.textContent = 'エンジンファイルを読み込めませんでした。ZIPの中身すべてが同じ場所にあるか確認してください。';
-      }
-    }, 800);
-  </script>
+
+  <footer class="wrap">
+    <span>MASSIVE ENGINE 3.0 P2</span>
+    <span>WebGPU優先 · WebGL2フォールバック · ブラウザで動作</span>
+  </footer>
+  <div class="toast" id="toast" role="status" aria-live="polite"></div>
+  <script src="./assets/home.js"></script>
 </body>
 </html>
