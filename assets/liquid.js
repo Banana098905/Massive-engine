@@ -9,7 +9,7 @@ const fpsLabel = $('fps');
 const statusText = $('status-text');
 const hint = $('hint');
 
-const POOL = { width: 14, depth: 9, cols: 88, rows: 56 };
+const POOL = { radius: 6.2, width: 12.4, depth: 12.4, cols: 88, rows: 88 };
 const CELL_X = POOL.width / POOL.cols;
 const CELL_Z = POOL.depth / POOL.rows;
 const VERTS_X = POOL.cols + 1;
@@ -18,7 +18,7 @@ const VERTS_Z = POOL.rows + 1;
 let engine = null;
 let canvas = null;
 let mode = 'liquid';
-let rainEnabled = true;
+let dropletsEnabled = true;
 let strength = 1;
 let liquidGeometry = null;
 let current = new Float32Array(VERTS_X * VERTS_Z);
@@ -27,9 +27,12 @@ let next = new Float32Array(VERTS_X * VERTS_Z);
 let floaters = [];
 let particles = [];
 let particleMesh = null;
-let rings = [];
+let liquidGroup = null;
+let liquidVertices = [];
+let dropletMesh = null;
+let droplets = [];
+let liquidBobY = 0;
 let accumulator = 0;
-let rainTimer = 0;
 let elapsed = 0;
 let ready = false;
 let pointerDown = false;
@@ -44,44 +47,54 @@ function showError(error) {
   errorBox.textContent = '起動できませんでした。WebGPUまたはWebGL2に対応したブラウザで開いてください。詳細: ' + (error && error.message ? error.message : String(error));
 }
 
-function addBox(size, position, color, options = {}) {
-  const mesh = new ME.Mesh(
-    ME.Geometry.box(size[0], size[1], size[2]),
-    new ME.Material({ color, opacity: options.opacity ?? 1, transparent: (options.opacity ?? 1) < 1, emissive: options.emissive ?? 0x000000, specular: options.specular ?? 0.25, shininess: 42, depthWrite: options.depthWrite ?? true })
-  );
-  mesh.setPosition(position[0], position[1], position[2]);
-  if (options.rotation) mesh.setRotationEuler(options.rotation[0], options.rotation[1], options.rotation[2]);
-  engine.add(mesh);
-  return mesh;
+function createLiquidGeometry() {
+  const rings = 46;
+  const sectors = 128;
+  const positions = [];
+  const normals = [];
+  const colors = [];
+  const uvs = [];
+  const indices = [];
+  liquidVertices = [];
+
+  for (const side of [1, -1]) {
+    const base = positions.length / 3;
+    for (let ring = 0; ring <= rings; ring++) {
+      const radius = POOL.radius * ring / rings;
+      for (let sector = 0; sector <= sectors; sector++) {
+        const angle = sector / sectors * Math.PI * 2;
+        const x = Math.cos(angle) * radius;
+        const z = Math.sin(angle) * radius;
+        positions.push(x, 0, z);
+        normals.push(0, side, 0);
+        colors.push(0.03, 0.42, 0.72);
+        uvs.push(x / POOL.width + 0.5, z / POOL.depth + 0.5);
+        liquidVertices.push({ x, z, radius, side });
+      }
+    }
+    const stride = sectors + 1;
+    for (let ring = 0; ring < rings; ring++) {
+      for (let sector = 0; sector < sectors; sector++) {
+        const a = base + ring * stride + sector;
+        const b = a + 1;
+        const c = a + stride;
+        const d = c + 1;
+        if (side > 0) indices.push(a, c, b, b, c, d);
+        else indices.push(a, b, c, b, d, c);
+      }
+    }
+  }
+  return new ME.Geometry({ name: 'floating-liquid', positions, normals, colors, uvs, indices });
 }
 
-function createLiquidGeometry() {
-  const positions = new Float32Array(VERTS_X * VERTS_Z * 3);
-  const normals = new Float32Array(VERTS_X * VERTS_Z * 3);
-  const colors = new Float32Array(VERTS_X * VERTS_Z * 3);
-  const uvs = new Float32Array(VERTS_X * VERTS_Z * 2);
-  const indices = [];
-  for (let z = 0; z < VERTS_Z; z++) {
-    for (let x = 0; x < VERTS_X; x++) {
-      const i = z * VERTS_X + x;
-      positions[i * 3] = (x / POOL.cols - 0.5) * POOL.width;
-      positions[i * 3 + 1] = 0;
-      positions[i * 3 + 2] = (z / POOL.rows - 0.5) * POOL.depth;
-      normals[i * 3 + 1] = 1;
-      colors[i * 3] = 0.03; colors[i * 3 + 1] = 0.42; colors[i * 3 + 2] = 0.72;
-      uvs[i * 2] = x / POOL.cols; uvs[i * 2 + 1] = 1 - z / POOL.rows;
-    }
-  }
-  for (let z = 0; z < POOL.rows; z++) {
-    for (let x = 0; x < POOL.cols; x++) {
-      const a = z * VERTS_X + x, b = a + 1, c = a + VERTS_X, d = c + 1;
-      indices.push(a, c, b, b, c, d);
-    }
-  }
-  return new ME.Geometry({ name: 'interactive-liquid', positions, normals, colors, uvs, indices });
+function surfaceHeight(x, z) {
+  const r2 = (x * x + z * z) / (POOL.radius * POOL.radius);
+  if (r2 > 1) return liquidBobY;
+  return liquidBobY + heightAt(x, z) + 0.3 * (1 - r2);
 }
 
 function heightAt(x, z) {
+  if (x * x + z * z > POOL.radius * POOL.radius) return 0;
   const gx = Math.max(0, Math.min(POOL.cols, (x / POOL.width + 0.5) * POOL.cols));
   const gz = Math.max(0, Math.min(POOL.rows, (z / POOL.depth + 0.5) * POOL.rows));
   const x0 = Math.floor(gx), z0 = Math.floor(gz);
@@ -93,7 +106,7 @@ function heightAt(x, z) {
 }
 
 function disturb(x, z, radius = 0.55, amount = -0.16) {
-  if (x < -POOL.width / 2 || x > POOL.width / 2 || z < -POOL.depth / 2 || z > POOL.depth / 2) return;
+  if (x * x + z * z > POOL.radius * POOL.radius) return;
   const cx = (x / POOL.width + 0.5) * POOL.cols;
   const cz = (z / POOL.depth + 0.5) * POOL.rows;
   const rx = Math.max(1, radius / CELL_X), rz = Math.max(1, radius / CELL_Z);
@@ -103,7 +116,9 @@ function disturb(x, z, radius = 0.55, amount = -0.16) {
     for (let ix = x0; ix <= x1; ix++) {
       const dx = (ix - cx) / rx, dz = (iz - cz) / rz;
       const d2 = dx * dx + dz * dz;
-      if (d2 < 1) current[iz * VERTS_X + ix] += amount * Math.cos(d2 * Math.PI * 0.5) ** 2;
+      const wx = (ix / POOL.cols - 0.5) * POOL.width;
+      const wz = (iz / POOL.rows - 0.5) * POOL.depth;
+      if (d2 < 1 && wx * wx + wz * wz < POOL.radius * POOL.radius) current[iz * VERTS_X + ix] += amount * Math.cos(d2 * Math.PI * 0.5) ** 2;
     }
   }
 }
@@ -114,6 +129,9 @@ function stepLiquid() {
     const row = z * VERTS_X;
     for (let x = 1; x < POOL.cols; x++) {
       const i = row + x;
+      const wx = (x / POOL.cols - 0.5) * POOL.width;
+      const wz = (z / POOL.rows - 0.5) * POOL.depth;
+      if (wx * wx + wz * wz >= POOL.radius * POOL.radius * 0.985) continue;
       next[i] = ((current[i - 1] + current[i + 1] + current[i - VERTS_X] + current[i + VERTS_X]) * 0.5 - previous[i]) * damping;
     }
   }
@@ -128,21 +146,32 @@ function updateLiquidGeometry() {
   const p = liquidGeometry.positions;
   const n = liquidGeometry.normals;
   const c = liquidGeometry.colors;
-  for (let z = 0; z < VERTS_Z; z++) {
-    for (let x = 0; x < VERTS_X; x++) {
-      const i = z * VERTS_X + x;
-      const h = current[i];
-      p[i * 3 + 1] = h;
-      const hx = current[z * VERTS_X + Math.min(POOL.cols, x + 1)] - current[z * VERTS_X + Math.max(0, x - 1)];
-      const hz = current[Math.min(POOL.rows, z + 1) * VERTS_X + x] - current[Math.max(0, z - 1) * VERTS_X + x];
-      const nx = -hx / (CELL_X * 2), nz = -hz / (CELL_Z * 2);
-      const inv = 1 / Math.hypot(nx, 1, nz);
-      n[i * 3] = nx * inv; n[i * 3 + 1] = inv; n[i * 3 + 2] = nz * inv;
-      const glow = Math.max(0, Math.min(1, 0.45 + h * 1.7 + Math.abs(hx + hz) * 1.4));
-      c[i * 3] = 0.015 + glow * 0.08;
-      c[i * 3 + 1] = 0.28 + glow * 0.48;
-      c[i * 3 + 2] = 0.58 + glow * 0.42;
-    }
+  for (let i = 0; i < liquidVertices.length; i++) {
+    const v = liquidVertices[i];
+    const r2 = (v.radius * v.radius) / (POOL.radius * POOL.radius);
+    const wave = heightAt(v.x, v.z);
+    p[i * 3 + 1] = v.side > 0
+      ? wave + 0.3 * (1 - r2)
+      : wave * 0.32 - 0.82 * (1 - r2);
+
+    const e = 0.18;
+    const hx = heightAt(v.x + e, v.z) - heightAt(v.x - e, v.z);
+    const hz = heightAt(v.x, v.z + e) - heightAt(v.x, v.z - e);
+    const domeX = -0.6 * v.x / (POOL.radius * POOL.radius);
+    const domeZ = -0.6 * v.z / (POOL.radius * POOL.radius);
+    let nx = -(hx / (e * 2) + domeX);
+    let nz = -(hz / (e * 2) + domeZ);
+    if (v.side < 0) { nx *= -0.35; nz *= -0.35; }
+    const inv = 1 / Math.hypot(nx, 1, nz);
+    n[i * 3] = nx * inv;
+    n[i * 3 + 1] = v.side * inv;
+    n[i * 3 + 2] = nz * inv;
+
+    const glow = Math.max(0, Math.min(1, 0.42 + wave * 1.8 + Math.abs(hx + hz) * 1.5 + (1 - r2) * 0.16));
+    const shade = v.side > 0 ? 1 : 0.42;
+    c[i * 3] = (0.012 + glow * 0.075) * shade;
+    c[i * 3 + 1] = (0.27 + glow * 0.5) * shade;
+    c[i * 3 + 2] = (0.56 + glow * 0.44) * shade;
   }
   liquidGeometry.needsUpdate({ bounds: false });
 }
@@ -198,7 +227,7 @@ function addFloater(x, z, y = 3.2, radius = 0.42) {
 
 function updateFloaters(dt) {
   for (const f of floaters) {
-    const surface = heightAt(f.x, f.z);
+    const surface = surfaceHeight(f.x, f.z);
     const targetY = surface + f.radius * 0.42;
     const submerged = f.y < surface + f.radius;
     if (submerged && !f.splashed && f.vy < -1.2) {
@@ -214,10 +243,14 @@ function updateFloaters(dt) {
     f.vx *= Math.exp(-dt * (submerged ? 0.65 : 0.03));
     f.vz *= Math.exp(-dt * (submerged ? 0.65 : 0.03));
     f.x += f.vx * dt; f.y += f.vy * dt; f.z += f.vz * dt;
-    const maxX = POOL.width / 2 - f.radius - 0.12;
-    const maxZ = POOL.depth / 2 - f.radius - 0.12;
-    if (Math.abs(f.x) > maxX) { f.x = Math.sign(f.x) * maxX; f.vx *= -0.55; }
-    if (Math.abs(f.z) > maxZ) { f.z = Math.sign(f.z) * maxZ; f.vz *= -0.55; }
+    const maxRadius = POOL.radius - f.radius - 0.12;
+    const distance = Math.hypot(f.x, f.z);
+    if (distance > maxRadius) {
+      const nx = f.x / distance, nz = f.z / distance;
+      f.x = nx * maxRadius; f.z = nz * maxRadius;
+      const radialVelocity = f.vx * nx + f.vz * nz;
+      if (radialVelocity > 0) { f.vx -= radialVelocity * nx * 1.55; f.vz -= radialVelocity * nz * 1.55; }
+    }
     f.spin += dt * (0.25 + Math.abs(f.vx + f.vz));
     f.mesh.setPosition(f.x, f.y, f.z);
     f.mesh.setRotationEuler(gz * 0.8, f.spin, -gx * 0.8);
@@ -225,65 +258,93 @@ function updateFloaters(dt) {
 }
 
 function buildScene() {
-  engine.setBackground(0x06111d);
-  const cyanLight = new ME.PointLight(0x38dfff, 2.4, 24); cyanLight.setPosition(-6, 5, 4); engine.add(cyanLight);
-  const violetLight = new ME.PointLight(0x7c5cff, 1.7, 22); violetLight.setPosition(7, 4, -5); engine.add(violetLight);
+  engine.setBackground(0x02070d);
+  const cyanLight = new ME.PointLight(0x38dfff, 2.8, 26); cyanLight.setPosition(-6, 5, 4); engine.add(cyanLight);
+  const violetLight = new ME.PointLight(0x7c5cff, 1.8, 24); violetLight.setPosition(7, 3, -5); engine.add(violetLight);
+  const underLight = new ME.PointLight(0x0ea5e9, 1.5, 18); underLight.setPosition(0, -5, 2); engine.add(underLight);
 
-  addBox([34, 0.25, 24], [0, -1.28, 0], 0x071827, { specular: 0.35 });
-  addBox([POOL.width + 0.8, 0.38, POOL.depth + 0.8], [0, -0.92, 0], 0x0a2a42, { specular: 0.55 });
-  const wall = { opacity: 0.48, specular: 0.9, depthWrite: false };
-  addBox([POOL.width + 0.7, 1.55, 0.34], [0, -0.05, -POOL.depth / 2 - 0.17], 0x155e83, wall);
-  addBox([POOL.width + 0.7, 1.55, 0.34], [0, -0.05, POOL.depth / 2 + 0.17], 0x155e83, wall);
-  addBox([0.34, 1.55, POOL.depth + 0.7], [-POOL.width / 2 - 0.17, -0.05, 0], 0x155e83, wall);
-  addBox([0.34, 1.55, POOL.depth + 0.7], [POOL.width / 2 + 0.17, -0.05, 0], 0x155e83, wall);
-  const rim = { emissive: 0x0b5f7a, specular: 0.8 };
-  addBox([POOL.width + 0.86, 0.09, 0.12], [0, 0.76, -POOL.depth / 2 - 0.17], 0x38dfff, rim);
-  addBox([POOL.width + 0.86, 0.09, 0.12], [0, 0.76, POOL.depth / 2 + 0.17], 0x38dfff, rim);
-  addBox([0.12, 0.09, POOL.depth + 0.86], [-POOL.width / 2 - 0.17, 0.76, 0], 0x38dfff, rim);
-  addBox([0.12, 0.09, POOL.depth + 0.86], [POOL.width / 2 + 0.17, 0.76, 0], 0x38dfff, rim);
-
+  liquidGroup = new ME.Group('FloatingLiquidGroup');
+  engine.add(liquidGroup);
   liquidGeometry = createLiquidGeometry();
   const liquid = new ME.Mesh(liquidGeometry, new ME.Material({
-    color: 0xffffff, vertexColors: true, opacity: 0.86, transparent: true,
-    specular: 1.15, shininess: 96, doubleSided: true, depthWrite: false
-  }), { name: 'InteractiveLiquid', frustumCulled: false, renderOrder: 2 });
-  engine.add(liquid);
+    color: 0xffffff, vertexColors: true, opacity: 0.88, transparent: true,
+    specular: 1.2, shininess: 110, doubleSided: true, depthWrite: false
+  }), { name: 'FloatingLiquid', frustumCulled: false, renderOrder: 2 });
+  liquidGroup.add(liquid);
 
-  for (let i = 0; i < 9; i++) {
-    const x = -11 + i * 2.75;
-    const h = 1.4 + (i % 4) * 0.75;
-    addBox([0.72, h, 0.72], [x, h / 2 - 1.05, -7.4 - (i % 2)], i % 3 ? 0x0d2c46 : 0x123f63, { emissive: i % 3 ? 0x000000 : 0x062b3d });
+  const edge = new ME.Mesh(
+    ME.Geometry.torus(POOL.radius, 0.085, 12, 128),
+    new ME.Material({ color: 0x38dfff, emissive: 0x075985, opacity: 0.72, transparent: true, specular: 1, shininess: 96, depthWrite: false })
+  );
+  edge.setScale(1, 0.58, 1);
+  liquidGroup.add(edge);
+
+  dropletMesh = new ME.InstancedMesh(
+    ME.Geometry.sphere(0.075, 12, 8),
+    new ME.Material({ color: 0xffffff, opacity: 0.82, transparent: true, emissive: 0x075985, specular: 1, shininess: 96, depthWrite: false }),
+    { capacity: 110, count: 110, frustumCulled: false }
+  );
+  droplets = Array.from({ length: 110 }, (_, i) => {
+    const angle = Math.random() * Math.PI * 2;
+    const radius = POOL.radius + 0.45 + Math.random() * 3.4;
+    return {
+      angle,
+      radius,
+      y: (Math.random() - 0.5) * 3.6,
+      speed: (0.025 + Math.random() * 0.075) * (i % 3 ? 1 : -1),
+      phase: Math.random() * Math.PI * 2,
+      scale: 0.45 + Math.random() * 1.5
+    };
+  });
+  droplets.forEach((d, i) => dropletMesh.setColorAt(i, 0.35, 0.78, 1));
+  engine.add(dropletMesh);
+
+  const dust = new ME.InstancedMesh(
+    ME.Geometry.sphere(0.025, 6, 4),
+    new ME.Material({ color: 0xbae6fd, opacity: 0.5, transparent: true, unlit: true, depthWrite: false }),
+    { capacity: 180, count: 180, frustumCulled: false }
+  );
+  for (let i = 0; i < 180; i++) {
+    const angle = Math.random() * Math.PI * 2;
+    const radius = 10 + Math.random() * 18;
+    const y = (Math.random() - 0.5) * 15;
+    const scale = 0.6 + Math.random() * 1.8;
+    dust.setTRSAt(i, [Math.cos(angle) * radius, y, Math.sin(angle) * radius], [0, 0, 0, 1], [scale, scale, scale]);
+    dust.setColorAt(i, 0.55, 0.78, 1);
   }
-  for (const [x, z, color] of [[-6.2, -3.1, 0xffd166], [5.8, -2.7, 0x7c5cff], [0.4, 3.25, 0x2ee6a8]]) {
-    const ring = new ME.Mesh(ME.Geometry.torus(0.72, 0.075, 14, 42), new ME.Material({ color, emissive: color, specular: 0.7, shininess: 64 }));
-    ring.setPosition(x, 1.15, z);
-    ring.setRotationEuler(Math.PI / 2.35, 0.25, 0);
-    engine.add(ring); rings.push(ring);
-  }
+  engine.add(dust);
 
   particleMesh = new ME.InstancedMesh(
     ME.Geometry.sphere(0.05, 10, 7),
-    new ME.Material({ color: 0xffffff, opacity: 0.88, transparent: true, emissive: 0x0b4f6e, specular: 0.9, depthWrite: false }),
+    new ME.Material({ color: 0xffffff, opacity: 0.9, transparent: true, emissive: 0x0b4f6e, specular: 0.9, depthWrite: false }),
     { capacity: 240, count: 0, frustumCulled: false }
   );
   engine.add(particleMesh);
 
-  addFloater(-3.7, -1.4, 0.35, 0.48);
-  addFloater(2.8, 1.5, 0.32, 0.4);
-  addFloater(4.7, -2.2, 0.3, 0.34);
-  addFloater(-1.2, 2.45, 0.3, 0.36);
-  disturb(-2.4, 0.4, 1.15, -0.28);
-  disturb(3.1, -1.2, 0.9, 0.2);
+  disturb(-2.1, 0.5, 1.15, -0.28);
+  disturb(2.7, -1.1, 0.9, 0.2);
+}
+
+function updateDroplets() {
+  if (!dropletMesh) return;
+  dropletMesh.visible = dropletsEnabled;
+  if (!dropletsEnabled) return;
+  droplets.forEach((d, i) => {
+    const angle = d.angle + elapsed * d.speed;
+    const y = d.y + Math.sin(elapsed * 0.65 + d.phase) * 0.28 + liquidBobY * 0.35;
+    dropletMesh.setTRSAt(i, [Math.cos(angle) * d.radius, y, Math.sin(angle) * d.radius], [0, 0, 0, 1], [d.scale, d.scale * 1.18, d.scale]);
+  });
+  dropletMesh.markInstancesDirty(0, droplets.length);
 }
 
 function pointerToPool(event) {
   const ray = engine.screenRay(event.clientX, event.clientY);
   if (Math.abs(ray.direction[1]) < 1e-6) return null;
-  const t = -ray.origin[1] / ray.direction[1];
+  const t = (liquidBobY - ray.origin[1]) / ray.direction[1];
   if (t < 0) return null;
   const x = ray.origin[0] + ray.direction[0] * t;
   const z = ray.origin[2] + ray.direction[2] * t;
-  if (Math.abs(x) > POOL.width / 2 || Math.abs(z) > POOL.depth / 2) return null;
+  if (x * x + z * z > POOL.radius * POOL.radius) return null;
   return { x, z };
 }
 
@@ -300,7 +361,7 @@ function attachPointer() {
     canvas.setPointerCapture(event.pointerId);
     lastPointerPoint = pointerToPool(event);
     touchLiquid(lastPointerPoint, -0.24, 0.72);
-    if (lastPointerPoint) spawnSplash(lastPointerPoint.x, heightAt(lastPointerPoint.x, lastPointerPoint.z), lastPointerPoint.z, 8, 0.45);
+    if (lastPointerPoint) spawnSplash(lastPointerPoint.x, surfaceHeight(lastPointerPoint.x, lastPointerPoint.z), lastPointerPoint.z, 8, 0.45);
   });
   canvas.addEventListener('pointermove', event => {
     if (mode !== 'liquid') return;
@@ -338,33 +399,22 @@ function attachPointer() {
 
 function update(dt) {
   elapsed += dt;
+  liquidBobY = Math.sin(elapsed * 0.72) * 0.16;
+  if (liquidGroup) liquidGroup.position[1] = liquidBobY;
   accumulator += Math.min(dt, 0.05);
   while (accumulator >= 1 / 60) {
     stepLiquid();
     accumulator -= 1 / 60;
   }
-  if (rainEnabled) {
-    rainTimer -= dt;
-    if (rainTimer <= 0) {
-      rainTimer = 0.16 + Math.random() * 0.28;
-      const x = (Math.random() - 0.5) * (POOL.width - 1.2);
-      const z = (Math.random() - 0.5) * (POOL.depth - 1.2);
-      disturb(x, z, 0.34, -0.11 * strength);
-      spawnSplash(x, heightAt(x, z), z, 3, 0.32);
-    }
-  }
   geometryTimer -= dt;
   if (geometryTimer <= 0) { updateLiquidGeometry(); geometryTimer = 1 / 30; }
   updateFloaters(Math.min(dt, 0.033));
   updateParticles(Math.min(dt, 0.033));
-  rings.forEach((ring, i) => {
-    ring.setRotationEuler(Math.PI / 2.35 + Math.sin(elapsed * 0.7 + i) * 0.12, elapsed * (0.22 + i * 0.05), 0.18);
-    ring.position[1] = 1.12 + Math.sin(elapsed * 1.1 + i * 1.7) * 0.12;
-  });
+  updateDroplets();
   if (!ready) {
     ready = true;
     loading.hidden = true;
-    setStatus(engine.backendName === 'webgpu' ? 'WebGPUで描画中。液体をドラッグできます。' : 'WebGL2で描画中。液体をドラッグできます。');
+    setStatus(engine.backendName === 'webgpu' ? 'WebGPUで描画中。浮かぶ水をドラッグできます。' : 'WebGL2で描画中。浮かぶ水をドラッグできます。');
   }
 }
 
@@ -375,12 +425,12 @@ async function startBackend(backend) {
   engine = new ME.Engine({
     canvas,
     backend,
-    background: 0x06111d,
+    background: 0x02070d,
     antialias: true,
     maxPixelRatio: 2,
     quality: 'high',
     shadows: false,
-    controls: { target: [0, -0.1, 0], distance: window.innerWidth < window.innerHeight ? 23 : 15.5, yaw: 0.62, pitch: 0.64, minDistance: 7, maxDistance: 32, minPitch: 0.18, maxPitch: 1.25 }
+    controls: { target: [0, -0.1, 0], distance: window.innerWidth < window.innerHeight ? 20 : 14.5, yaw: 0.62, pitch: 0.52, minDistance: 7, maxDistance: 32, minPitch: 0.18, maxPitch: 1.25 }
   });
   await engine.initializeAsync();
   engine.controls.enabled = mode === 'camera';
@@ -401,20 +451,22 @@ function setMode(nextMode) {
   $('mode-camera').classList.toggle('active', mode === 'camera');
   stage.classList.toggle('camera-mode', mode === 'camera');
   if (engine && engine.controls) engine.controls.enabled = mode === 'camera';
-  setStatus(mode === 'liquid' ? '液体モード：ドラッグで波紋を作れます。' : 'カメラモード：ドラッグで視点を回せます。');
+  setStatus(mode === 'liquid' ? '液体モード：浮かぶ水をドラッグで触れます。' : 'カメラモード：ドラッグで視点を回せます。');
 }
 
 $('mode-liquid').addEventListener('click', () => setMode('liquid'));
 $('mode-camera').addEventListener('click', () => setMode('camera'));
 $('drop-ball').addEventListener('click', () => {
-  const x = (Math.random() - 0.5) * 8;
-  const z = (Math.random() - 0.5) * 4.8;
+  const angle = Math.random() * Math.PI * 2;
+  const radius = Math.sqrt(Math.random()) * 3.7;
+  const x = Math.cos(angle) * radius;
+  const z = Math.sin(angle) * radius;
   addFloater(x, z, 4.2, 0.34 + Math.random() * 0.22);
 });
-$('rain').addEventListener('click', event => {
-  rainEnabled = !rainEnabled;
-  event.currentTarget.classList.toggle('active', rainEnabled);
-  event.currentTarget.setAttribute('aria-pressed', String(rainEnabled));
+$('droplets').addEventListener('click', event => {
+  dropletsEnabled = !dropletsEnabled;
+  event.currentTarget.classList.toggle('active', dropletsEnabled);
+  event.currentTarget.setAttribute('aria-pressed', String(dropletsEnabled));
 });
 $('strength').addEventListener('input', event => { strength = Number(event.target.value) / 100; });
 $('reset').addEventListener('click', () => {
