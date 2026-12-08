@@ -447,8 +447,8 @@ async function startBackend(backend, timeoutMs = 0) {
     backend,
     background: 0x02070d,
     antialias: true,
-    maxPixelRatio: 2,
-    quality: 'high',
+    maxPixelRatio: Math.min(window.innerWidth, window.innerHeight) < 700 ? 1.5 : 2,
+    quality: Math.min(window.innerWidth, window.innerHeight) < 700 ? 'medium' : 'high',
     shadows: false,
     onError: error => console.warn('MASSIVE ENGINE error:', error),
     controls: { target: [0, -0.1, 0], distance: window.innerWidth < window.innerHeight ? 20 : 14.5, yaw: 0.62, pitch: 0.52, minDistance: 7, maxDistance: 32, minPitch: 0.18, maxPitch: 1.25 }
