@@ -13,6 +13,8 @@
   <link rel="stylesheet" href="./assets/home.css">
 </head>
 <body>
+  <canvas class="site-3d" id="site-gears" aria-hidden="true"></canvas>
+  <div class="site-shade" aria-hidden="true"></div>
   <header>
     <div class="wrap nav">
       <a class="brand" href="./" aria-label="MASSIVE ENGINE トップ"><span class="mark">M</span><span>MASSIVE ENGINE</span></a>
@@ -37,19 +39,7 @@
           <a class="button" href="./docs/API.md">APIを読む</a>
         </div>
       </div>
-      <article class="hero-card" id="hero-3d-card" aria-label="注目の液体デモ">
-        <canvas class="hero-3d" id="hero-gears" aria-hidden="true"></canvas>
-        <div class="orb" aria-hidden="true"></div>
-        <div class="hero-shade" aria-hidden="true"></div>
-        <span class="hero-live">LIVE 3D</span>
-        <div class="hero-card-content">
-          <div>
-            <h2>Floating Liquid</h2>
-            <p>何もない空間に浮かぶ水をドラッグして波紋を作る、最初の入口デモ。</p>
-          </div>
-          <span class="path">/liquid/</span>
-        </div>
-      </article>
+      <div class="hero-space" aria-hidden="true"></div>
     </section>
 
     <section class="section" id="demos">
