@@ -58,10 +58,21 @@
     <div id="loading" class="loading" role="status">
       <div class="drop" aria-hidden="true"></div>
       <strong>LIQUID LOADING</strong>
-      <span>WebGPUを優先して起動しています。使えない環境ではWebGL2へ切り替えます。</span>
+      <span id="loading-detail">WebGPUを優先して起動しています。使えない環境ではWebGL2へ切り替えます。</span>
     </div>
     <div id="error" class="error" hidden></div>
   </main>
-  <script type="module" src="./assets/liquid.js"></script>
+  <script src="./massive-engine.js"></script>
+  <script src="./assets/liquid.js"></script>
+  <script>
+    setTimeout(function () {
+      if (!window.__massiveLiquidBootStarted) {
+        document.getElementById('loading').hidden = true;
+        var box = document.getElementById('error');
+        box.hidden = false;
+        box.textContent = 'エンジンファイルを読み込めませんでした。ZIPの中身すべてが同じ場所にあるか確認してください。';
+      }
+    }, 800);
+  </script>
 </body>
 </html>

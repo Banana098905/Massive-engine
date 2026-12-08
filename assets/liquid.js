@@ -1,4 +1,8 @@
-import * as ME from '../dist/massive-engine.esm.js';
+(() => {
+'use strict';
+const ME = window.MassiveEngine;
+if (!ME) throw new Error('MassiveEngine global is missing');
+window.__massiveLiquidBootStarted = true;
 
 const $ = id => document.getElementById(id);
 const stage = $('stage');
@@ -8,6 +12,7 @@ const backendBadge = $('backend-badge');
 const fpsLabel = $('fps');
 const statusText = $('status-text');
 const hint = $('hint');
+const loadingDetail = $('loading-detail');
 
 const POOL = { radius: 6.2, width: 12.4, depth: 12.4, cols: 88, rows: 88 };
 const CELL_X = POOL.width / POOL.cols;
@@ -40,12 +45,15 @@ let lastPointerPoint = null;
 let lastHoverAt = 0;
 let geometryTimer = 0;
 
-function setStatus(text) { statusText.textContent = text; }
+function setStatus(text) { statusText.textContent = text; if (!ready && loadingDetail) loadingDetail.textContent = text; }
 function showError(error) {
   loading.hidden = true;
   errorBox.hidden = false;
   errorBox.textContent = '起動できませんでした。WebGPUまたはWebGL2に対応したブラウザで開いてください。詳細: ' + (error && error.message ? error.message : String(error));
 }
+
+window.addEventListener('error', event => { if (!ready) showError(event.error || event.message); });
+window.addEventListener('unhandledrejection', event => { if (!ready) showError(event.reason); });
 
 function createLiquidGeometry() {
   const rings = 46;
@@ -411,14 +419,26 @@ function update(dt) {
   updateFloaters(Math.min(dt, 0.033));
   updateParticles(Math.min(dt, 0.033));
   updateDroplets();
-  if (!ready) {
-    ready = true;
-    loading.hidden = true;
-    setStatus(engine.backendName === 'webgpu' ? 'WebGPUで描画中。浮かぶ水をドラッグできます。' : 'WebGL2で描画中。浮かぶ水をドラッグできます。');
-  }
+  if (!ready) ready = true;
 }
 
-async function startBackend(backend) {
+function withTimeout(promise, ms, message) {
+  let timer;
+  return Promise.race([
+    promise,
+    new Promise((_, reject) => { timer = setTimeout(() => reject(new Error(message)), ms); })
+  ]).finally(() => clearTimeout(timer));
+}
+async function waitForReady(ms) {
+  const started = performance.now();
+  while ((!ready || !(engine.getStats().frames > 0)) && performance.now() - started < ms) {
+    await new Promise(resolve => setTimeout(resolve, 50));
+  }
+  if (!ready || !(engine.getStats().frames > 0)) throw new Error('最初のフレームが描画されませんでした');
+  loading.hidden = true;
+  setStatus(engine.backendName === 'webgpu' ? 'WebGPUで描画中。浮かぶ水をドラッグできます。' : 'WebGL2で描画中。浮かぶ水をドラッグできます。');
+}
+async function startBackend(backend, timeoutMs = 0) {
   canvas = document.createElement('canvas');
   canvas.setAttribute('aria-label', 'ドラッグで波紋を作れる3D液体');
   stage.replaceChildren(canvas);
@@ -430,9 +450,11 @@ async function startBackend(backend) {
     maxPixelRatio: 2,
     quality: 'high',
     shadows: false,
+    onError: error => console.warn('MASSIVE ENGINE error:', error),
     controls: { target: [0, -0.1, 0], distance: window.innerWidth < window.innerHeight ? 20 : 14.5, yaw: 0.62, pitch: 0.52, minDistance: 7, maxDistance: 32, minPitch: 0.18, maxPitch: 1.25 }
   });
-  await engine.initializeAsync();
+  if (timeoutMs) await withTimeout(engine.initializeAsync(), timeoutMs, 'WebGPU初期化がタイムアウトしました');
+  else await engine.initializeAsync();
   engine.controls.enabled = mode === 'camera';
   buildScene();
   attachPointer();
@@ -480,21 +502,28 @@ $('fullscreen').addEventListener('click', () => {
 });
 
 (async () => {
-  const canTryWebGPU = window.isSecureContext && 'gpu' in navigator;
+  const requested = new URLSearchParams(location.search).get('backend');
+  const canTryWebGPU = requested !== 'webgl2' && window.isSecureContext && 'gpu' in navigator;
   if (canTryWebGPU) {
     try {
-      await startBackend('webgpu');
+      setStatus('WebGPUを起動しています…');
+      await startBackend('webgpu', 4500);
+      await waitForReady(2500);
       return;
     } catch (error) {
       console.warn('WebGPU startup failed; falling back to WebGL2.', error);
       try { engine && engine.dispose(); } catch (_) {}
       engine = null;
-      setStatus('WebGPUを使えないため、WebGL2へ切り替えます…');
+      ready = false;
+      setStatus('WebGPUで開始できなかったため、WebGL2へ切り替えます…');
     }
   }
   try {
-    await startBackend('webgl2');
+    setStatus('WebGL2を起動しています…');
+    await startBackend('webgl2', 8000);
+    await waitForReady(3000);
   } catch (error) {
     showError(error);
   }
+})();
 })();
