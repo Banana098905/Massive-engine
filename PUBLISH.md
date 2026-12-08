@@ -13,7 +13,7 @@
 
 ## URL構成
 
-- トップページ: `/`
+- トップページ: `/`（右側のFloating Liquidカード内で、奥行きのある3D歯車が回転）
 - 液体デモ: `/liquid/`
 - 物理デモ: `/examples/physics-demo.html`
 - オープンワールド: `/examples/open-world-demo.html`

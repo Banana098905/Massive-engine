@@ -37,8 +37,11 @@
           <a class="button" href="./docs/API.md">APIを読む</a>
         </div>
       </div>
-      <article class="hero-card" aria-label="注目の液体デモ">
+      <article class="hero-card" id="hero-3d-card" aria-label="注目の液体デモ">
+        <canvas class="hero-3d" id="hero-gears" aria-hidden="true"></canvas>
         <div class="orb" aria-hidden="true"></div>
+        <div class="hero-shade" aria-hidden="true"></div>
+        <span class="hero-live">LIVE 3D</span>
         <div class="hero-card-content">
           <div>
             <h2>Floating Liquid</h2>
@@ -151,6 +154,8 @@
     <span>WebGPU優先 · WebGL2フォールバック · ブラウザで動作</span>
   </footer>
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
+  <script src="./dist/massive-engine.min.js"></script>
+  <script src="./assets/home-gears.js"></script>
   <script src="./assets/home.js"></script>
 </body>
 </html>
