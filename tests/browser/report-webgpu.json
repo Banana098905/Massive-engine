@@ -1,0 +1,14 @@
+{
+  "when": "2026-12-08T05:07:56.586Z",
+  "note": "Chromium + --enable-unsafe-webgpu (SwiftShader/Metal; not a real-GPU performance test)",
+  "pass": 1,
+  "fail": 0,
+  "results": [
+    {
+      "name": "デモ webgpu-demo.html（4 シーン + WebGL2 比較）",
+      "ok": true,
+      "ms": 7859,
+      "detail": "{\"backend\":\"webgpu\",\"ready\":true,\"scenes\":4,\"active\":\"triangle\"}"
+    }
+  ]
+}

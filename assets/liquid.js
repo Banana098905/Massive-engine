@@ -1,0 +1,448 @@
+import * as ME from '../dist/massive-engine.esm.js';
+
+const $ = id => document.getElementById(id);
+const stage = $('stage');
+const loading = $('loading');
+const errorBox = $('error');
+const backendBadge = $('backend-badge');
+const fpsLabel = $('fps');
+const statusText = $('status-text');
+const hint = $('hint');
+
+const POOL = { width: 14, depth: 9, cols: 88, rows: 56 };
+const CELL_X = POOL.width / POOL.cols;
+const CELL_Z = POOL.depth / POOL.rows;
+const VERTS_X = POOL.cols + 1;
+const VERTS_Z = POOL.rows + 1;
+
+let engine = null;
+let canvas = null;
+let mode = 'liquid';
+let rainEnabled = true;
+let strength = 1;
+let liquidGeometry = null;
+let current = new Float32Array(VERTS_X * VERTS_Z);
+let previous = new Float32Array(VERTS_X * VERTS_Z);
+let next = new Float32Array(VERTS_X * VERTS_Z);
+let floaters = [];
+let particles = [];
+let particleMesh = null;
+let rings = [];
+let accumulator = 0;
+let rainTimer = 0;
+let elapsed = 0;
+let ready = false;
+let pointerDown = false;
+let lastPointerPoint = null;
+let lastHoverAt = 0;
+let geometryTimer = 0;
+
+function setStatus(text) { statusText.textContent = text; }
+function showError(error) {
+  loading.hidden = true;
+  errorBox.hidden = false;
+  errorBox.textContent = '起動できませんでした。WebGPUまたはWebGL2に対応したブラウザで開いてください。詳細: ' + (error && error.message ? error.message : String(error));
+}
+
+function addBox(size, position, color, options = {}) {
+  const mesh = new ME.Mesh(
+    ME.Geometry.box(size[0], size[1], size[2]),
+    new ME.Material({ color, opacity: options.opacity ?? 1, transparent: (options.opacity ?? 1) < 1, emissive: options.emissive ?? 0x000000, specular: options.specular ?? 0.25, shininess: 42, depthWrite: options.depthWrite ?? true })
+  );
+  mesh.setPosition(position[0], position[1], position[2]);
+  if (options.rotation) mesh.setRotationEuler(options.rotation[0], options.rotation[1], options.rotation[2]);
+  engine.add(mesh);
+  return mesh;
+}
+
+function createLiquidGeometry() {
+  const positions = new Float32Array(VERTS_X * VERTS_Z * 3);
+  const normals = new Float32Array(VERTS_X * VERTS_Z * 3);
+  const colors = new Float32Array(VERTS_X * VERTS_Z * 3);
+  const uvs = new Float32Array(VERTS_X * VERTS_Z * 2);
+  const indices = [];
+  for (let z = 0; z < VERTS_Z; z++) {
+    for (let x = 0; x < VERTS_X; x++) {
+      const i = z * VERTS_X + x;
+      positions[i * 3] = (x / POOL.cols - 0.5) * POOL.width;
+      positions[i * 3 + 1] = 0;
+      positions[i * 3 + 2] = (z / POOL.rows - 0.5) * POOL.depth;
+      normals[i * 3 + 1] = 1;
+      colors[i * 3] = 0.03; colors[i * 3 + 1] = 0.42; colors[i * 3 + 2] = 0.72;
+      uvs[i * 2] = x / POOL.cols; uvs[i * 2 + 1] = 1 - z / POOL.rows;
+    }
+  }
+  for (let z = 0; z < POOL.rows; z++) {
+    for (let x = 0; x < POOL.cols; x++) {
+      const a = z * VERTS_X + x, b = a + 1, c = a + VERTS_X, d = c + 1;
+      indices.push(a, c, b, b, c, d);
+    }
+  }
+  return new ME.Geometry({ name: 'interactive-liquid', positions, normals, colors, uvs, indices });
+}
+
+function heightAt(x, z) {
+  const gx = Math.max(0, Math.min(POOL.cols, (x / POOL.width + 0.5) * POOL.cols));
+  const gz = Math.max(0, Math.min(POOL.rows, (z / POOL.depth + 0.5) * POOL.rows));
+  const x0 = Math.floor(gx), z0 = Math.floor(gz);
+  const x1 = Math.min(POOL.cols, x0 + 1), z1 = Math.min(POOL.rows, z0 + 1);
+  const tx = gx - x0, tz = gz - z0;
+  const a = current[z0 * VERTS_X + x0], b = current[z0 * VERTS_X + x1];
+  const c = current[z1 * VERTS_X + x0], d = current[z1 * VERTS_X + x1];
+  return (a * (1 - tx) + b * tx) * (1 - tz) + (c * (1 - tx) + d * tx) * tz;
+}
+
+function disturb(x, z, radius = 0.55, amount = -0.16) {
+  if (x < -POOL.width / 2 || x > POOL.width / 2 || z < -POOL.depth / 2 || z > POOL.depth / 2) return;
+  const cx = (x / POOL.width + 0.5) * POOL.cols;
+  const cz = (z / POOL.depth + 0.5) * POOL.rows;
+  const rx = Math.max(1, radius / CELL_X), rz = Math.max(1, radius / CELL_Z);
+  const x0 = Math.max(1, Math.floor(cx - rx)), x1 = Math.min(POOL.cols - 1, Math.ceil(cx + rx));
+  const z0 = Math.max(1, Math.floor(cz - rz)), z1 = Math.min(POOL.rows - 1, Math.ceil(cz + rz));
+  for (let iz = z0; iz <= z1; iz++) {
+    for (let ix = x0; ix <= x1; ix++) {
+      const dx = (ix - cx) / rx, dz = (iz - cz) / rz;
+      const d2 = dx * dx + dz * dz;
+      if (d2 < 1) current[iz * VERTS_X + ix] += amount * Math.cos(d2 * Math.PI * 0.5) ** 2;
+    }
+  }
+}
+
+function stepLiquid() {
+  const damping = 0.986;
+  for (let z = 1; z < POOL.rows; z++) {
+    const row = z * VERTS_X;
+    for (let x = 1; x < POOL.cols; x++) {
+      const i = row + x;
+      next[i] = ((current[i - 1] + current[i + 1] + current[i - VERTS_X] + current[i + VERTS_X]) * 0.5 - previous[i]) * damping;
+    }
+  }
+  const old = previous;
+  previous = current;
+  current = next;
+  next = old;
+  next.fill(0);
+}
+
+function updateLiquidGeometry() {
+  const p = liquidGeometry.positions;
+  const n = liquidGeometry.normals;
+  const c = liquidGeometry.colors;
+  for (let z = 0; z < VERTS_Z; z++) {
+    for (let x = 0; x < VERTS_X; x++) {
+      const i = z * VERTS_X + x;
+      const h = current[i];
+      p[i * 3 + 1] = h;
+      const hx = current[z * VERTS_X + Math.min(POOL.cols, x + 1)] - current[z * VERTS_X + Math.max(0, x - 1)];
+      const hz = current[Math.min(POOL.rows, z + 1) * VERTS_X + x] - current[Math.max(0, z - 1) * VERTS_X + x];
+      const nx = -hx / (CELL_X * 2), nz = -hz / (CELL_Z * 2);
+      const inv = 1 / Math.hypot(nx, 1, nz);
+      n[i * 3] = nx * inv; n[i * 3 + 1] = inv; n[i * 3 + 2] = nz * inv;
+      const glow = Math.max(0, Math.min(1, 0.45 + h * 1.7 + Math.abs(hx + hz) * 1.4));
+      c[i * 3] = 0.015 + glow * 0.08;
+      c[i * 3 + 1] = 0.28 + glow * 0.48;
+      c[i * 3 + 2] = 0.58 + glow * 0.42;
+    }
+  }
+  liquidGeometry.needsUpdate({ bounds: false });
+}
+
+function spawnSplash(x, y, z, count = 34, power = 1) {
+  for (let i = 0; i < count && particles.length < 240; i++) {
+    const angle = Math.random() * Math.PI * 2;
+    const speed = (0.5 + Math.random() * 1.7) * power;
+    particles.push({
+      x, y: y + 0.05, z,
+      vx: Math.cos(angle) * speed,
+      vy: (1.6 + Math.random() * 2.4) * power,
+      vz: Math.sin(angle) * speed,
+      life: 0.55 + Math.random() * 0.55,
+      age: 0,
+      scale: 0.55 + Math.random() * 1.15
+    });
+  }
+}
+
+function updateParticles(dt) {
+  particles = particles.filter(p => (p.age += dt) < p.life);
+  for (const p of particles) {
+    p.vy -= 7.5 * dt;
+    p.x += p.vx * dt; p.y += p.vy * dt; p.z += p.vz * dt;
+  }
+  particleMesh.setCount(particles.length);
+  particles.forEach((p, i) => {
+    const s = p.scale * Math.max(0.15, 1 - p.age / p.life);
+    particleMesh.setTRSAt(i, [p.x, p.y, p.z], [0, 0, 0, 1], [s, s, s]);
+    particleMesh.setColorAt(i, 0.45, 0.85, 1);
+  });
+  if (particles.length) particleMesh.markInstancesDirty(0, particles.length);
+}
+
+const floaterColors = [0xff7a45, 0xffd166, 0x7c5cff, 0x2ee6a8, 0xff4d8d, 0xf8fafc];
+function addFloater(x, z, y = 3.2, radius = 0.42) {
+  if (floaters.length >= 18) {
+    const old = floaters.shift();
+    engine.remove(old.mesh);
+  }
+  const color = floaterColors[floaters.length % floaterColors.length];
+  const mesh = new ME.Mesh(
+    ME.Geometry.sphere(radius, 28, 18),
+    new ME.Material({ color, specular: 0.85, shininess: 72 })
+  );
+  mesh.setPosition(x, y, z);
+  engine.add(mesh);
+  const floater = { mesh, x, y, z, vx: (Math.random() - 0.5) * 0.4, vy: 0, vz: (Math.random() - 0.5) * 0.4, radius, spin: Math.random() * Math.PI * 2, splashed: false };
+  floaters.push(floater);
+  return floater;
+}
+
+function updateFloaters(dt) {
+  for (const f of floaters) {
+    const surface = heightAt(f.x, f.z);
+    const targetY = surface + f.radius * 0.42;
+    const submerged = f.y < surface + f.radius;
+    if (submerged && !f.splashed && f.vy < -1.2) {
+      disturb(f.x, f.z, f.radius * 2.4, -0.34 * strength);
+      spawnSplash(f.x, surface, f.z, 42, 1.05);
+      f.splashed = true;
+    }
+    if (f.y > surface + f.radius * 1.4) f.splashed = false;
+    f.vy += (submerged ? (targetY - f.y) * 18 - f.vy * 3.2 : -9.8) * dt;
+    const gx = heightAt(f.x + 0.35, f.z) - heightAt(f.x - 0.35, f.z);
+    const gz = heightAt(f.x, f.z + 0.35) - heightAt(f.x, f.z - 0.35);
+    if (submerged) { f.vx -= gx * dt * 2.4; f.vz -= gz * dt * 2.4; }
+    f.vx *= Math.exp(-dt * (submerged ? 0.65 : 0.03));
+    f.vz *= Math.exp(-dt * (submerged ? 0.65 : 0.03));
+    f.x += f.vx * dt; f.y += f.vy * dt; f.z += f.vz * dt;
+    const maxX = POOL.width / 2 - f.radius - 0.12;
+    const maxZ = POOL.depth / 2 - f.radius - 0.12;
+    if (Math.abs(f.x) > maxX) { f.x = Math.sign(f.x) * maxX; f.vx *= -0.55; }
+    if (Math.abs(f.z) > maxZ) { f.z = Math.sign(f.z) * maxZ; f.vz *= -0.55; }
+    f.spin += dt * (0.25 + Math.abs(f.vx + f.vz));
+    f.mesh.setPosition(f.x, f.y, f.z);
+    f.mesh.setRotationEuler(gz * 0.8, f.spin, -gx * 0.8);
+  }
+}
+
+function buildScene() {
+  engine.setBackground(0x06111d);
+  const cyanLight = new ME.PointLight(0x38dfff, 2.4, 24); cyanLight.setPosition(-6, 5, 4); engine.add(cyanLight);
+  const violetLight = new ME.PointLight(0x7c5cff, 1.7, 22); violetLight.setPosition(7, 4, -5); engine.add(violetLight);
+
+  addBox([34, 0.25, 24], [0, -1.28, 0], 0x071827, { specular: 0.35 });
+  addBox([POOL.width + 0.8, 0.38, POOL.depth + 0.8], [0, -0.92, 0], 0x0a2a42, { specular: 0.55 });
+  const wall = { opacity: 0.48, specular: 0.9, depthWrite: false };
+  addBox([POOL.width + 0.7, 1.55, 0.34], [0, -0.05, -POOL.depth / 2 - 0.17], 0x155e83, wall);
+  addBox([POOL.width + 0.7, 1.55, 0.34], [0, -0.05, POOL.depth / 2 + 0.17], 0x155e83, wall);
+  addBox([0.34, 1.55, POOL.depth + 0.7], [-POOL.width / 2 - 0.17, -0.05, 0], 0x155e83, wall);
+  addBox([0.34, 1.55, POOL.depth + 0.7], [POOL.width / 2 + 0.17, -0.05, 0], 0x155e83, wall);
+  const rim = { emissive: 0x0b5f7a, specular: 0.8 };
+  addBox([POOL.width + 0.86, 0.09, 0.12], [0, 0.76, -POOL.depth / 2 - 0.17], 0x38dfff, rim);
+  addBox([POOL.width + 0.86, 0.09, 0.12], [0, 0.76, POOL.depth / 2 + 0.17], 0x38dfff, rim);
+  addBox([0.12, 0.09, POOL.depth + 0.86], [-POOL.width / 2 - 0.17, 0.76, 0], 0x38dfff, rim);
+  addBox([0.12, 0.09, POOL.depth + 0.86], [POOL.width / 2 + 0.17, 0.76, 0], 0x38dfff, rim);
+
+  liquidGeometry = createLiquidGeometry();
+  const liquid = new ME.Mesh(liquidGeometry, new ME.Material({
+    color: 0xffffff, vertexColors: true, opacity: 0.86, transparent: true,
+    specular: 1.15, shininess: 96, doubleSided: true, depthWrite: false
+  }), { name: 'InteractiveLiquid', frustumCulled: false, renderOrder: 2 });
+  engine.add(liquid);
+
+  for (let i = 0; i < 9; i++) {
+    const x = -11 + i * 2.75;
+    const h = 1.4 + (i % 4) * 0.75;
+    addBox([0.72, h, 0.72], [x, h / 2 - 1.05, -7.4 - (i % 2)], i % 3 ? 0x0d2c46 : 0x123f63, { emissive: i % 3 ? 0x000000 : 0x062b3d });
+  }
+  for (const [x, z, color] of [[-6.2, -3.1, 0xffd166], [5.8, -2.7, 0x7c5cff], [0.4, 3.25, 0x2ee6a8]]) {
+    const ring = new ME.Mesh(ME.Geometry.torus(0.72, 0.075, 14, 42), new ME.Material({ color, emissive: color, specular: 0.7, shininess: 64 }));
+    ring.setPosition(x, 1.15, z);
+    ring.setRotationEuler(Math.PI / 2.35, 0.25, 0);
+    engine.add(ring); rings.push(ring);
+  }
+
+  particleMesh = new ME.InstancedMesh(
+    ME.Geometry.sphere(0.05, 10, 7),
+    new ME.Material({ color: 0xffffff, opacity: 0.88, transparent: true, emissive: 0x0b4f6e, specular: 0.9, depthWrite: false }),
+    { capacity: 240, count: 0, frustumCulled: false }
+  );
+  engine.add(particleMesh);
+
+  addFloater(-3.7, -1.4, 0.35, 0.48);
+  addFloater(2.8, 1.5, 0.32, 0.4);
+  addFloater(4.7, -2.2, 0.3, 0.34);
+  addFloater(-1.2, 2.45, 0.3, 0.36);
+  disturb(-2.4, 0.4, 1.15, -0.28);
+  disturb(3.1, -1.2, 0.9, 0.2);
+}
+
+function pointerToPool(event) {
+  const ray = engine.screenRay(event.clientX, event.clientY);
+  if (Math.abs(ray.direction[1]) < 1e-6) return null;
+  const t = -ray.origin[1] / ray.direction[1];
+  if (t < 0) return null;
+  const x = ray.origin[0] + ray.direction[0] * t;
+  const z = ray.origin[2] + ray.direction[2] * t;
+  if (Math.abs(x) > POOL.width / 2 || Math.abs(z) > POOL.depth / 2) return null;
+  return { x, z };
+}
+
+function touchLiquid(point, amount = -0.18, radius = 0.62) {
+  if (!point) return;
+  disturb(point.x, point.z, radius, amount * strength);
+  hint.classList.add('faded');
+}
+
+function attachPointer() {
+  canvas.addEventListener('pointerdown', event => {
+    if (mode !== 'liquid') return;
+    pointerDown = true;
+    canvas.setPointerCapture(event.pointerId);
+    lastPointerPoint = pointerToPool(event);
+    touchLiquid(lastPointerPoint, -0.24, 0.72);
+    if (lastPointerPoint) spawnSplash(lastPointerPoint.x, heightAt(lastPointerPoint.x, lastPointerPoint.z), lastPointerPoint.z, 8, 0.45);
+  });
+  canvas.addEventListener('pointermove', event => {
+    if (mode !== 'liquid') return;
+    const point = pointerToPool(event);
+    if (!point) { lastPointerPoint = null; return; }
+    if (pointerDown && lastPointerPoint) {
+      const distance = Math.hypot(point.x - lastPointerPoint.x, point.z - lastPointerPoint.z);
+      const steps = Math.max(1, Math.min(14, Math.ceil(distance / 0.22)));
+      for (let i = 1; i <= steps; i++) {
+        touchLiquid({
+          x: lastPointerPoint.x + (point.x - lastPointerPoint.x) * i / steps,
+          z: lastPointerPoint.z + (point.z - lastPointerPoint.z) * i / steps
+        }, -0.105, 0.58);
+      }
+    } else if (event.pointerType === 'mouse' && performance.now() - lastHoverAt > 55) {
+      lastHoverAt = performance.now();
+      touchLiquid(point, -0.035, 0.42);
+    }
+    lastPointerPoint = point;
+  });
+  const end = event => {
+    pointerDown = false;
+    lastPointerPoint = null;
+    try { canvas.releasePointerCapture(event.pointerId); } catch (_) {}
+  };
+  canvas.addEventListener('pointerup', end);
+  canvas.addEventListener('pointercancel', end);
+  canvas.addEventListener('wheel', event => {
+    if (mode !== 'liquid' || !engine.controls) return;
+    event.preventDefault();
+    engine.controls.zoom(Math.exp(event.deltaY * 0.001));
+    engine.controls.update();
+  }, { passive: false });
+}
+
+function update(dt) {
+  elapsed += dt;
+  accumulator += Math.min(dt, 0.05);
+  while (accumulator >= 1 / 60) {
+    stepLiquid();
+    accumulator -= 1 / 60;
+  }
+  if (rainEnabled) {
+    rainTimer -= dt;
+    if (rainTimer <= 0) {
+      rainTimer = 0.16 + Math.random() * 0.28;
+      const x = (Math.random() - 0.5) * (POOL.width - 1.2);
+      const z = (Math.random() - 0.5) * (POOL.depth - 1.2);
+      disturb(x, z, 0.34, -0.11 * strength);
+      spawnSplash(x, heightAt(x, z), z, 3, 0.32);
+    }
+  }
+  geometryTimer -= dt;
+  if (geometryTimer <= 0) { updateLiquidGeometry(); geometryTimer = 1 / 30; }
+  updateFloaters(Math.min(dt, 0.033));
+  updateParticles(Math.min(dt, 0.033));
+  rings.forEach((ring, i) => {
+    ring.setRotationEuler(Math.PI / 2.35 + Math.sin(elapsed * 0.7 + i) * 0.12, elapsed * (0.22 + i * 0.05), 0.18);
+    ring.position[1] = 1.12 + Math.sin(elapsed * 1.1 + i * 1.7) * 0.12;
+  });
+  if (!ready) {
+    ready = true;
+    loading.hidden = true;
+    setStatus(engine.backendName === 'webgpu' ? 'WebGPUで描画中。液体をドラッグできます。' : 'WebGL2で描画中。液体をドラッグできます。');
+  }
+}
+
+async function startBackend(backend) {
+  canvas = document.createElement('canvas');
+  canvas.setAttribute('aria-label', 'ドラッグで波紋を作れる3D液体');
+  stage.replaceChildren(canvas);
+  engine = new ME.Engine({
+    canvas,
+    backend,
+    background: 0x06111d,
+    antialias: true,
+    maxPixelRatio: 2,
+    quality: 'high',
+    shadows: false,
+    controls: { target: [0, -0.1, 0], distance: window.innerWidth < window.innerHeight ? 23 : 15.5, yaw: 0.62, pitch: 0.64, minDistance: 7, maxDistance: 32, minPitch: 0.18, maxPitch: 1.25 }
+  });
+  await engine.initializeAsync();
+  engine.controls.enabled = mode === 'camera';
+  buildScene();
+  attachPointer();
+  engine.addUpdate(update);
+  backendBadge.textContent = engine.backendName.toUpperCase();
+  setInterval(() => {
+    const stats = engine.getStats();
+    fpsLabel.textContent = `${Math.round(stats.fps || 0)} FPS`;
+  }, 500);
+  window.__massiveLiquid = { engine, disturb, addFloater, get backend() { return engine.backendName; } };
+}
+
+function setMode(nextMode) {
+  mode = nextMode;
+  $('mode-liquid').classList.toggle('active', mode === 'liquid');
+  $('mode-camera').classList.toggle('active', mode === 'camera');
+  stage.classList.toggle('camera-mode', mode === 'camera');
+  if (engine && engine.controls) engine.controls.enabled = mode === 'camera';
+  setStatus(mode === 'liquid' ? '液体モード：ドラッグで波紋を作れます。' : 'カメラモード：ドラッグで視点を回せます。');
+}
+
+$('mode-liquid').addEventListener('click', () => setMode('liquid'));
+$('mode-camera').addEventListener('click', () => setMode('camera'));
+$('drop-ball').addEventListener('click', () => {
+  const x = (Math.random() - 0.5) * 8;
+  const z = (Math.random() - 0.5) * 4.8;
+  addFloater(x, z, 4.2, 0.34 + Math.random() * 0.22);
+});
+$('rain').addEventListener('click', event => {
+  rainEnabled = !rainEnabled;
+  event.currentTarget.classList.toggle('active', rainEnabled);
+  event.currentTarget.setAttribute('aria-pressed', String(rainEnabled));
+});
+$('strength').addEventListener('input', event => { strength = Number(event.target.value) / 100; });
+$('reset').addEventListener('click', () => {
+  current.fill(0); previous.fill(0); next.fill(0); particles = [];
+  disturb(-2.2, 0.2, 1.1, -0.3 * strength);
+  disturb(3, -1.1, 0.9, 0.22 * strength);
+});
+$('fullscreen').addEventListener('click', () => {
+  if (document.fullscreenElement) document.exitFullscreen();
+  else document.documentElement.requestFullscreen().catch(() => {});
+});
+
+(async () => {
+  const canTryWebGPU = window.isSecureContext && 'gpu' in navigator;
+  if (canTryWebGPU) {
+    try {
+      await startBackend('webgpu');
+      return;
+    } catch (error) {
+      console.warn('WebGPU startup failed; falling back to WebGL2.', error);
+      try { engine && engine.dispose(); } catch (_) {}
+      engine = null;
+      setStatus('WebGPUを使えないため、WebGL2へ切り替えます…');
+    }
+  }
+  try {
+    await startBackend('webgl2');
+  } catch (error) {
+    showError(error);
+  }
+})();

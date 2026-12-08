@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="ja"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>MASSIVE ENGINE 1.5 — Worker 有無の性能比較</title><link rel="stylesheet" href="../examples/assets/demo.css">
+<style>table{border-collapse:collapse;width:100%;font-size:13px}td,th{border:1px solid #2a3a50;padding:3px 6px;text-align:right;font-variant-numeric:tabular-nums}th:first-child,td:first-child{text-align:left}.warn{color:#ffc875;border:1px solid #d98b2b;border-radius:6px;padding:6px 10px;margin:8px 0}</style></head>
+<body><header><h1>MASSIVE ENGINE 1.5 — Worker 有無の性能比較</h1><nav></nav></header>
+<div class="layout"><section class="card"><div class="head"><div><b>同一条件（同シード・同経路・同解像度）で「同期生成」と「Worker 生成」を交互に反復して比較します</b>
+<div class="note" style="margin:0">各条件を実時間で走らせ、1 フレームの update()+描画の時間（ms）と足元の読み込み充足率を実測します。GPU 時間は測れるときだけ表示します（測れなければ「測定不可」）。</div></div></div>
+<div id="env" class="warn"></div><div class="btns"><button id="go">計測開始</button><button id="dl" disabled>結果 JSON を保存</button></div>
+<canvas id="c" style="width:480px;height:270px"></canvas><div id="out"></div><div class="foot"><span id="status">待機中</span></div></section>
+<aside class="side"><section class="card panel"><h2>読み方</h2><p class="note">値はこの端末・この回の実測です。ソフトウェア描画（SwiftShader 等）では描画時間が支配的になり、Worker の効果が見えにくくなります。他端末の数値ではありません。URL に <code>?auto=1&amp;sec=4&amp;reps=2</code> を付けると自動実行します。</p></section></aside></div>
+<script type="module">
+import * as ME from '../dist/massive-engine.esm.js';
+import { nav, $, fmt, int } from '../examples/assets/nav.js'; import { gpuInfo } from '../examples/assets/v15demo.js'; nav('index.html', '../examples/');
+const q = new URLSearchParams(location.search), SEC = +(q.get('sec') || 6), REPS = +(q.get('reps') || 2), sleepRaf = () => new Promise(r => requestAnimationFrame(r));
+const pct = (a, p) => { const s = a.slice().sort((x, y) => x - y); return s.length ? s[Math.min(s.length - 1, Math.ceil(s.length * p) - 1)] : 0; }, med = a => pct(a, 0.5);
+const SCEN = [['徒歩 8 m/s', 8], ['車 40 m/s', 40], ['高速 150 m/s', 150], ['超高速 400 m/s', 400]], MODES = [['同期', false], ['Worker(3)', 3]];
+let results = null;
+async function run(workers, speed) {
+  const game = new ME.Game({ canvas: $('c'), engineOptions: { background: '#8fc3ee', shadows: false, autoStart: false } }), eng = game.engine, world = game.createStreamingWorld({ chunkSize: 64, loadRadius: 5, unloadRadius: 7, maxLoadedChunks: 160, physicsRadius: 0, workers, terrain: { seed: 'bench' } });
+  world.setCenter([0, 0, 0]); const tc = performance.now(); world.flush(); const cold = performance.now() - tc; eng.camera.near = 0.3; eng.camera.far = 600;
+  const ms = [], gp = []; let x = 0, ready = 0, near = 0, nearN = 0, last = performance.now(), frames = 0; const t0 = performance.now(); const sc = [];
+  while (performance.now() - t0 < SEC * 1000) {
+    await sleepRaf(); const now = performance.now(), dt = Math.min(0.1, (now - last) / 1000); last = now; const a = performance.now();
+    x += speed * dt; world.setCenter([x, 0, Math.sin(frames / 90) * 40]); world.update({ dt, force: true }); eng.camera.setPosition(x, 70, 0); eng.camera.lookAt(x + 60, 10, 0); eng.renderOnce(); const b = performance.now(); ms.push(b - a); frames++;
+    const st = eng.getStats(); if (st.gpuMs != null) gp.push(st.gpuMs); const cx = Math.floor(x / 64); if (world.isChunkLoaded(cx, 0)) ready++; for (let k = 0; k <= 2; k++) { nearN++; if (world.isChunkLoaded(cx + k, 0)) near++; }
+  }
+  const s = world.getStats(), tm = s.timings, es = eng.getStats(), ws = world.getWorkerStats(), lods = {}; for (const c of world.loadedChunks) lods[c.lod] = (lods[c.lod] || 0) + 1; const intervals = ms.length;
+  const r = { frames, coldLoadMs: cold, updMean: ms.reduce((p, c) => p + c, 0) / intervals, updP95: pct(ms, 0.95), updP99: pct(ms, 0.99), updMax: Math.max(...ms), over33: ms.filter(v => v > 33.3).length, footReady: ready / frames, aheadReady: near / nearN, chunksLoaded: s.counters.chunksLoaded, chunksUnloaded: s.counters.chunksUnloaded, cancelled: s.counters.loadsCancelled || 0,
+    genMs: tm.genMs ? tm.genMs.mean : null, loadMs: tm.loadMs ? tm.loadMs.mean : null, unloadMs: tm.unloadMs ? tm.unloadMs.mean : null, workerGenMs: ws.completed ? ws.workerGenMs / ws.completed : null, workerRoundTripMs: ws.completed ? ws.roundTripMs / ws.completed : null, drawCalls: es.drawCalls, meshes: es.visibleObjects, triangles: es.triangles, lods,
+    gpuMs: gp.length ? med(gp) : null, jsHeapMB: es.jsHeapMB ?? null };
+  world.dispose(); game.dispose(); return r;
+}
+async function main() {
+  const gi = gpuInfo(ME.create ? document.createElement('canvas').getContext('webgl2') : null); const env = { userAgent: navigator.userAgent, renderer: gi.renderer, software: gi.software, cores: navigator.hardwareConcurrency, dpr: devicePixelRatio, when: new Date().toISOString(), sec: SEC, reps: REPS };
+  $('env').innerHTML = `描画: <b>${gi.renderer}</b> ${gi.software ? '— <b>ソフトウェア描画です。実 GPU の性能ではありません</b>' : ''} / 論理コア ${env.cores}`; $('go').disabled = true; const raw = {};
+  for (let rep = 0; rep < REPS; rep++) for (const [sn, sp] of SCEN) for (const [mn, w] of MODES) { $('status').textContent = `rep ${rep + 1}/${REPS}  ${sn}  ${mn}`; const r = await run(w, sp); ((raw[sn] ||= {})[mn] ||= []).push(r); }
+  const keys = ['coldLoadMs', 'updMean', 'updP95', 'updP99', 'updMax', 'over33', 'footReady', 'aheadReady', 'chunksLoaded', 'chunksUnloaded', 'cancelled', 'genMs', 'loadMs', 'unloadMs', 'workerGenMs', 'workerRoundTripMs', 'drawCalls', 'meshes', 'triangles', 'gpuMs', 'jsHeapMB'], summary = {};
+  for (const sn in raw) { summary[sn] = {}; for (const mn in raw[sn]) { const rs = raw[sn][mn]; summary[sn][mn] = Object.fromEntries(keys.map(k => { const v = rs.map(r => r[k]).filter(v => v != null); return [k, v.length ? med(v) : null]; })); summary[sn][mn].lods = rs[rs.length - 1].lods; } }
+  results = { env, summary, raw }; window.__benchResult = results; let h = '<table><tr><th>条件</th><th>モード</th><th>update+描画 平均 ms</th><th>P95</th><th>P99</th><th>最大</th><th>33ms 超</th><th>足元充足</th><th>前方充足</th><th>生成 平均 ms</th><th>Worker 生成 ms</th><th>draw</th><th>三角形</th><th>GPU ms</th></tr>';
+  for (const sn in summary) for (const mn in summary[sn]) { const s = summary[sn][mn]; h += `<tr><td>${sn}</td><td>${mn}</td><td>${fmt(s.updMean)}</td><td>${fmt(s.updP95)}</td><td>${fmt(s.updP99)}</td><td>${fmt(s.updMax)}</td><td>${int(s.over33)}</td><td>${fmt(s.footReady * 100, 1)}%</td><td>${fmt(s.aheadReady * 100, 1)}%</td><td>${fmt(s.genMs)}</td><td>${fmt(s.workerGenMs)}</td><td>${int(s.drawCalls)}</td><td>${int(s.triangles)}</td><td>${s.gpuMs == null ? '測定不可' : fmt(s.gpuMs)}</td></tr>`; }
+  $('out').innerHTML = h + '</table>'; $('status').textContent = '完了'; $('dl').disabled = false; $('go').disabled = false; window.__benchDone = true;
+}
+$('go').onclick = main; $('dl').onclick = () => { const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([JSON.stringify(results, null, 2)], { type: 'application/json' })); a.download = 'worker-compare-' + Date.now() + '.json'; a.click(); };
+if (q.get('auto') === '1') main();
+</script></body></html>

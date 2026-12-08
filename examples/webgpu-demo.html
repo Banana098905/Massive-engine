@@ -1,0 +1,124 @@
+<!doctype html>
+<html lang="ja"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>MASSIVE ENGINE 3.0 — WebGPU Backend Demo</title>
+<style>
+  html,body{margin:0;background:#0b111c;color:#dbe6f3;font:14px/1.5 system-ui,sans-serif}
+  header{padding:12px 16px;border-bottom:1px solid #1d2b3f}
+  h1{font-size:16px;margin:0}
+  .wrap{display:flex;flex-wrap:wrap;gap:12px;padding:12px}
+  canvas{width:min(460px,100%);height:340px;display:block;background:#0e1522;border-radius:8px;touch-action:none}
+  .panel{flex:1;min-width:280px;background:#101a29;border:1px solid #1d2b3f;border-radius:8px;padding:12px}
+  .row{display:flex;flex-wrap:wrap;gap:6px;margin:8px 0}
+  button{background:#1d3550;border:1px solid #315074;color:#dbe6f3;border-radius:6px;padding:6px 10px;cursor:pointer}
+  button.on{background:#2e6ea6;border-color:#5aa6e8}
+  dl{display:grid;grid-template-columns:auto 1fr;gap:2px 10px;margin:6px 0;font-family:ui-monospace,monospace;font-size:12px}
+  dt{color:#7f9ab5} dd{margin:0;color:#cfe2f5;word-break:break-word}
+  #error{color:#ff8a8a;white-space:pre-wrap}
+</style></head>
+<body>
+<header><h1>MASSIVE ENGINE 3.0 — WebGPU Backend Demo（WebGL2 と並べて比較）</h1></header>
+<div class="wrap">
+  <canvas id="gpu" aria-label="WebGPU"></canvas>
+  <canvas id="gl" aria-label="WebGL2"></canvas>
+  <aside class="panel">
+    <div><b>シーン</b></div>
+    <div class="row" id="scenes">
+      <button data-scene="triangle">三角形</button>
+      <button data-scene="multi">複数オブジェクト</button>
+      <button data-scene="textured">テクスチャ</button>
+      <button data-scene="lighting">ライティング</button>
+    </div>
+    <p style="margin:4px 0;color:#7f9ab5">左: WebGPU / 右: WebGL2（同じシーン）</p>
+    <div><b>WebGPU バックエンド情報</b></div>
+    <dl id="info"></dl>
+    <div id="error"></div>
+  </aside>
+</div>
+<script type="module">
+import * as ME from '../dist/massive-engine.esm.js';
+const $ = id => document.getElementById(id);
+const info = $('info');
+const err = m => { $('error').textContent = String(m && m.message ? m.message : m); };
+
+const PRESETS = {
+  triangle: { pos: [0, 0, 5], target: [0, 0, 0] },
+  multi: { pos: [0, 2, 9], target: [0, 0, 0] },
+  textured: { pos: [3, 3, 6], target: [0, 0, 0] },
+  lighting: { pos: [3, 3, 7], target: [0, 0, 0] }
+};
+
+/** 同じ内容を WebGL2 / WebGPU の両エンジンに作る。 */
+function buildScenes(engine) {
+  const groups = {};
+  const add = (name, g) => { groups[name] = g; engine.add(g); g.visible = false; return g; };
+  const tri = new ME.Mesh(new ME.Geometry({ positions: [-1, -1, 0, 1, -1, 0, 0, 1, 0], normals: [0, 0, 1, 0, 0, 1, 0, 0, 1], indices: [0, 1, 2] }), new ME.Material({ color: 0x66ccff }));
+  add('triangle', new ME.Group()).add(tri, new ME.Mesh(ME.Geometry.box(2.2, 0.1, 0.1), new ME.Material({ color: 0x3a5d82 })));
+  const multi = add('multi', new ME.Group());
+  for (let i = 0; i < 7; i++) { const m = new ME.Mesh(i % 2 ? ME.Geometry.sphere(0.5, 16, 12) : ME.Geometry.box(0.9, 0.9, 0.9), new ME.Material({ color: [0xff8040, 0x3aa0ff, 0x66dd88][i % 3] })); m.setPosition((i - 3) * 1.5, Math.sin(i * 1.4), 0); multi.add(m); }
+  const textured = add('textured', new ME.Group());
+  textured.add(new ME.Mesh(ME.Geometry.box(2.6, 2.6, 2.6), new ME.Material({ map: ME.Texture.checker(128, 8) })));
+  textured.add(new ME.Mesh(ME.Geometry.plane(6, 6), new ME.Material({ map: ME.Texture.checker(256, 16, '#2b4a6b', '#16283c') })));
+  const lighting = add('lighting', new ME.Group());
+  lighting.add(new ME.Mesh(ME.Geometry.sphere(1.2, 28, 18), new ME.Material({ color: 0x88aaff, specular: 0.7, shininess: 64 })));
+  const ground = new ME.Mesh(ME.Geometry.box(8, 0.2, 8), new ME.Material({ color: 0x445566 })); ground.setPosition(0, -1.5, 0); lighting.add(ground);
+  const lamp = new ME.PointLight(0xffcc88, 2.2, 14); lamp.setPosition(3, 3, 4); lighting.add(lamp);
+  return groups;
+}
+
+const gpuCanvas = $('gpu'), glCanvas = $('gl');
+let gpuEngine = null, glEngine = null, groups = null, active = 'triangle';
+
+glEngine = new ME.Engine({ canvas: glCanvas, controls: false, backend: 'webgl2', background: 0x0b111c });
+glEngine.addDefaultLights();
+
+try {
+  gpuEngine = new ME.Engine({ canvas: gpuCanvas, controls: false, backend: 'webgpu', background: 0x0b111c });
+  await gpuEngine.initializeAsync();
+  gpuEngine.addDefaultLights();
+} catch (e) { err('WebGPU を初期化できません: ' + e.message); gpuEngine = null; }
+
+const glGroups = buildScenes(glEngine), gpuGroups = gpuEngine ? buildScenes(gpuEngine) : {};
+groups = { gl: glGroups, gpu: gpuGroups };
+const engines = gpuEngine ? [gpuEngine, glEngine] : [glEngine];
+
+function select(name) {
+  active = name;
+  for (const b of document.querySelectorAll('#scenes button')) b.classList.toggle('on', b.dataset.scene === name);
+  for (const e of engines) {
+    const gs = e === gpuEngine ? gpuGroups : glGroups;
+    for (const [k, g] of Object.entries(gs)) g.visible = k === name;
+    const p = PRESETS[name];
+    e.camera.setPosition(...p.pos); e.camera.lookAt(...p.target);
+  }
+}
+for (const b of document.querySelectorAll('#scenes button')) b.onclick = () => select(b.dataset.scene);
+
+for (const e of engines) e.addUpdate((dt, t) => {
+  for (const [k, g] of Object.entries(e === gpuEngine ? gpuGroups : glGroups)) if (k === active && g.visible) g.setRotationEuler(0, t * 0.4, 0);
+});
+
+function row(dt, dd) { const d = document.createElement('dt'); d.textContent = dt; const v = document.createElement('dd'); v.textContent = dd; info.append(d, v); }
+function describe() {
+  info.textContent = '';
+  if (!gpuEngine) { row('backend', 'WebGPU 不可（WebGL2 のみ）'); return; }
+  const caps = gpuEngine.renderer.capabilities, s = gpuEngine.getStats();
+  row('backend', gpuEngine.backendName);
+  const ai = caps.adapterInfo;
+  row('GPU', ai ? [ai.vendor, ai.architecture, ai.device, ai.description].filter(Boolean).join(' / ') || '不明' : '取得不可');
+  row('canvas format', caps.preferredCanvasFormat || '不明');
+  row('resolution', gpuCanvas.width + '×' + gpuCanvas.height);
+  row('draw calls', s.drawCalls); row('triangles', s.triangles); row('instances', s.instances);
+  row('frame time', (s.frameMs || 0).toFixed(2) + ' ms / ' + (s.fps || 0).toFixed(1) + ' fps');
+  row('max texture', caps.limits.maxTextureSize + ' px');
+  const on = (tier) => Object.entries(caps.features[tier] || {}).filter(([, v]) => v === true).map(([k]) => k);
+  row('core', on('core').join(', ') || '—');
+  row('enhanced', on('enhanced').join(', ') || '—');
+  row('optional', on('optional').slice(0, 6).join(', ') || '—');
+}
+let timer = 0;
+gpuEngine?.addUpdate((dt) => { timer += dt; if (timer > 0.25) { timer = 0; describe(); } });
+select('triangle');
+describe();
+window.__webgpuDemo = { gpuEngine, glEngine, groups, get active() { return active; }, select };
+</script>
+</body></html>

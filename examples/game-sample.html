@@ -1,0 +1,94 @@
+<!doctype html>
+<html lang="ja"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>MASSIVE ENGINE 1.3 — ゲームサンプル</title><link rel="stylesheet" href="assets/demo.css">
+<style>#wrap{position:relative}#hud{position:absolute;left:12px;top:10px;right:12px;pointer-events:none;display:flex;justify-content:space-between;gap:12px;text-shadow:0 1px 3px #000}#msg{position:absolute;left:0;right:0;bottom:16px;text-align:center;pointer-events:none;font-size:16px;text-shadow:0 1px 4px #000}#big{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;pointer-events:none;font-size:30px;font-weight:700;text-shadow:0 2px 8px #000;white-space:pre;text-align:center}</style></head>
+<body>
+<header><h1>MASSIVE ENGINE 1.3 — ゲームサンプル（タイトル → ステージ → クリア）</h1><nav></nav></header>
+<div class="layout">
+<section class="card"><div class="head"><div><b>WASD 移動 / Space ジャンプ / Shift 走る / E 話す / Esc ポーズ / ドラッグ or クリックで視点</b>
+<div class="note" style="margin:0">コインを 5 枚集めて、奥の緑のゲートに入るとクリアです。ゲームパッド・タッチ（左半分=移動、右半分=視点）にも対応。</div></div></div>
+<div id="wrap"><canvas id="c" tabindex="0" aria-label="ゲーム画面"></canvas><div id="hud"><span id="hl"></span><span id="hr"></span></div><div id="big"></div><div id="msg"></div></div>
+<div class="foot"><span id="status">初期化中…</span></div></section>
+<aside class="side"><section class="card panel"><h2>ランタイム</h2><div id="m" class="metrics"></div>
+<div class="btns" style="margin-top:8px"><button id="pause">一時停止</button><button id="slow">スロー 0.3x</button><button id="restart">タイトルへ</button></div></section>
+<section class="card panel"><h2>使っている機能</h2><p class="note">Game / 固定刻み物理（補間）/ ECS（Transform・Behavior・Interactable）/ 入力アクション / シーン 3 つ / トリガー・アイテム・NPC・エフェクトプール / ゲーム状態の引き継ぎ</p></section></aside></div>
+<script type="module">
+import * as ME from '../dist/massive-engine.esm.js';
+import { nav, $, fmt, int, metrics } from './assets/nav.js'; nav('game-sample.html');
+const game = new ME.Game({ canvas: $('c'), fixedTimeStep: 1 / 60, layers: ['default', 'player', 'world', 'pickup'], state: { coins: 0, best: 0 }, engineOptions: { background: '#7fb6e8', shadows: false, onError: e => { $('status').textContent = 'エラー: ' + e.message; console.error(e); } } });
+window.__game = game; const eng = game.engine, inp = game.input, O = game.objects; inp.bindPreset('tps'); inp.bind('start', ['Enter', 'Space', 'MouseLeft', 'Touch']);
+const mat = c => new ME.Material({ color: c }), box = (w, h, d, c) => new ME.Mesh(ME.Geometry.box(w, h, d), mat(c)), ball = (r, c) => new ME.Mesh(ME.Geometry.sphere(r, 16, 10), mat(c));
+const say = (t, ms = 2500) => { $('msg').textContent = t; clearTimeout(say.t); say.t = setTimeout(() => $('msg').textContent = '', ms); };
+
+/* ---------- タイトル ---------- */
+game.scenes.register('title', {
+  onEnter(ctx) { $('big').textContent = 'MASSIVE ENGINE\nGAME RUNTIME\n\nEnter / クリックで開始'; $('hl').textContent = ''; $('hr').textContent = 'BEST ' + ctx.state.get('best');
+    const cube = ctx.addNode(box(2, 2, 2, 0x4fd0ff)); this.cube = cube; eng.camera.setPosition(0, 2, 8); eng.camera.lookAt(0, 0, 0); this.t = 0; },
+  onUpdate(ctx, dt) { this.t += dt; this.cube.setRotationEuler(this.t * 0.8, this.t, 0); if (ctx.input.pressed('start')) game.scenes.load('stage', { stage: 1 }); },
+  onExit() { $('big').textContent = ''; }
+});
+
+/* ---------- ステージ ---------- */
+game.scenes.register('stage', {
+  async onLoad(ctx) { ctx.setProgress(0.3); await new Promise(r => setTimeout(r, 50)); },
+  onEnter(ctx) {
+    ctx.state.set('coins', 0); this.yaw = 0; this.pitch = 0.35; this.look = { x: 0, y: 0 }; this.mv = { x: 0, y: 0 }; this.done = false; this.t0 = game.time;
+    ctx.addNode(box(60, 1, 60, 0x6fae5a)).position.set([0, -0.5, 0]); ctx.addBody({ type: 'static', shape: 'box', halfExtents: [30, 0.5, 30], position: [0, -0.5, 0], group: 4 });
+    const wall = (x, z, w, d) => { ctx.spawn({ name: 'wall', node: box(w, 3, d, 0x9a8a78), position: [x, 1.5, z], layer: 'world', body: { type: 'static', shape: 'box', halfExtents: [w / 2, 1.5, d / 2] } }); };
+    wall(0, -30, 60, 1); wall(0, 30, 60, 1); wall(-30, 0, 1, 60); wall(30, 0, 1, 60); wall(-6, -8, 12, 1); wall(8, -16, 1, 10);
+    for (let i = 0; i < 6; i++) ctx.spawn({ name: 'crate' + i, node: box(1.2, 1.2, 1.2, 0xc99a4a), position: [-4 + i * 1.5, 1 + i * 1.3, -3], layer: 'world', body: { shape: 'box', halfExtents: [0.6, 0.6, 0.6], mass: 3, friction: 0.6 } });
+    // 主人公
+    this.heroNode = ball(0.45, 0xff7a45); this.hero = ctx.character({ name: 'hero', tags: ['player'], layer: 'player', position: [0, 1.5, 12], node: this.heroNode });
+    // コイン（アイテム）: 触れると拾える
+    const coinPos = [[-8, 1, 4], [10, 1, -2], [-14, 1, -12], [15, 1, -22], [0, 1, -24]]; const coinGeo = ME.Geometry.cylinder(0.4, 0.4, 0.12, 20);
+    for (const [i, p] of coinPos.entries()) ctx.spawn({ kind: 'item', name: 'coin' + i, position: p, layer: 'pickup', node: new ME.Mesh(coinGeo, mat(0xffd23a)), body: { type: 'static', shape: 'sphere', radius: 0.7, sensor: true },
+      behavior: { onTriggerEnter: (self, other) => { if (other !== this.hero) return; const n = ctx.state.get('coins') + 1; ctx.state.set('coins', n); say(n + ' / 5 枚'); O.destroy(self); this.sparkle(ctx, p); } } });
+    // NPC
+    ctx.spawn({ kind: 'npc', name: 'guide', position: [4, 1, 9], node: box(0.9, 1.8, 0.9, 0x6a7aff), body: { type: 'static', shape: 'box', halfExtents: [0.45, 0.9, 0.45] },
+      interact: { radius: 3, prompt: '話す', cooldown: 0.6, onInteract: () => say(ctx.state.get('coins') >= 5 ? '「ゲートへどうぞ！」' : '「コインを 5 枚集めて、奥のゲートへ。」', 3500) } });
+    // ゴール（トリガー）
+    ctx.spawn({ kind: 'trigger', name: 'gate', position: [0, 1.5, -27], halfExtents: [3, 1.5, 1.5], node: box(6, 3, 0.4, 0x3ad07a), behavior: { onTriggerEnter: (self, other) => { if (other !== this.hero) return; if (ctx.state.get('coins') >= 5) { if (!this.done) { this.done = true; game.scenes.load('clear', { time: game.time - this.t0 }); } } else say('コインが足りません（' + ctx.state.get('coins') + ' / 5）'); } } });
+    // エフェクト用プール
+    ctx.world.definePrefab('spark', { components: { Transform: null, GameObject: { kind: 4 }, Lifetime: { remaining: 0.6 }, NodeRef: null }, tags: ['effect'], onDespawn(h, w) { const nr = w.get(h, 'NodeRef'); if (nr && nr.node) { nr.node.removeFromParent(); nr.node = null; } } });
+    this.sparkNodes = []; this.pool = ctx.world.createPool('spark', { initial: 16 }); ctx.own(() => this.pool.clear());
+    ctx.own(ctx.state.on('change', e => { if (e.key === 'coins') this.hud(ctx); })); this.hud(ctx);
+    ctx.addSystem({ name: 'camera', phase: 'late', update: () => this.cam() });
+  },
+  sparkle(ctx, p) { for (let k = 0; k < 6; k++) { const h = this.pool.acquire(); if (!h) break; const nd = ball(0.12, 0xfff0a0); ctx.addNode(nd); const r = ctx.world.get(h, game.C.NodeRef); r.node = nd; const i = ctx.world.indexOf(h), T = game.C.Transform; T.x[i] = p[0] + (Math.random() - 0.5); T.y[i] = p[1] + Math.random(); T.z[i] = p[2] + (Math.random() - 0.5); } },
+  hud(ctx) { $('hl').textContent = 'COINS ' + ctx.state.get('coins') + ' / 5'; },
+  onFixedUpdate(ctx) {
+    const v = ctx.input.vector('moveX', 'moveY', this.mv), vel = O.getVelocity(this.hero), sp = ctx.input.down('sprint') ? 9 : 5, y = this.yaw;
+    const fx = -Math.sin(y), fz = -Math.cos(y), rx = Math.cos(y), rz = -Math.sin(y);
+    O.setVelocity(this.hero, (fx * v.y + rx * v.x) * sp, vel[1], (fz * v.y + rz * v.x) * sp);
+    if (ctx.input.pressedFixed('jump') && Math.abs(vel[1]) < 0.1) O.applyImpulse(this.hero, 0, 6.5 * 70, 0);
+  },
+  onUpdate(ctx, dt) {
+    const l = ctx.input.look(dt, this.look); if (ctx.input.pointerLocked || ctx.input.mouseDown(0) || ctx.input.touchCount) { this.yaw -= l.x; this.pitch = Math.max(-0.3, Math.min(1.3, this.pitch + l.y)); }
+    if (ctx.input.pressed('interact')) O.interact(this.hero, { range: 3 });
+    if (ctx.input.pressed('pause')) { game.togglePause(); $('big').textContent = game.isPaused ? 'PAUSE\nEsc で再開' : ''; }
+    const p = O.getPosition(this.hero); if (p[1] < -10) { O.setPosition(this.hero, 0, 2, 12); O.setVelocity(this.hero, 0, 0, 0); say('落ちました。スタートへ戻ります'); }
+  },
+  cam() { const p = O.getPosition(this.hero) || [0, 0, 0], d = 8, cam = game.camera; cam.setPosition(p[0] + Math.sin(this.yaw) * Math.cos(this.pitch) * d, p[1] + 1 + Math.sin(this.pitch) * d, p[2] + Math.cos(this.yaw) * Math.cos(this.pitch) * d); cam.lookAt(p[0], p[1] + 0.5, p[2]); },
+  onExit() { $('msg').textContent = ''; $('big').textContent = ''; }
+});
+
+/* ---------- クリア ---------- */
+game.scenes.register('clear', {
+  onEnter(ctx) { const t = ctx.params.time || 0, best = ctx.state.get('best'); if (!best || t < best) ctx.state.set('best', Math.round(t * 10) / 10);
+    $('big').textContent = 'STAGE CLEAR!\nタイム ' + fmt(t, 1) + ' 秒（ベスト ' + ctx.state.get('best') + '）\n\nEnter でタイトルへ'; $('hl').textContent = ''; $('hr').textContent = '';
+    this.t = 0; this.cubes = []; for (let i = 0; i < 40; i++) this.cubes.push(ctx.spawn({ position: [(Math.random() - 0.5) * 12, 8 + Math.random() * 10, (Math.random() - 0.5) * 6 - 4], node: box(0.5, 0.5, 0.5, 0xffd23a + Math.floor(Math.random() * 0x2020)), body: { shape: 'box', halfExtents: [0.25, 0.25, 0.25], restitution: 0.5 } }));
+    ctx.addBody({ type: 'static', shape: 'box', halfExtents: [20, 0.5, 20], position: [0, -0.5, -4] }); eng.camera.setPosition(0, 5, 14); eng.camera.lookAt(0, 3, -4); },
+  onUpdate(ctx) { if (ctx.input.pressed('start')) game.scenes.load('title'); },
+  onExit() { $('big').textContent = ''; }
+});
+
+$('pause').onclick = () => { game.togglePause(); $('pause').textContent = game.isPaused ? '再開' : '一時停止'; };
+let slow = false; $('slow').onclick = () => { slow = !slow; game.setTimeScale(slow ? 0.3 : 1); $('slow').textContent = slow ? '通常速度' : 'スロー 0.3x'; };
+$('restart').onclick = () => game.scenes.load('title');
+$('c').addEventListener('click', () => { if (game.scenes.current === 'stage' && !inp.pointerLocked && !('ontouchstart' in window)) inp.requestPointerLock(); });
+setInterval(() => { const s = game.getStats(), r = game.getResourceStats(); metrics($('m'), [['シーン', game.scenes.current || '—'], ['FPS', fmt(s.fps, 0)], ['固定ステップ/フレーム', s.fixedSteps], ['CPU ms', fmt(s.cpuMs)], ['エンティティ', r.entities], ['剛体', r.rigidBodies], ['Node', r.sceneGraphNodes], ['状態', game.isPaused ? '一時停止' : '実行中']]); }, 400);
+// 一時停止中もポーズ解除ができるよう、一時停止フックで入力を見る
+game.onPausedUpdate(() => { if (inp.pressed('pause')) { game.resume(); $('big').textContent = ''; $('pause').textContent = '一時停止'; } });
+game.on('error', e => { $('status').textContent = 'エラー: ' + e.message; console.error(e); });
+await game.scenes.load('title'); $('status').textContent = '実行中'; game.start();
+</script></body></html>

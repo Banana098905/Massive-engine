@@ -1,0 +1,87 @@
+{
+  "when": "2026-12-07T14:10:59.966Z",
+  "userAgent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/159.0.8154.6 Safari/537.36",
+  "renderer": "SwiftShader(ソフトウェアGL)。実GPUではない",
+  "pass": 13,
+  "fail": 0,
+  "results": [
+    {
+      "name": "実 Web Worker で地形ストリーミング（Worker 生成・同期と同一結果）",
+      "ok": true,
+      "ms": 479,
+      "detail": "{\"chunks\":32,\"completed\":32,\"peakBusy\":3,\"transferredKB\":953}"
+    },
+    {
+      "name": "Worker クラッシュ→自動再起動→生成継続（実ブラウザ）",
+      "ok": true,
+      "ms": 218,
+      "detail": "{\"crashes\":2,\"restarts\":2,\"loaded\":32,\"disabled\":false}"
+    },
+    {
+      "name": "CSM（3 カスケード）描画・GLエラー無し・フォールバック",
+      "ok": true,
+      "ms": 940,
+      "detail": "{\"cascades\":3,\"shadowDrawCalls\":61,\"diffVsSingle\":173,\"diffVsNoShadow\":667,\"nonBg\":62724}"
+    },
+    {
+      "name": "LOD ジオモーフ／ディザ・クロスフェード シェーダのコンパイルと描画（GLエラー無し）",
+      "ok": true,
+      "ms": 1376,
+      "detail": "{\"lodCounts\":{\"0\":12,\"1\":20,\"2\":36,\"3\":12},\"nonBg\":116360}"
+    },
+    {
+      "name": "遠方座標の描画精度: 5,000,000m でカメラ/箱を 5cm ずつ動かす（Floating Origin 無し vs 有り）",
+      "ok": true,
+      "ms": 504,
+      "detail": "{\"without_FloatingOrigin\":{\"changed\":2,\"of\":19},\"with_FloatingOrigin\":{\"changed\":19,\"of\":19},\"note\":\"「無し」は Float32 の刻み(約0.5m)で動きが量子化される想定。値は参考\"}"
+    },
+    {
+      "name": "Floating Origin 再配置: 描画位置の連続性（再配置の前後で画像が一致）",
+      "ok": true,
+      "ms": 297,
+      "detail": "{\"shifts\":1,\"origin\":[100,0,0],\"pixelDiff\":0,\"camX\":10}"
+    },
+    {
+      "name": "長時間ストリーミング: GPU/CPU 資源が一定範囲に収まる（往復移動 × 繰り返し）",
+      "ok": true,
+      "ms": 3849,
+      "detail": "{\"geometriesPerLap\":[63,65,63,65,63,65],\"loadedPerLap\":[60,60,60,60,60,60]}"
+    },
+    {
+      "name": "モバイルエミュレーション（390x700 DPR3・タッチ）で Worker ストリーミング描画 ※エミュレーションであり実機ではない",
+      "ok": true,
+      "ms": 665,
+      "detail": "{\"dpr\":3,\"touch\":true,\"chunks\":32}"
+    },
+    {
+      "name": "ページ起動 /examples/worker-terrain-demo.html",
+      "ok": true,
+      "ms": 5709,
+      "detail": ""
+    },
+    {
+      "name": "ページ起動 /examples/floating-origin-demo.html",
+      "ok": true,
+      "ms": 5059,
+      "detail": ""
+    },
+    {
+      "name": "ページ起動 /examples/lod-compare-demo.html",
+      "ok": true,
+      "ms": 4608,
+      "detail": ""
+    },
+    {
+      "name": "ページ起動 /examples/large-world-demo.html",
+      "ok": true,
+      "ms": 5674,
+      "detail": ""
+    },
+    {
+      "name": "ページ起動 /bench/worker-compare.html",
+      "ok": true,
+      "ms": 4947,
+      "detail": ""
+    }
+  ]
+}

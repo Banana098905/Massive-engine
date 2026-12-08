@@ -1,0 +1,15 @@
+{
+  "when": "2026-12-08T05:12:23.145Z",
+  "userAgent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/159.0.8154.6 Safari/537.36",
+  "renderer": "SwiftShader(ソフトウェアGL)想定: --use-angle=swiftshader",
+  "pass": 0,
+  "fail": 1,
+  "results": [
+    {
+      "name": "Profiler統合: CPU/更新/描画/ドローコールを集計・GPU非対応は null で明示",
+      "ok": false,
+      "ms": 2273,
+      "detail": "page.evaluate: Error: frame 未集計"
+    }
+  ]
+}

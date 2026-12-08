@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="ja"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>MASSIVE ENGINE 1.5 — Worker 地形生成</title><link rel="stylesheet" href="assets/demo.css">
+<style>#wrap{position:relative}#hud{position:absolute;left:12px;top:10px;right:12px;pointer-events:none;text-shadow:0 1px 3px #000;font-weight:600;display:flex;justify-content:space-between;gap:12px}
+.warn{color:#ffc875;border:1px solid #d98b2b;border-radius:6px;padding:6px 10px;margin:8px 0;font-size:13px}.btns button.on{outline:2px solid #5aa9ff}</style></head>
+<body><header><h1>MASSIVE ENGINE 1.5 — Worker 地形生成</h1><nav></nav></header>
+<div class="layout"><section class="card"><div class="head"><div><b>WASD / 矢印 移動・Q/E 上下・Shift 加速・ドラッグで視点</b><div class="note" style="margin:0">地形チャンクを Web Worker で並列生成します。ボタンで Worker ON/OFF（同期生成）を切り替えて、高速移動時のフレーム時間と足元の読み込み状況を比べられます。</div></div></div>
+<div id="wrap"><canvas id="c" tabindex="0" aria-label="3D 画面" style="touch-action:none"></canvas><div id="hud"><span id="hl"></span><span id="hr"></span></div></div>
+<div class="foot"><span id="status">初期化中…</span></div></section>
+<aside class="side"><section class="card panel"><h2>操作</h2><div class="btns" id="ctl" style="flex-wrap:wrap"></div><div id="gpu" class="warn" style="display:none"></div></section>
+<section class="card panel"><h2>計測（実測値のみ表示）</h2><div id="m" class="metrics"></div><p class="note">update 時間 = 1 フレームの world.update() + 描画のメインスレッド CPU 時間。Worker 値は「Worker で生成した累計」。GPU 時間はこのページでは測れません（null 相当）。</p></section></aside></div>
+<script type="module">
+import * as ME from '../dist/massive-engine.esm.js';
+import { nav, $, fmt, int, metrics } from './assets/nav.js'; import { startRig, touchPad, gpuInfo } from './assets/v15demo.js'; nav('worker-terrain-demo.html');
+const q = new URLSearchParams(location.search); const btn = (label, fn, on) => { const b = document.createElement('button'); b.textContent = label; b.onclick = () => { fn(b); }; if (on) b.classList.add('on'); $('ctl').appendChild(b); return b; };
+
+let workers = q.get('workers') === '0' ? false : 3, speed = 60;
+const rig = startRig({ ME, canvas: $('c'), start: [0, 80, 0], speed, world: { workers, loadRadius: 5, unloadRadius: 7 }, onFrame: draw });
+touchPad(rig.fly, $('wrap')); const gi = gpuInfo(rig.game.engine.gl); if (gi.software) { $('gpu').style.display = ''; $('gpu').textContent = '注意: ソフトウェア描画（' + gi.renderer + '）です。これは実 GPU の性能ではありません。'; }
+let wb = btn('Worker: ON', () => { workers = workers ? false : 3; wb.textContent = 'Worker: ' + (workers ? 'ON' : 'OFF（同期）'); rig.build({ world: { workers, loadRadius: 5, unloadRadius: 7 } }); }, true);
+for (const sp of [30, 150, 400]) btn('速度 ' + sp + ' m/s', () => { rig.fly.speed = sp; });
+btn('Worker を 1 つ落とす（復旧テスト）', () => { if (rig.world.pool) rig.world.pool.debugCrash(0); else $('status').textContent = '同期モードでは Worker がありません'; });
+btn('前へ自動飛行', b => { rig.auto = !rig.auto; b.classList.toggle('on', rig.auto); });
+let n = 0; function draw(r, dt) { if (r.auto) r.fly.keys.add('KeyW'); else if (!r.fly.keys.has('KeyW') && !r.fly.touch.fwd) r.fly.keys.delete('KeyW'); if (++n % 10) return; const w = r.world, s = w.getStats(), ws = w.getWorkerStats(), t = r.timing(), cx = Math.floor(r.fly.pos[0] / 64), cz = Math.floor(r.fly.pos[2] / 64), gr = w.isChunkLoaded(Math.floor(r.fly.pos[0] / 64), Math.floor(r.fly.pos[2] / 64));
+  $('hl').textContent = `X ${fmt(r.fly.pos[0], 0)}  Z ${fmt(r.fly.pos[2], 0)}  ${fmt(r.fly.speedNow || 0, 0)} m/s`; $('hr').textContent = gr ? '' : '足元の地形を生成中…';
+  metrics($('m'), [['モード', ws.mode], ['update+描画 平均 ms', fmt(t.mean)], ['P95 ms', fmt(t.p95)], ['最大 ms', fmt(t.max)], ['読み込み済み', int(s.chunks.loaded)], ['待機/読込中', int(s.chunks.queued) + '/' + int(s.chunks.loading)], ['Worker 数/稼働', ws.size ? ws.size + '/' + ws.busy : '—'], ['Worker 完了', int(ws.completed)], ['Worker 生成 平均 ms', ws.completed ? fmt(ws.workerGenMs / ws.completed) : '—'], ['キャンセル', int(ws.cancelled)], ['クラッシュ/再起動', int(ws.crashes) + '/' + int(ws.restarts)], ['転送 KB', ws.transferredBytes ? int(ws.transferredBytes / 1024) : '—'], ['描画 draw calls', int(r.game.engine.getStats().drawCalls)], ['三角形', int(r.game.engine.getStats().triangles)]]); $('status').textContent = 'エリア (' + cx + ',' + cz + ')'; }
+
+</script></body></html>

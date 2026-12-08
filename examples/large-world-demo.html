@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="ja"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>MASSIVE ENGINE 1.5 — 大規模ワールド探索</title><link rel="stylesheet" href="assets/demo.css">
+<style>#wrap{position:relative}#hud{position:absolute;left:12px;top:10px;right:12px;pointer-events:none;text-shadow:0 1px 3px #000;font-weight:600;display:flex;justify-content:space-between;gap:12px}
+.warn{color:#ffc875;border:1px solid #d98b2b;border-radius:6px;padding:6px 10px;margin:8px 0;font-size:13px}.btns button.on{outline:2px solid #5aa9ff}</style></head>
+<body><header><h1>MASSIVE ENGINE 1.5 — 大規模ワールド探索</h1><nav></nav></header>
+<div class="layout"><section class="card"><div class="head"><div><b>WASD / 矢印 移動・Q/E 上下・Shift 加速・ドラッグで視点</b><div class="note" style="margin:0">Worker 生成 + Floating Origin + 先読みストリーミング + カスケードシャドウを組み合わせた探索デモです。最大 400 m/s で飛んでも地形が追従します。</div></div></div>
+<div id="wrap"><canvas id="c" tabindex="0" aria-label="3D 画面" style="touch-action:none"></canvas><div id="hud"><span id="hl"></span><span id="hr"></span></div></div>
+<div class="foot"><span id="status">初期化中…</span></div></section>
+<aside class="side"><section class="card panel"><h2>操作</h2><div class="btns" id="ctl" style="flex-wrap:wrap"></div><div id="gpu" class="warn" style="display:none"></div></section>
+<section class="card panel"><h2>計測（実測値のみ表示）</h2><div id="m" class="metrics"></div><p class="note">影は CSM（3 カスケード、描画範囲 300 m）。この環境がソフトウェア描画の場合は遅く見えます（性能の証拠ではありません）。</p></section></aside></div>
+<script type="module">
+import * as ME from '../dist/massive-engine.esm.js';
+import { nav, $, fmt, int, metrics } from './assets/nav.js'; import { startRig, touchPad, gpuInfo } from './assets/v15demo.js'; nav('large-world-demo.html');
+const q = new URLSearchParams(location.search); const btn = (label, fn, on) => { const b = document.createElement('button'); b.textContent = label; b.onclick = () => { fn(b); }; if (on) b.classList.add('on'); $('ctl').appendChild(b); return b; };
+
+let csm = true; const rig = startRig({ ME, canvas: $('c'), start: [1000000, 90, 1000000], speed: 40, shadows: true, origin: { threshold: 1024, snap: 512 }, world: { workers: 'auto', loadRadius: 6, unloadRadius: 8, maxLoadedChunks: 200, props: true, castShadow: true }, onFrame: draw });
+const setCsm = on => { const L = rig.game.engine._defaultLights && rig.game.engine._defaultLights[1]; if (L) { L.castShadow = true; L.shadow.cascades = on ? 3 : 1; L.shadow.distance = 300; L.shadow.extent = 80; } }; setCsm(true); touchPad(rig.fly, $('wrap'));
+const gi = gpuInfo(rig.game.engine.gl); if (gi.software) { $('gpu').style.display = ''; $('gpu').textContent = '注意: ソフトウェア描画（' + gi.renderer + '）です。FPS は実 GPU の値ではありません。'; }
+let cb = btn('CSM: ON', () => { csm = !csm; cb.textContent = 'CSM: ' + (csm ? 'ON' : 'OFF'); setCsm(csm); }, true); for (const sp of [20, 100, 400]) btn('速度 ' + sp + ' m/s', () => { rig.fly.speed = sp; });
+btn('1,000 km 先へテレポート', () => { rig.teleport(1000000 + 1000000 * (Math.random() - 0.5), 1000000 + 500000 * (Math.random() - 0.5)); });
+let n = 0; let fps = 0, lt = performance.now(); function draw(r) { const t = performance.now(); fps = fps * 0.95 + (1000 / Math.max(1, t - lt)) * 0.05; lt = t; if (++n % 10) return; const a = r.abs(), w = r.world, s = w.getStats(), es = r.game.engine.getStats(), ws = w.getWorkerStats(), tm = r.timing();
+  $('hl').textContent = `絶対 X ${fmt(a[0], 0)}  Z ${fmt(a[2], 0)}  ${fmt(r.fly.speedNow || 0, 0)} m/s`; $('hr').textContent = w.isChunkLoaded(Math.floor((r.fly.pos[0] + w.originX) / 64), Math.floor((r.fly.pos[2] + w.originZ) / 64)) ? '' : '地形を生成中…';
+  metrics($('m'), [['FPS（この環境）', fmt(fps, 1)], ['update+描画 平均/P95 ms', fmt(tm.mean) + ' / ' + fmt(tm.p95)], ['最大 ms', fmt(tm.max)], ['読み込み済みチャンク', int(s.chunks.loaded)], ['Worker', ws.mode + ' ×' + (ws.size || 0)], ['原点再配置', int(r.origin.shifts)], ['影カスケード', int(es.shadowCascades || 0)], ['draw calls（影込み別）', int(es.drawCalls) + ' (+' + int(es.shadowDrawCalls) + ')'], ['三角形', int(es.triangles)], ['GPU ms', es.gpuMs == null ? '測定不可' : fmt(es.gpuMs)], ['JS ヒープ MB', es.jsHeapMB == null ? '—' : fmt(es.jsHeapMB, 1)]]); $('status').textContent = '先読み: ' + fmt(w.aheadChunks, 1) + ' チャンク'; }
+
+</script></body></html>

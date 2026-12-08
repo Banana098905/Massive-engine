@@ -1,0 +1,44 @@
+{
+  "name": "massive-engine",
+  "version": "3.0.0",
+  "description": "MASSIVE ENGINE 3.0 — 依存ライブラリなしの汎用 WebGL 2 3Dゲームエンジン（物理・地形・描画・環境・ゲームランタイム）",
+  "type": "module",
+  "main": "dist/massive-engine.esm.js",
+  "module": "dist/massive-engine.esm.js",
+  "browser": "dist/massive-engine.js",
+  "files": [
+    "dist",
+    "massive-engine.js",
+    "massive-engine.mjs",
+    "src"
+  ],
+  "scripts": {
+    "build": "node tools/build.mjs",
+    "test": "node --test \"tests/unit/*.test.js\"",
+    "bench:game": "node --expose-gc bench/game-bench.mjs",
+    "bench:streaming": "node --expose-gc bench/streaming-bench.mjs --out bench/results/streaming-v1.5-node-legacy.json",
+    "bench:v15": "node --expose-gc bench/v15-streaming-bench.mjs --out bench/results/streaming-v1.5-node.json",
+    "test:browser15": "node tests/browser/run15.mjs",
+    "test:browser": "node tests/browser/run.mjs",
+    "bench:physics": "node bench/physics-bench.mjs",
+    "serve": "node tools/serve.mjs",
+    "bench:collision": "node --expose-gc bench/collision-bench.mjs",
+    "bench:load": "node --expose-gc bench/load-tests.mjs",
+    "bench:render": "node bench/render-bench.mjs"
+  },
+  "devDependencies": {
+    "esbuild": "^0.28.2"
+  },
+  "optionalDependencies": {},
+  "keywords": [
+    "webgl2",
+    "3d",
+    "engine",
+    "instancing",
+    "physics",
+    "collision",
+    "particles"
+  ],
+  "license": "UNLICENSED",
+  "private": false
+}

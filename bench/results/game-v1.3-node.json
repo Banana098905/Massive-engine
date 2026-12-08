@@ -1,0 +1,185 @@
+{
+  "when": "2026-11-02T22:31:25.137Z",
+  "node": "v22.23.4",
+  "cpu": "Intel(R) Xeon(R) Processor @ 2.10GHz x2",
+  "quick": false,
+  "results": {
+    "ecs.update.1000": {
+      "ecsMs": {
+        "median": 0.005,
+        "p95": 0.009,
+        "min": 0.005,
+        "max": 2.066,
+        "mean": 0.023
+      },
+      "plainObjectsMs": {
+        "median": 0.087,
+        "p95": 0.453,
+        "min": 0.073,
+        "max": 2.182,
+        "mean": 0.181
+      },
+      "perEntityNs": 5.024
+    },
+    "ecs.update.10000": {
+      "ecsMs": {
+        "median": 0.059,
+        "p95": 0.085,
+        "min": 0.053,
+        "max": 0.106,
+        "mean": 0.063
+      },
+      "plainObjectsMs": {
+        "median": 0.044,
+        "p95": 1.38,
+        "min": 0.029,
+        "max": 1.516,
+        "mean": 0.341
+      },
+      "perEntityNs": 5.945
+    },
+    "ecs.update.100000": {
+      "ecsMs": {
+        "median": 0.584,
+        "p95": 0.907,
+        "min": 0.444,
+        "max": 1.168,
+        "mean": 0.647
+      },
+      "plainObjectsMs": {
+        "median": 0.606,
+        "p95": 0.983,
+        "min": 0.525,
+        "max": 10.959,
+        "mean": 0.962
+      },
+      "perEntityNs": 5.836
+    },
+    "ecs.update.500000": {
+      "ecsMs": {
+        "median": 2.536,
+        "p95": 3.907,
+        "min": 2.377,
+        "max": 4.055,
+        "mean": 2.72
+      },
+      "plainObjectsMs": {
+        "median": 6.453,
+        "p95": 7.743,
+        "min": 5.868,
+        "max": 39.311,
+        "mean": 7.366
+      },
+      "perEntityNs": 5.072
+    },
+    "ecs.alloc.100k.1000frames": {
+      "heapGrowthBytes": 3360,
+      "ecsArrayMB": 6.054,
+      "gcExposed": true
+    },
+    "ecs.lifecycle": {
+      "createPerSec": 1432346.942,
+      "destroyPerSec": 5067012.379,
+      "poolCyclesPerSec": 5089633.044,
+      "spawnDestroyCyclesPerSec": 1820832.149,
+      "poolCreatedTotal": 1000,
+      "poolSpeedup": 2.795
+    },
+    "loop.headless.bodies.100": {
+      "cpuMs": {
+        "median": 0.152,
+        "p95": 1.5,
+        "min": 0.01,
+        "max": 3.395,
+        "mean": 0.426
+      },
+      "fixedMs": {
+        "median": 0.139,
+        "p95": 1.394,
+        "min": 0.001,
+        "max": 3.364,
+        "mean": 0.402
+      },
+      "avgFixedStepsPerFrame": 1,
+      "activeBodies": 44,
+      "sleeping": 56,
+      "droppedTime": 0,
+      "frameBudgetUsedMedian": 0.009
+    },
+    "loop.headless.bodies.500": {
+      "cpuMs": {
+        "median": 2.758,
+        "p95": 5.293,
+        "min": 0.073,
+        "max": 33.118,
+        "mean": 3.368
+      },
+      "fixedMs": {
+        "median": 2.664,
+        "p95": 5.157,
+        "min": 0.007,
+        "max": 32.472,
+        "mean": 3.256
+      },
+      "avgFixedStepsPerFrame": 1,
+      "activeBodies": 434,
+      "sleeping": 66,
+      "droppedTime": 0,
+      "frameBudgetUsedMedian": 0.165
+    },
+    "loop.headless.bodies.1000": {
+      "cpuMs": {
+        "median": 7.125,
+        "p95": 9.925,
+        "min": 0.14,
+        "max": 14.009,
+        "mean": 7.342
+      },
+      "fixedMs": {
+        "median": 6.934,
+        "p95": 9.656,
+        "min": 0.01,
+        "max": 13.787,
+        "mean": 7.129
+      },
+      "avgFixedStepsPerFrame": 1,
+      "activeBodies": 944,
+      "sleeping": 56,
+      "droppedTime": 0,
+      "frameBudgetUsedMedian": 0.427
+    },
+    "loop.headless.bodies.2000": {
+      "cpuMs": {
+        "median": 18.072,
+        "p95": 28.877,
+        "min": 0.404,
+        "max": 47.272,
+        "mean": 18.534
+      },
+      "fixedMs": {
+        "median": 17.539,
+        "p95": 28.244,
+        "min": 0.031,
+        "max": 46.819,
+        "mean": 18.02
+      },
+      "avgFixedStepsPerFrame": 1,
+      "activeBodies": 1939,
+      "sleeping": 61,
+      "droppedTime": 0,
+      "frameBudgetUsedMedian": 1.084
+    },
+    "scene.switch.500objects": {
+      "switchMs": {
+        "median": 4.005,
+        "p95": 14.635,
+        "min": 2.946,
+        "max": 17.929,
+        "mean": 5.963
+      },
+      "remainingBodies": 501,
+      "remainingEntities": 500,
+      "remainingNodes": 501
+    }
+  }
+}

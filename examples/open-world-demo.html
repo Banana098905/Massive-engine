@@ -1,0 +1,118 @@
+<!doctype html>
+<html lang="ja"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>MASSIVE ENGINE 1.4 — オープンワールド（Open World Streaming）</title><link rel="stylesheet" href="assets/demo.css">
+<style>
+#wrap{position:relative}
+#hud{position:absolute;left:12px;top:10px;right:12px;pointer-events:none;display:flex;justify-content:space-between;gap:12px;text-shadow:0 1px 3px #000;font-weight:600}
+#msg{position:absolute;left:0;right:0;bottom:16px;text-align:center;pointer-events:none;font-size:15px;text-shadow:0 1px 4px #000}
+#loading{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;pointer-events:none;font-size:22px;font-weight:700;text-shadow:0 2px 8px #000;background:rgba(6,12,22,.35);transition:opacity .25s}
+#loading.off{opacity:0}
+/* 開発者デバッグパネル: ゲーム UI（#hud など）とは別枠・別配色で区別する */
+#dev{border:1px dashed #d98b2b;background:linear-gradient(180deg,#1b1710,#110f0a)}
+#dev h2{color:#ffc875}
+#dev .metric{background:#0d0b07;border-color:#3a2f1a}
+#dev table td,#dev table th{font-variant-numeric:tabular-nums}
+.tag{display:inline-block;font-size:10px;border:1px solid #d98b2b;color:#ffc875;border-radius:4px;padding:0 5px;margin-left:6px;vertical-align:middle}
+</style></head>
+<body>
+<header><h1>MASSIVE ENGINE 1.4 — オープンワールド</h1><nav></nav></header>
+<div class="layout">
+<section class="card"><div class="head"><div><b>WASD 移動 / Shift 走る / Space ジャンプ / ドラッグ・クリックで視点 / F3 デバッグパネル</b>
+<div class="note" style="margin:0">広い地形が、歩いた方向へ自動で読み込まれ、離れた場所は解放されます。遠くは粗いメッシュ（LOD）になります。木・岩・NPC・箱は物理つきで、チャンクが解放されても消えず、戻ると復元されます。</div></div></div>
+<div id="wrap"><canvas id="c" tabindex="0" aria-label="ゲーム画面"></canvas><div id="hud"><span id="hl"></span><span id="hr"></span></div><div id="loading">地形を読み込み中…</div><div id="msg"></div></div>
+<div class="foot"><span id="status">初期化中…</span></div></section>
+<aside class="side">
+<section class="card panel" id="dev"><h2>開発者デバッグパネル<span class="tag">DEV</span></h2>
+<div id="m" class="metrics"></div>
+<table style="margin-top:10px"><thead><tr><th>計測（ms）</th><th>平均</th><th>P95</th><th>最大</th></tr></thead><tbody id="t"></tbody></table>
+<div class="btns" style="margin-top:10px"><button id="occ">オクルージョン: OFF</button><button id="tp">5km 先へ瞬間移動</button><button id="bench">20 秒ベンチ</button></div>
+<pre class="code" id="bres" style="display:none"></pre>
+<p class="note">この枠は開発者向けです。通常のゲーム UI（左上のコイン表示・画面下のメッセージ）とは独立しています。F3 で表示/非表示。</p></section>
+<section class="card panel"><h2>使っている機能</h2><p class="note">StreamingWorld（チャンク読み込み/解放・優先順位・キャンセル・キャッシュ）/ TerrainGenerator（シード固定・高さマップ・法線・継ぎ目対策）/ LOD 4 段 / フラスタムカリング / 高さ場の物理 / ECS Entity の凍結・休眠・復元 / メモリ予算</p></section>
+</aside></div>
+<script type="module">
+import * as ME from '../dist/massive-engine.esm.js';
+import { nav, $, fmt, int, metrics } from './assets/nav.js'; nav('open-world-demo.html');
+const q = new URLSearchParams(location.search), seed = q.get('seed') || 'massive-1.4', radius = Number(q.get('radius')) || 5, AUTO = q.get('auto') === '1';
+const game = new ME.Game({ canvas: $('c'), fixedTimeStep: 1 / 60, layers: ['default', 'player', 'world'], engineOptions: { background: '#8fc3ee', shadows: false, onError: e => { $('status').textContent = 'エラー: ' + e.message; console.error(e); } } });
+const eng = game.engine, inp = game.input, O = game.objects; inp.bindPreset('tps'); game.camera.far = (radius + 2) * 64; game.camera.near = 0.3;
+const mat = c => new ME.Material({ color: c, specular: 0.05 }), crateGeo = ME.Geometry.box(1, 1, 1), crateMat = mat(0xb98a4a), npcGeo = ME.Geometry.box(0.8, 1.8, 0.8), npcMat = mat(0x6a7aff);
+
+/* ---------- ストリーミングワールド（仕様書どおりの呼び方） ---------- */
+const world = game.world.createStreamingWorld({ chunkSize: 64, loadRadius: radius, unloadRadius: radius + 2, maxLoadedChunks: 128, physicsRadius: 2, terrain: { seed }, memoryBudgetMB: 256 });
+// チャンクが初めて読み込まれたときに 1 度だけ、箱と NPC を置く（再読み込みしても増えない・解放中は休眠して保持される）
+world.entities.registerSpawner((chunk, rng) => {
+  const out = [], S = world.chunkSize;
+  for (let k = 0; k < 2; k++) { const x = chunk.cx * S + 8 + rng() * 48, z = chunk.cz * S + 8 + rng() * 48, y = world.getHeightAt(x, z);
+    out.push(O.prop({ name: 'crate', position: [x, y + 1.5, z], node: new ME.Mesh(crateGeo, crateMat), layer: 'world', body: { shape: 'box', halfExtents: [0.5, 0.5, 0.5], mass: 8, friction: 0.7 } })); }
+  if (rng() < 0.4) { const x = chunk.cx * S + 10 + rng() * 44, z = chunk.cz * S + 10 + rng() * 44, y = world.getHeightAt(x, z), h = O.npc({ name: 'villager', position: [x, y + 1.4, z], node: new ME.Mesh(npcGeo, npcMat), layer: 'world',
+      behavior: { data: { dir: rng() * 6.28, t: 0 }, onUpdate(self, dt) { const b = O.getBehavior(self).data; b.t -= dt; if (b.t <= 0) { b.t = 2 + Math.random() * 3; b.dir = Math.random() * 6.28; } const v = O.getVelocity(self); if (v) O.setVelocity(self, Math.sin(b.dir) * 1.2, v[1], Math.cos(b.dir) * 1.2); else { const p = O.getPosition(self); O.setPosition(self, p[0] + Math.sin(b.dir) * 1.2 * dt, p[1], p[2] + Math.cos(b.dir) * 1.2 * dt); } /* 凍結中（物理なし）は座標だけで歩く */ } } });
+    world.entities.track(h, { logicInterval: 1, dormantLogic(e, dt) { const b = O.getBehavior(e).data, p = O.getPosition(e); b.dir += 0.3; O.setPosition(e, p[0] + Math.sin(b.dir) * 1.2 * dt, p[1], p[2] + Math.cos(b.dir) * 1.2 * dt); } }); } // 休眠中も NPC の「予定」だけは進む
+  return out;
+});
+
+/* ---------- プレイヤー ---------- */
+const sx = 20, sz = 20; const heroNode = new ME.Mesh(ME.Geometry.sphere(0.45, 16, 10), mat(0xff7a45));
+const hero = O.character({ name: 'hero', tags: ['player'], layer: 'player', position: [sx, world.getHeightAt(sx, sz) + 2, sz], node: heroNode });
+world.entities.track(hero); // 足元の地面が用意できるまで凍結される（落下しない）
+let yaw = 0.6, pitch = 0.35; const look = { x: 0, y: 0 }, mv = { x: 0, y: 0 }; let autoYaw = 0;
+const say = (t, ms = 2500) => { $('msg').textContent = t; clearTimeout(say.t); say.t = setTimeout(() => $('msg').textContent = '', ms); };
+game.onFixedUpdate(() => {
+  if (world.entities.getState(hero) !== 'active') return; const vel = O.getVelocity(hero); if (!vel) return;
+  let vx = 0, vz = 0; const sp = inp.down('sprint') ? 12 : 6;
+  if (AUTO) { vx = -Math.sin(autoYaw) * 9; vz = -Math.cos(autoYaw) * 9; } else { const v = inp.vector('moveX', 'moveY', mv), fx = -Math.sin(yaw), fz = -Math.cos(yaw), rx = Math.cos(yaw), rz = -Math.sin(yaw); vx = (fx * v.y + rx * v.x) * sp; vz = (fz * v.y + rz * v.x) * sp; }
+  O.setVelocity(hero, vx, vel[1], vz);
+  const p = O.getPosition(hero), onGround = p[1] - 0.9 - world.getHeightAt(p[0], p[2]) < 0.25 && Math.abs(vel[1]) < 1.5;
+  if (!AUTO && inp.pressedFixed('jump') && onGround) O.applyImpulse(hero, 0, 7 * 70, 0);
+});
+game.onUpdate((dt) => {
+  const l = inp.look(dt, look); if (inp.pointerLocked || inp.mouseDown(0) || inp.touchCount) { yaw -= l.x; pitch = Math.max(-0.3, Math.min(1.3, pitch + l.y)); }
+  if (AUTO) { autoYaw += dt * 0.05 * Math.sin(game.time * 0.3); }
+  const p = O.getPosition(hero); if (p) { if (p[1] < world.getHeightAt(p[0], p[2]) - 30) { O.setPosition(hero, p[0], world.getHeightAt(p[0], p[2]) + 3, p[2]); O.setVelocity(hero, 0, 0, 0); say('落ちたので地表へ戻しました'); }
+    world.setCenter(p); }   // ← 仕様書どおり: 中心を渡して update()
+  world.update();
+  const ready = world.isGroundReady(p ? p[0] : 0, p ? p[2] : 0); $('loading').classList.toggle('off', ready);
+  $('hl').textContent = p ? `X ${fmt(p[0], 0)}  Z ${fmt(p[2], 0)}  高さ ${fmt(p[1], 1)} m` : ''; const s = world.getChunkAt(p[0], p[2]); $('hr').textContent = s ? `エリア (${s.cx}, ${s.cz})` : '';
+});
+game.onLateUpdate(() => {
+  const p = O.getPosition(hero) || [0, 0, 0], d = 8, cam = game.camera; let cx = p[0] + Math.sin(yaw) * Math.cos(pitch) * d, cz = p[2] + Math.cos(yaw) * Math.cos(pitch) * d, cy = p[1] + 1 + Math.sin(pitch) * d;
+  cy = Math.max(cy, world.getHeightAt(cx, cz) + 1.2); cam.setPosition(cx, cy, cz); cam.lookAt(p[0], p[1] + 0.5, p[2]);
+});
+$('c').addEventListener('click', () => { if (!inp.pointerLocked && !('ontouchstart' in window)) inp.requestPointerLock(); });
+world.on('chunkLoaded', () => { }); world.on('memoryPressure', e => say('メモリ段階 ' + e.stage + '（' + fmt(e.ratio * 100, 0) + '%）', 1500));
+
+/* ---------- 開発者デバッグパネル（ゲーム UI とは独立） ---------- */
+const KB = v => v == null ? '—' : fmt(v / 1048576, 1) + ' MB';
+function refresh() {
+  const s = world.getStats(), r = s.render, t = s.timings, p = O.getPosition(hero);
+  metrics($('m'), [['FPS', fmt(s.fps, 0)], ['フレーム P95', fmt(s.frameP95Ms, 1) + ' ms'], ['CPU フレーム', fmt(s.cpuFrameMs, 1) + ' ms'], ['update()', fmt(t.updateMs.mean, 2) + ' ms'],
+    ['読込済み / 読込中 / 待機', `${s.chunks.loaded} / ${s.scheduler.loading} / ${s.scheduler.queued}`], ['物理登録 / 見える / 除外', `${s.chunks.physics} / ${s.chunks.visible} / ${s.chunks.culled}`],
+    ['LOD 0/1/2/3', s.lod.counts.join(' / ')], ['描画物 / DrawCall', r ? `${r.visibleObjects + r.visibleInstanceChunks} / ${r.drawCalls}` : '—'], ['三角形', r ? int(r.triangles) : '—'], ['GPU 資源', KB(r && r.gpuBytes)],
+    ['JS ヒープ', KB(s.memory.jsHeapMB == null ? null : s.memory.jsHeapMB * 1048576)], ['管理メモリ(見積)', KB(s.memory.usedBytes) + ' / 段階 ' + s.memory.stage], ['キャッシュ', s.chunks.cached + ' 枚 / hit ' + s.counters.cacheHits], ['Entity 動/凍/休', `${s.entities.active} / ${s.entities.frozen} / ${s.entities.dormant}`],
+    ['取り消し', s.counters.loadsCancelled], ['LOD 切替(累計)', s.counters.lodSwitches]]);
+  const row = (n, w) => `<tr><td>${n}</td><td>${fmt(w.mean, 2)}</td><td>${fmt(w.p95, 2)}</td><td>${fmt(w.max, 2)}</td></tr>`;
+  $('t').innerHTML = row('チャンク生成', t.genMs) + row('チャンク読込(CPU)', t.loadMs) + row('読込レイテンシ(実時間)', t.loadLatencyMs) + row('チャンク解放', t.unloadMs) + row('LOD 再構築', t.lodRebuildMs) + row('物理登録', t.physicsRegMs) + row('update()', t.updateMs) + row('フレーム間隔', t.frameMs);
+  $('status').textContent = '実行中 — seed: ' + seed + (p ? '' : '');
+}
+setInterval(refresh, 250);
+document.addEventListener('keydown', e => { if (e.code === 'F3') { e.preventDefault(); $('dev').style.display = $('dev').style.display === 'none' ? '' : 'none'; } });
+$('occ').onclick = () => { world.setOcclusion(!world.occlusion.enabled); $('occ').textContent = 'オクルージョン: ' + (world.occlusion.enabled ? 'ON（実験的）' : 'OFF'); };
+$('tp').onclick = () => { const p = O.getPosition(hero); O.setPosition(hero, p[0] + 5000, world.terrain.heightAt(p[0] + 5000, p[2]) + 3, p[2]); O.setVelocity(hero, 0, 0, 0); say('5km 先へ移動。足元が読み込まれるまで待機します', 3000); };
+$('bench').onclick = async () => { $('bench').disabled = true; $('bres').style.display = ''; $('bres').textContent = '計測中…（自動で前進します）'; const r = await window.__demo.benchmark(20); $('bres').textContent = JSON.stringify(r, null, 1); $('bench').disabled = false; };
+
+/* ---------- 計測（Playwright や手動から呼べる） ---------- */
+window.__demo = {
+  game, world, hero, ME, setAuto(v) { /* AUTO は URL パラメータ auto=1 でのみ有効 */ return AUTO; },
+  /** seconds 秒間、フレーム時間・チャンク統計を記録して要約を返す。AUTO でなければプレイヤーを前進させる。 */
+  async benchmark(seconds = 20) {
+    const t0 = performance.now(), frames = []; let last = t0, maxLoading = 0, peakLoadedMs = 0; const c0 = Object.assign({}, world.stats.counters); for (const k of Object.keys(world.stats.win)) world.stats.win[k].clear(); const dirKeep = yaw; /* カウンタは消さず差分を取る */
+    const off = game.onUpdate(() => { const t = performance.now(); frames.push(t - last); last = t; const s = world.scheduler; maxLoading = Math.max(maxLoading, s.loading); });
+    const walk = game.onFixedUpdate(() => { if (!AUTO && world.entities.getState(hero) === 'active') { const v = O.getVelocity(hero), f = -Math.sin(dirKeep), g = -Math.cos(dirKeep); O.setVelocity(hero, f * 12, v[1], g * 12); } });
+    await new Promise(r => setTimeout(r, seconds * 1000)); off(); walk(); const s = world.getStats(); frames.sort((a, b) => a - b); const pick = p => frames[Math.min(frames.length - 1, Math.floor(frames.length * p))] || 0;
+    return { seconds, frames: frames.length, fpsMean: frames.length / seconds, frameMsMean: frames.reduce((a, b) => a + b, 0) / (frames.length || 1), frameMsP95: pick(0.95), frameMsP99: pick(0.99), frameMsMax: frames[frames.length - 1] || 0, maxConcurrentLoading: maxLoading,
+      chunksLoaded: s.counters.chunksLoaded - c0.chunksLoaded, chunksUnloaded: s.counters.chunksUnloaded - c0.chunksUnloaded, cancelled: s.counters.loadsCancelled - c0.loadsCancelled, genMs: s.timings.genMs, loadMs: s.timings.loadMs, unloadMs: s.timings.unloadMs, updateMs: s.timings.updateMs, lod: s.lod.counts, render: s.render, memory: s.memory, peakLoadedMs, note: 'SwiftShader(ソフトウェアGL)などの環境ではFPSはGPUの値ではありません。' };
+  }
+};
+game.on('error', e => { $('status').textContent = 'エラー: ' + e.message; console.error(e); });
+game.start();
+</script></body></html>

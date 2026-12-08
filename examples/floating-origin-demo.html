@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="ja"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>MASSIVE ENGINE 1.5 — Floating Origin</title><link rel="stylesheet" href="assets/demo.css">
+<style>#wrap{position:relative}#hud{position:absolute;left:12px;top:10px;right:12px;pointer-events:none;text-shadow:0 1px 3px #000;font-weight:600;display:flex;justify-content:space-between;gap:12px}
+.warn{color:#ffc875;border:1px solid #d98b2b;border-radius:6px;padding:6px 10px;margin:8px 0;font-size:13px}.btns button.on{outline:2px solid #5aa9ff}</style></head>
+<body><header><h1>MASSIVE ENGINE 1.5 — Floating Origin</h1><nav></nav></header>
+<div class="layout"><section class="card"><div class="head"><div><b>WASD / 矢印 移動・Q/E 上下・Shift 加速・ドラッグで視点</b><div class="note" style="margin:0">絶対座標 X=2,000,000 m（2,000 km 先）で飛び回ります。Floating Origin を OFF にすると、Float32 の精度不足で地形・カメラが粗い刻みでガタつくのを確認できます（ON なら滑らか）。</div></div></div>
+<div id="wrap"><canvas id="c" tabindex="0" aria-label="3D 画面" style="touch-action:none"></canvas><div id="hud"><span id="hl"></span><span id="hr"></span></div></div>
+<div class="foot"><span id="status">初期化中…</span></div></section>
+<aside class="side"><section class="card panel"><h2>操作</h2><div class="btns" id="ctl" style="flex-wrap:wrap"></div><div id="gpu" class="warn" style="display:none"></div></section>
+<section class="card panel"><h2>計測（実測値のみ表示）</h2><div id="m" class="metrics"></div><p class="note">描画座標 = 絶対座標 − 原点。ON のとき一定距離で原点を再配置し、チャンク・カメラ・物理・ECS を同期します。チャンクキーの上限は ±2,097 km（64 m チャンク）。</p></section></aside></div>
+<script type="module">
+import * as ME from '../dist/massive-engine.esm.js';
+import { nav, $, fmt, int, metrics } from './assets/nav.js'; import { startRig, touchPad, gpuInfo } from './assets/v15demo.js'; nav('floating-origin-demo.html');
+const q = new URLSearchParams(location.search); const btn = (label, fn, on) => { const b = document.createElement('button'); b.textContent = label; b.onclick = () => { fn(b); }; if (on) b.classList.add('on'); $('ctl').appendChild(b); return b; };
+
+const FAR = 2000000; let useOrigin = q.get('origin') !== '0';
+const rig = startRig({ ME, canvas: $('c'), start: [FAR, 60, 0], speed: 8, origin: useOrigin ? { threshold: 1024, snap: 512 } : false, world: { workers: 'auto', loadRadius: 4, unloadRadius: 6 }, onFrame: draw });
+touchPad(rig.fly, $('wrap')); const gi = gpuInfo(rig.game.engine.gl); if (gi.software) { $('gpu').style.display = ''; $('gpu').textContent = '注意: ソフトウェア描画（' + gi.renderer + '）です。見た目の検証用で、性能値ではありません。'; }
+let ob = btn('Floating Origin: ' + (useOrigin ? 'ON' : 'OFF'), () => { useOrigin = !useOrigin; ob.textContent = 'Floating Origin: ' + (useOrigin ? 'ON' : 'OFF'); rig.build({ origin: useOrigin ? { threshold: 1024, snap: 512 } : false, start: [FAR, 60, 0] }); }, true);
+for (const sp of [2, 8, 60]) btn('速度 ' + sp + ' m/s', () => { rig.fly.speed = sp; }); btn('原点(0,0)へ（精度が最良）', () => { rig.build({ origin: useOrigin ? { threshold: 1024, snap: 512 } : false, start: [0, 60, 0] }); });
+let n = 0; function draw(r) { if (++n % 10) return; const a = r.abs(), o = r.origin, t = r.timing(), ulp = Math.pow(2, Math.floor(Math.log2(Math.max(1, Math.abs(r.origin ? r.fly.pos[0] : a[0])))) - 23);
+  $('hl').textContent = `絶対 X ${fmt(a[0], 3)}  Z ${fmt(a[2], 3)}`; $('hr').textContent = `描画 X ${fmt(r.fly.pos[0], 3)}  Z ${fmt(r.fly.pos[2], 3)}`;
+  metrics($('m'), [['Floating Origin', o ? 'ON' : 'OFF'], ['原点 X', o ? int(o.x) : '0'], ['原点 Z', o ? int(o.z) : '0'], ['再配置回数', o ? int(o.shifts) : '—'], ['描画座標の Float32 刻み(m)', ulp.toExponential(2)], ['update+描画 平均 ms', fmt(t.mean)], ['読み込み済み', int(r.world.getStats().chunks.loaded)]]); $('status').textContent = useOrigin ? '再配置しても見た目は連続します' : 'OFF: 2,000 km 先では Float32 の刻みが約 0.125 m です（ガタつきが見えます）'; }
+
+</script></body></html>
