@@ -209,9 +209,9 @@ const flashLight = new PointLight(0xffa040, 0, 4.5);
 scene.add(ambient, sun, lampLight, neonLight, flashLight);
 
 /* ---------------------------------------------------------------- 部屋・机 */
-const wallMat = M(0x1d2336, { specular: 0.05 }), wallMat2 = M(0x232b42, { specular: 0.05 });
+const wallMat = M(0x1d2336, { specular: 0.05, transparent: true }), wallMat2 = M(0x232b42, { specular: 0.05, transparent: true });
 part(scene, BOX(60, 16, 0.3), wallMat, 8, 3.8, -3.7, { cast: false, name: 'wall-back' });
-part(scene, BOX(0.3, 16, 40), wallMat2, -6.75, 3.8, 14, { cast: false, name: 'wall-left' });
+const leftWall = part(scene, BOX(0.3, 16, 40), wallMat2, -6.75, 3.8, 14, { cast: false, name: 'wall-left' });
 part(scene, BOX(60, 0.3, 60), M(0x121622, { specular: 0.05 }), 8, -4.35, 14, { cast: false, name: 'floor' });
 
 const woodTex = canvasTex(1024, 560, (g, w, h) => {
@@ -246,6 +246,7 @@ const neonSign = (() => {
   const m = new Mesh(Geometry.plane(6.4, 1.6), mat, { name: 'neon' }); m.setPosition(0.4, 2.7, -3.5); m.setRotationEuler(Math.PI / 2, 0, 0); scene.add(m);
   return { mesh: m, mat };
 })();
+let posterMat = null;
 (() => {
   const tex = canvasTex(512, 720, (g, w, h) => {
     g.fillStyle = '#10182a'; g.fillRect(0, 0, w, h); g.strokeStyle = '#2de2e6'; g.lineWidth = 6; g.strokeRect(18, 18, w - 36, h - 36);
@@ -256,7 +257,8 @@ const neonSign = (() => {
     g.fillStyle = '#9aa6c7'; g.font = '500 22px ' + FONT; g.fillText('スイッチ ・ ノブ ・ トイガン', w / 2, 550);
   });
   const pg = G(scene, -6.58, 2.45, -1.7); pg.setRotationEuler(0, 0, -Math.PI / 2);
-  const m = new Mesh(Geometry.plane(2.6, 3.6), new Material({ map: tex, unlit: true, doubleSided: true }), { name: 'poster' });
+  posterMat = new Material({ map: tex, unlit: true, doubleSided: true, transparent: true });
+  const m = new Mesh(Geometry.plane(2.6, 3.6), posterMat, { name: 'poster' });
   m.setRotationEuler(0, Math.PI / 2, 0); pg.add(m);
 })();
 
@@ -669,7 +671,11 @@ engine.addUpdate((dt) => {
   const c = engine.controls;
   if (viewAnim) { viewAnim.t = Math.min(1, viewAnim.t + dt / 0.7); const e = 1 - Math.pow(1 - viewAnim.t, 3), f = viewAnim.from; c.distance = lerp(f.d, HOME.d, e); c.yaw = lerp(f.y, HOME.y, e); c.pitch = lerp(f.p, HOME.p, e); for (let k = 0; k < 3; k++) c.target[k] = lerp(f.tg[k], HOME.tg[k], e); if (viewAnim.t >= 1) viewAnim = null; }
   else if (intro < 1 && !userMoved) { intro = Math.min(1, intro + dt / 2.4); const e = 1 - Math.pow(1 - intro, 3); c.distance = lerp(HOME.d + 5.5, HOME.d, e); c.yaw = lerp(0.95, HOME.y, e); c.pitch = lerp(0.95, HOME.p, e); }
-  c.yaw = clamp(c.yaw, -1.2, 1.25); c.target[0] = clamp(c.target[0], -4, 5); c.target[1] = clamp(c.target[1], -0.5, 2.5); c.target[2] = clamp(c.target[2], -3, 3); c.update();
+  c.yaw = clamp(c.yaw, -0.98, 1.12);
+  const camX = engine.camera.position[0];
+  const wallFade = clamp((camX + 6.45) / 1.15, 0.06, 1);
+  wallMat2.opacity = wallFade; leftWall.visible = wallFade > 0.07;
+  if (posterMat) posterMat.opacity = wallFade; c.target[0] = clamp(c.target[0], -4, 5); c.target[1] = clamp(c.target[1], -0.5, 2.5); c.target[2] = clamp(c.target[2], -3, 3); c.update();
   // OGP撮影モード: 自動で数発撃つ
   if (OGP) { ogpT += dt; if (!OGP_DONE.a && ogpT > 0.6) { OGP_DONE.a = 1; fire(); } if (!OGP_DONE.b && ogpT > 0.78) { OGP_DONE.b = 1; fire(); } if (!OGP_DONE.c && ogpT > 0.95) { OGP_DONE.c = 1; fire(); } window.__ogpT = ogpT; }
 });
