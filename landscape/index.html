@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>夕方の山岳湖 — MASSIVE ENGINE リアルタイム3Dデモ</title>
+<meta name="description" content="ブラウザで動く独自3Dエンジン MASSIVE ENGINE だけで描いた、夕方の山岳湖。空・霧・水面の反射までリアルタイム描画。">
+<link rel="canonical" href="https://banana098905.github.io/Massive-engine/landscape/">
+<meta property="og:type" content="website">
+<meta property="og:title" content="夕方の山岳湖 — MASSIVE ENGINE">
+<meta property="og:description" content="ブラウザで動く独自3Dエンジンで作った、リアルタイムの夕方の山岳湖。">
+<meta property="og:url" content="https://banana098905.github.io/Massive-engine/landscape/">
+<meta property="og:image" content="https://banana098905.github.io/Massive-engine/landscape/ogp.png">
+<meta property="og:image:width" content="1200"><meta property="og:image:height" content="630">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="夕方の山岳湖 — MASSIVE ENGINE">
+<meta name="twitter:description" content="ブラウザで動く独自3Dエンジンで作った、リアルタイムの夕方の山岳湖。">
+<meta name="twitter:image" content="https://banana098905.github.io/Massive-engine/landscape/ogp.png">
+<style>
+html,body{margin:0;height:100%;background:#0b1220;overflow:hidden;font-family:system-ui,-apple-system,"Hiragino Sans","Noto Sans JP",sans-serif;color:#f2e9de;-webkit-user-select:none;user-select:none}
+#c{position:fixed;inset:0;width:100%;height:100%;display:block;touch-action:none;cursor:grab}
+#c:active{cursor:grabbing}
+#loading{position:fixed;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;
+ background:linear-gradient(#1b2a45,#d98a55 78%,#2b3347);transition:opacity .9s;pointer-events:none;font-size:14px;letter-spacing:.12em;text-shadow:0 1px 8px #0008}
+#loading.off{opacity:0}
+#loading b{font-size:15px;letter-spacing:.3em;font-weight:600}
+#bar{width:160px;height:2px;background:#fff3;border-radius:2px;overflow:hidden}#bar i{display:block;height:100%;width:0;background:#ffd9a8;transition:width .2s}
+#hud{position:fixed;left:0;right:0;bottom:0;padding:10px 14px calc(10px + env(safe-area-inset-bottom,0px));display:flex;gap:14px;align-items:center;flex-wrap:wrap;
+ font-size:12px;background:linear-gradient(transparent,#0a0f1c88);text-shadow:0 1px 4px #0009}
+#hud .t{opacity:.85;letter-spacing:.14em;font-weight:600}
+#hud label{display:flex;align-items:center;gap:8px}
+#hud input[type=range]{width:min(34vw,200px);accent-color:#f0a868}
+#hud button{background:#ffffff1c;border:1px solid #ffffff44;color:inherit;border-radius:14px;padding:4px 11px;font:inherit;cursor:pointer}
+#hud button[aria-pressed=true]{background:#f0a86855}
+#fps{margin-left:auto;opacity:.6;font-variant-numeric:tabular-nums}
+#title{position:fixed;left:14px;top:calc(10px + env(safe-area-inset-top,0px));font-size:11px;letter-spacing:.28em;opacity:.8;text-shadow:0 1px 6px #0009;pointer-events:none}
+#cap{position:fixed;left:0;right:0;bottom:7%;text-align:center;font-size:clamp(12px,2.6vw,20px);letter-spacing:.16em;opacity:0;transition:opacity 1s;text-shadow:0 1px 10px #000b;pointer-events:none}
+#err{position:fixed;inset:0;display:none;align-items:center;justify-content:center;padding:24px;text-align:center;background:#101828;font-size:15px;line-height:1.7}
+body.clean #hud,body.clean #title{display:none}
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<div id="title">MASSIVE ENGINE ・ ALPINE LAKE</div>
+<div id="cap">MASSIVE ENGINE<br><span style="font-size:.7em;opacity:.85">banana098905.github.io/Massive-engine/landscape</span></div>
+<div id="hud">
+  <span class="t">夕方 → 日没後</span>
+  <label><input id="tod" type="range" min="0" max="1" step="0.001" value="0.12" aria-label="時刻"></label>
+  <button id="cine" aria-pressed="true">シネマティック</button>
+  <span id="fps"></span>
+</div>
+<div id="loading"><b>MASSIVE ENGINE</b><span id="lmsg">地形を生成中…</span><div id="bar"><i id="barI"></i></div></div>
+<div id="err">WebGL 2 に対応したブラウザでお試しください。<br><small id="errd"></small></div>
+
+<script src="massive-engine.js"></script>
+<script src="terrain-core.js"></script>
+<script src="shaders.js"></script>
+<script src="landscape.js"></script>
+</body>
+</html>
