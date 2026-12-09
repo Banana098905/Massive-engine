@@ -47,6 +47,12 @@
   .toast{left:50%;bottom:calc(26px + env(safe-area-inset-bottom));transform:translate(-50%,14px);opacity:0;transition:opacity .18s,transform .18s;background:rgba(14,18,28,.88);border:1px solid var(--line);color:var(--ink);padding:9px 16px;border-radius:999px;font-size:13px;white-space:nowrap}
   .toast.on{opacity:1;transform:translate(-50%,0)}
   .badge{right:calc(16px + env(safe-area-inset-right));bottom:calc(14px + env(safe-area-inset-bottom));font-size:11px;color:var(--dim);letter-spacing:.06em}
+  .score{left:calc(18px + env(safe-area-inset-left));top:calc(86px + env(safe-area-inset-top));display:flex;gap:14px;align-items:center;background:rgba(11,14,20,.58);border:1px solid var(--line);border-radius:14px;padding:9px 13px;backdrop-filter:blur(8px);-webkit-backdrop-filter:blur(8px)}
+  .score small{display:block;color:var(--dim);font-size:10px;letter-spacing:.14em}
+  .score strong{display:block;font-size:19px;line-height:1.05;font-variant-numeric:tabular-nums}
+  .score .mission{max-width:150px;color:var(--dim);font-size:11px;line-height:1.45}
+  .hint{left:50%;top:calc(16px + env(safe-area-inset-top));transform:translate(-50%,-8px);opacity:0;transition:opacity .25s,transform .25s;background:rgba(11,14,20,.78);border:1px solid rgba(45,226,230,.35);color:var(--ink);border-radius:999px;padding:8px 14px;font-size:12px;white-space:nowrap;backdrop-filter:blur(8px);-webkit-backdrop-filter:blur(8px)}
+  .hint.on{opacity:1;transform:translate(-50%,0)}
   #fallback{position:fixed;inset:0;display:none;place-items:center;text-align:center;padding:24px;z-index:5;background:var(--bg)}
   #fallback.on{display:grid}
   #fallback p{max-width:460px;line-height:1.8;color:var(--dim)}
@@ -54,7 +60,16 @@
   #loading{position:fixed;inset:0;display:grid;place-items:center;z-index:4;background:var(--bg);color:var(--dim);font-size:13px;letter-spacing:.2em;transition:opacity .5s}
   #loading.off{opacity:0;pointer-events:none}
   body.ogp .hud,body.ogp #loading{display:none}
-  @media (max-width:640px){.help{display:none}.title p{display:none}}
+  @media (max-width:760px){
+    .help{display:none}.title p{display:none}.badge{display:none}
+    .title{top:calc(12px + env(safe-area-inset-top));left:calc(14px + env(safe-area-inset-left))}
+    .tools{top:auto;bottom:calc(12px + env(safe-area-inset-bottom));right:calc(10px + env(safe-area-inset-right));left:calc(10px + env(safe-area-inset-left));justify-content:flex-end;flex-wrap:wrap}
+    .tools button{padding:9px 10px;font-size:11px;background:rgba(14,18,28,.82)}
+    .score{top:calc(52px + env(safe-area-inset-top));left:calc(12px + env(safe-area-inset-left));gap:10px;padding:8px 10px}
+    .score strong{font-size:16px}.score .mission{display:none}
+    .hint{top:auto;bottom:calc(62px + env(safe-area-inset-bottom));max-width:calc(100vw - 24px);overflow:hidden;text-overflow:ellipsis}
+    .toast{bottom:calc(108px + env(safe-area-inset-bottom));max-width:calc(100vw - 24px);overflow:hidden;text-overflow:ellipsis}
+  }
 </style>
 </head>
 <body>
@@ -65,7 +80,14 @@
   <button id="btnSound" aria-pressed="false" title="サウンド (M)">サウンド ON</button>
   <button id="btnReset" title="的ブロックを積み直す (R)">的を積み直す</button>
   <button id="btnView" title="視点を戻す (V)">視点リセット</button>
+  <button id="btnShare" title="このデモを共有">共有</button>
 </div>
+<div class="hud score" aria-label="ブロック崩しのスコア">
+  <div><small>TOPPLED</small><strong><span id="scoreToppled">0</span>/10</strong></div>
+  <div><small>SHOTS</small><strong id="scoreShots">0</strong></div>
+  <div class="mission">トイガンでブロックを全部崩そう</div>
+</div>
+<div class="hud hint" id="hint">トイガンをドラッグで狙って、クリックで発射</div>
 <div class="hud help">
   <b>ドラッグ</b> 視点を回す　<b>ホイール</b> ズーム<br>
   <b>スイッチ・ボタン</b> クリック　<b>ノブ・スライダー</b> ドラッグ<br>
@@ -101,9 +123,12 @@ if (OGP) document.body.classList.add('ogp');
 
 /* ---------------------------------------------------------------- エンジン */
 const canvas = $('stage');
+const SMALL_SCREEN = Math.min(innerWidth, innerHeight) < 760;
+const PORTRAIT = innerHeight > innerWidth;
+const HOME_DISTANCE = PORTRAIT ? 19.5 : (innerWidth < 900 ? 16 : 13.5);
 const engine = ME.create({
-  canvas, shadows: true, background: '#0a0d14', antialias: true, maxPixelRatio: 2, defaultLights: false, fov: 38,
-  controls: { target: [0.6, 0.45, -0.1], distance: 13.5, yaw: 0.3, pitch: 0.62, minDistance: 5, maxDistance: 20, minPitch: 0.12, maxPitch: 1.35 },
+  canvas, shadows: true, background: '#0a0d14', antialias: true, maxPixelRatio: SMALL_SCREEN ? 1.5 : 2, defaultLights: false, fov: PORTRAIT ? 44 : 38,
+  controls: { target: [0.6, 0.45, -0.1], distance: HOME_DISTANCE, yaw: 0.3, pitch: 0.62, minDistance: 5, maxDistance: 24, minPitch: 0.12, maxPitch: 1.35 },
   onError: e => console.warn('[engine]', e && e.message || e)
 });
 engine.camera.near = 0.2; engine.camera.far = 200;
@@ -167,6 +192,9 @@ const sfx = {
 };
 let toastT = 0;
 function toast(msg) { const el = $('toast'); el.textContent = msg; el.classList.add('on'); clearTimeout(toastT); toastT = setTimeout(() => el.classList.remove('on'), 1900); }
+const buzz = pattern => { try { navigator.vibrate && navigator.vibrate(pattern); } catch (_) {} };
+let hintT = 0;
+function hint(msg, ms = 2600) { const el = $('hint'); el.textContent = msg; el.classList.add('on'); clearTimeout(hintT); hintT = setTimeout(() => el.classList.remove('on'), ms); }
 
 /* ---------------------------------------------------------------- 状態 */
 const state = { lamp: true, fan: false, neon: true, arm: true, dim: 0.8, fanSpeed: 0.5, neonColor: [1.0, 0.24, 0.55] };
@@ -174,7 +202,7 @@ const anims = [];   // 毎フレーム呼ぶ更新関数
 
 /* ---------------------------------------------------------------- 照明 */
 const ambient = new AmbientLight(0xaab8ff, 0.3);
-const sun = new DirectionalLight(0xbfcaff, 0.5, { direction: [0.42, -0.85, -0.34], castShadow: true, shadow: { extent: 11, mapSize: 2048, target: [0, 0, -0.3], bias: 0.0008 } });
+const sun = new DirectionalLight(0xbfcaff, 0.5, { direction: [0.42, -0.85, -0.34], castShadow: true, shadow: { extent: 11, mapSize: SMALL_SCREEN ? 1024 : 2048, target: [0, 0, -0.3], bias: 0.0008 } });
 const lampLight = new PointLight(0xffc880, 1.35, 10); lampLight.setPosition(0.85, 1.75, -2.55);
 const neonLight = new PointLight(0xff3d8b, 1.6, 12); neonLight.setPosition(0.5, 2.6, -2.9);
 const flashLight = new PointLight(0xffa040, 0, 4.5);
@@ -260,7 +288,7 @@ function makeToggle(x, key, label, ledRGB, onChange) {
   labelMesh(scene, label, 0.9, 0.3, x, PANEL.top + 0.004, z + 0.62, { size: 0.64 });
   const t = { on: false, angle: 0.55, target: 0.55, led, pivot };
   t.set = (on, silent) => { t.on = on; t.target = on ? -0.55 : 0.55; led.set(on); if (!silent) { sfx.clack(); } onChange && onChange(on); };
-  const act = { cursor: 'pointer', click: () => t.set(!t.on) };
+  const act = { cursor: 'pointer', label: label + 'スイッチを切り替える', click: () => { buzz(12); t.set(!t.on); } };
   tag(pivot, act); base.act = act;
   anims.push(dt => { t.angle = sm(t.angle, t.target, 22, dt); pivot.setRotationEuler(t.angle, 0, 0); });
   toggles[key] = t; return t;
@@ -282,7 +310,7 @@ const knob = (() => {
   for (let i = 0; i <= 10; i++) { const a = lerp(-2.4, 2.4, i / 10); part(scene, BOX(0.025, 0.012, 0.09), M(0x9aa6c7, { unlit: true }), x + Math.sin(a) * 0.62, PANEL.top + 0.008, z - Math.cos(a) * 0.62, { cast: false, rot: [0, -a, 0] }); }
   labelMesh(scene, 'DIMMER', 1.1, 0.3, x, PANEL.top + 0.004, -0.74, { size: 0.58 });
   const k = { angle: lerp(-2.4, 2.4, (state.dim - 0.15) / 1.1), g };
-  const act = { cursor: 'grab', down() { audioInit(); }, move(ev, dx, dy) { k.angle = clamp(k.angle + (dx - dy) * 0.028, -2.4, 2.4); state.dim = lerp(0.15, 1.25, (k.angle + 2.4) / 4.8); g.setRotationEuler(0, -k.angle, 0); if (Math.abs(dx) + Math.abs(dy) > 1) { k.ticks = (k.ticks || 0) + 1; if (k.ticks % 4 === 0) sfx.clack(); } } };
+  const act = { cursor: 'grab', label: 'DIMMERノブをドラッグ', down() { audioInit(); }, move(ev, dx, dy) { k.angle = clamp(k.angle + (dx - dy) * 0.028, -2.4, 2.4); state.dim = lerp(0.15, 1.25, (k.angle + 2.4) / 4.8); g.setRotationEuler(0, -k.angle, 0); if (Math.abs(dx) + Math.abs(dy) > 1) { k.ticks = (k.ticks || 0) + 1; if (k.ticks % 4 === 0) sfx.clack(); } } };
   tag(g, act); g.setRotationEuler(0, -k.angle, 0); return k;
 })();
 
@@ -297,7 +325,7 @@ const slider = (() => {
   part(cap, BOX(0.28, 0.025, 0.05), M(0xff5a3c, { emissive: 0x802010 }), 0, 0.105, 0, { cast: false });
   const s = { cap, v: state.fanSpeed };
   const place = () => cap.setPosition(lerp(x0, x1, s.v), y + 0.14, z);
-  const act = { cursor: 'grab', down(ev) { audioInit(); this.move(ev, 0, 0); }, move(ev) { const r = ev.ray(); const hit = planeHit(r, y + 0.1); if (hit) { s.v = clamp((hit[0] - x0) / (x1 - x0), 0, 1); state.fanSpeed = s.v; place(); } } };
+  const act = { cursor: 'grab', label: 'FAN SPEEDをドラッグ', down(ev) { audioInit(); this.move(ev, 0, 0); }, move(ev) { const r = ev.ray(); const hit = planeHit(r, y + 0.1); if (hit) { s.v = clamp((hit[0] - x0) / (x1 - x0), 0, 1); state.fanSpeed = s.v; place(); } } };
   tag(cap, act); place(); return s;
 })();
 
@@ -310,7 +338,7 @@ const pushButtons = [];
   const cap = part(scene, CYL(0.2, 0.22, 0.14, 24), capMat, x, PANEL.top + 0.12, z, {});
   labelMesh(scene, name, 0.62, 0.22, x, PANEL.top + 0.004, -0.74, { size: 0.6 });
   const b = { cap, y: PANEL.top + 0.12, press: 0, mat: capMat, rgb };
-  const act = { cursor: 'pointer', down() { audioInit(); b.press = 1; state.neonColor = rgb.slice(); sfx.note(i); toast('NEON → ' + name); }, up() { b.press = 0; } };
+  const act = { cursor: 'pointer', label: name + 'ボタンでネオン色を変更', down() { audioInit(); buzz(10); b.press = 1; state.neonColor = rgb.slice(); sfx.note(i); toast('NEON → ' + name); }, up() { b.press = 0; } };
   tag(cap, act); pushButtons.push(b);
   anims.push(dt => { const target = b.press ? -0.07 : 0; b.off = sm(b.off || 0, target, 30, dt); cap.setPosition(x, b.y + b.off, z); setEmis(capMat, rgb, 0.3 + (b.press ? 0.9 : 0) + (sameCol(state.neonColor, rgb) ? 0.45 : 0)); });
 });
@@ -331,9 +359,9 @@ const bigBtn = (() => {
   const lid = part(hinge, BOX(1.5, 0.78, 1.6), lidMat, 0, 0.4, 0.82, { cast: false });
   part(hinge, BOX(0.5, 0.05, 0.12), M(0xe9edf8), 0, 0.76, 1.6, { cast: false });
   const b = { open: false, angle: 0, press: 0, off: 0, hinge, cooldown: 0 };
-  const lidAct = { cursor: 'pointer', click() { b.open = !b.open; sfx.clack(); toast(b.open ? 'カバーを開けた — 赤いボタンを押せる' : 'カバーを閉じた'); } };
+  const lidAct = { cursor: 'pointer', label: '赤いボタンのカバーを開閉', click() { b.open = !b.open; buzz(14); sfx.clack(); toast(b.open ? 'カバーを開けた — 赤いボタンを押せる' : 'カバーを閉じた'); } };
   tag(hinge, lidAct);
-  const btnAct = { cursor: 'pointer', down() { audioInit(); if (!b.open || b.cooldown > 0) return; b.press = 1; b.cooldown = 1.2; sfx.alarm(); sfx.pop(); confetti(cx, 0.9, cz); b.flash = 1.6; }, up() { b.press = 0; } };
+  const btnAct = { cursor: 'pointer', label: '赤いボタンを押す', down() { audioInit(); if (!b.open || b.cooldown > 0) { if (!b.open) hint('まず透明カバーをクリックして開けよう'); return; } buzz([25, 35, 25]); b.press = 1; b.cooldown = 1.2; sfx.alarm(); sfx.pop(); confetti(cx, 0.9, cz); b.flash = 1.6; }, up() { b.press = 0; } };
   tag(btn, btnAct);
   anims.push(dt => {
     b.angle = sm(b.angle, b.open ? -2.0 : 0, 12, dt); hinge.setRotationEuler(b.angle, 0, 0);
@@ -383,7 +411,7 @@ const fan = (() => {
   const rot = G(head, 0, 0, 0.05);
   for (let i = 0; i < 4; i++) { const arm = G(rot, 0, 0, 0); arm.setRotationEuler(0, 0, i * Math.PI / 2); const bl = part(arm, BOX(0.34, 0.7, 0.03), M(0xcfe6ff, { specular: 0.5, doubleSided: true }), 0, 0.42, 0, {}); bl.setRotationEuler(0.35, 0, 0); }
   part(rot, SPH(0.13, 14), metal, 0, 0, 0.0, {});
-  const act = { cursor: 'pointer', click() { toggles.fan.set(!toggles.fan.on); } };
+  const act = { cursor: 'pointer', label: '扇風機をON / OFF', click() { buzz(12); toggles.fan.set(!toggles.fan.on); } };
   tag(head, act);
   const f = { speed: 0, rot };
   let a = 0;
@@ -418,7 +446,7 @@ const spinner = (() => {
   part(g, CYL(0.13, 0.13, 0.2, 20), M(0xd8dcea, { specular: 0.9 }), 0, 0, 0, {});
   const s = { g, angle: 0, w: 0, dragging: false, last: 0, lastT: 0 };
   const ang = (ev) => { const hit = planeHit(ev.ray(), y); return hit ? Math.atan2(hit[0] - x, hit[2] - z) : null; };
-  const act = { cursor: 'grab',
+  const act = { cursor: 'grab', label: 'ハンドスピナーを回す',
     down(ev) { audioInit(); s.dragging = true; s.last = ang(ev); s.lastT = performance.now(); s.moved = false; },
     move(ev) { const a = ang(ev); if (a == null || s.last == null) return; let d = a - s.last; if (d > Math.PI) d -= 2 * Math.PI; if (d < -Math.PI) d += 2 * Math.PI; const t = performance.now(), dt = Math.max(0.008, (t - s.lastT) / 1000); s.angle += d; s.w = lerp(s.w, clamp(d / dt, -60, 60), 0.5); s.last = a; s.lastT = t; s.moved = true; },
     up() { s.dragging = false; },
@@ -451,7 +479,7 @@ part(gunMesh, BOX(0.26, 0.1, 0.36), gtip, 0, 0.0, 0.5, { rot: [-0.2, 0, 0] });  
 const flashMat = new Material({ color: 0xffb040, emissive: 0xff9020, unlit: true, transparent: true, opacity: 0.95, blending: 'additive', depthWrite: false });
 const flashMesh = new Mesh(SPH(0.26, 12), flashMat, { name: 'flash' }); flashMesh.setPosition(0, 1.08, -1.3); flashMesh.visible = false; gunMesh.add(flashMesh);
 const gunAct = {
-  cursor: 'grab',
+  cursor: 'grab', label: 'ドラッグで狙って、クリックで発射',
   down() { audioInit(); },
   move(ev) { const hit = planeHit(ev.ray(), 0.9); if (!hit) return; const dx = hit[0] - GUN.x, dz = hit[2] - GUN.z; if (Math.hypot(dx, dz) < 0.3) return; GUN.yaw = clamp(Math.atan2(-dx, -dz), -1.25, 1.25); },
   click() { fire(); }
@@ -465,6 +493,37 @@ anims.push(dt => {
   flashLight.intensity = GUN.flash > 0 ? 2.2 : 0;
 });
 
+/* スコア */
+const game = { shots: 0, toppled: 0, cleared: false };
+function updateScore() {
+  $('scoreShots').textContent = game.shots;
+  $('scoreToppled').textContent = game.toppled;
+}
+function resetGame() { game.shots = 0; game.toppled = 0; game.cleared = false; updateScore(); }
+
+/* 照準ガイド（弾道の点線） */
+const aimDots = [];
+{
+  const dotGeo = SPH(0.045, 10);
+  const dotMat = new Material({ color: 0xffa040, emissive: 0xcc5500, unlit: true, transparent: true, opacity: 0.75, depthWrite: false });
+  for (let i = 0; i < 18; i++) {
+    const dot = new Mesh(dotGeo, dotMat, { name: 'aim-dot' });
+    dot.castShadow = false; dot.receiveShadow = false; scene.add(dot); aimDots.push(dot);
+  }
+}
+function updateAimGuide() {
+  const show = state.arm && !OGP;
+  const th = GUN.yaw, dx = -Math.sin(th), dz = -Math.cos(th);
+  const mx = GUN.x + dx * 1.3, my = 1.15, mz = GUN.z + dz * 1.3;
+  aimDots.forEach((dot, i) => {
+    const t = 0.08 + i * 0.045;
+    dot.visible = show;
+    dot.setPosition(mx + dx * 19 * t, my + 1.1 * t - 12 * t * t, mz + dz * 19 * t);
+    const sc = 1 - i / (aimDots.length * 1.8); dot.setScale(sc, sc, sc);
+  });
+}
+anims.push(updateAimGuide);
+
 /* 弾（フォームボール） */
 const ballGeo = SPH(0.12, 14), ballMat = M(0xff7a1a, { specular: 0.3, emissive: 0x401800 });
 const balls = [];
@@ -473,7 +532,8 @@ function fire() {
   const th = GUN.yaw, dx = -Math.sin(th), dz = -Math.cos(th);
   const mx = GUN.x + dx * 1.3, my = 1.15, mz = GUN.z + dz * 1.3;
   gunRoot.updateWorldMatrix && gunRoot.updateWorldMatrix();
-  GUN.kick = 1; GUN.slide = 1; GUN.trig = 1; GUN.flash = 0.07; flashLight.setPosition(mx, my + 0.1, mz); sfx.bang();
+  GUN.kick = 1; GUN.slide = 1; GUN.trig = 1; GUN.flash = 0.07; flashLight.setPosition(mx, my + 0.1, mz); sfx.bang(); buzz(18);
+  game.shots++; updateScore();
   while (balls.length >= 28) { const o = balls.shift(); rigid.removeBody(o.h); o.mesh.removeFromParent(); }
   const mesh = new Mesh(ballGeo, ballMat, { castShadow: true, receiveShadow: true }); mesh.setPosition(mx, my, mz); scene.add(mesh);
   const h = rigid.addBody({ shape: 'sphere', radius: 0.12, mass: 0.16, position: [mx, my, mz], velocity: [dx * 19, 1.1, dz * 19], restitution: 0.5, friction: 0.5, ccd: true, node: mesh });
@@ -503,16 +563,16 @@ function buildBlocks() {
       const x = tray.cx + (i - (n - 1) / 2) * S, y = 0.05 + 0.23 + r * (S + 0.002), z = tray.cz - 0.2;
       const mesh = new Mesh(blockGeo, M(blockCols[ci++ % blockCols.length], { specular: 0.3, shininess: 30 }), { castShadow: true, receiveShadow: true }); mesh.setPosition(x, y, z); scene.add(mesh);
       const h = rigid.addBody({ shape: 'box', halfExtents: [0.23, 0.23, 0.23], position: [x, y, z], mass: 0.1, friction: 0.55, restitution: 0.05, linearDamping: 0.02, angularDamping: 0.08, node: mesh });
-      blocks.push({ h, mesh });
+      blocks.push({ h, mesh, home: [x, y, z], scored: false });
     }
   });
 }
-buildBlocks();
+buildBlocks(); resetGame();
 
 /* ---------------------------------------------------------------- 入力（ピッキング・ドラッグ） */
 function planeHit(ray, y) { const dy = ray.direction[1]; if (Math.abs(dy) < 1e-6) return null; const t = (y - ray.origin[1]) / dy; if (t < 0) return null; return [ray.origin[0] + ray.direction[0] * t, y, ray.origin[2] + ray.direction[2] * t]; }
 const decorate = ev => { const oe = ev.originalEvent; ev.ray = () => engine.screenRay(oe.clientX, oe.clientY); return ev; };
-const pickFilter = n => n.name !== 'label' && n.name !== 'neon' && n.name !== 'poster' && n.name !== 'flash';
+const pickFilter = n => n.name !== 'label' && n.name !== 'neon' && n.name !== 'poster' && n.name !== 'flash' && n.name !== 'aim-dot';
 function pickAct(ev) { const h = engine.pick(ev.originalEvent.clientX, ev.originalEvent.clientY, { filter: pickFilter }); return h && h.object.act ? h.object.act : null; }
 let active = null, down = null, hoverAct = null, userMoved = false;
 engine.on('pointerdown', ev => {
@@ -528,7 +588,7 @@ engine.on('pointermove', ev => {
     const dx = ev.x - down.lx, dy = ev.y - down.ly; down.lx = ev.x; down.ly = ev.y; down.moved += Math.abs(dx) + Math.abs(dy);
     active.move && active.move(ev, dx, dy); return;
   }
-  if (ev.pointerType === 'mouse') { const a = pickAct(ev); if (a !== hoverAct) { hoverAct = a; canvas.style.cursor = a ? a.cursor : 'default'; } }
+  if (ev.pointerType === 'mouse') { const a = pickAct(ev); if (a !== hoverAct) { hoverAct = a; canvas.style.cursor = a ? a.cursor : 'default'; if (a && a.label) hint(a.label, 1500); } }
 });
 const endPointer = ev => {
   if (!active) return; decorate(ev); const act = active, d = down; active = null; down = null; engine.controls.enabled = true; canvas.style.cursor = hoverAct ? hoverAct.cursor : 'default';
@@ -541,7 +601,7 @@ engine.on('pointerup', endPointer);
 engine.on('keydown', e => {
   const c = e.code;
   if (c === 'Space') { e.originalEvent.preventDefault(); audioInit(); fire(); }
-  else if (c === 'KeyR') { buildBlocks(); sfx.thud(0.2); }
+  else if (c === 'KeyR') { buildBlocks(); resetGame(); sfx.thud(0.2); toast('ブロックを積み直しました'); }
   else if (c === 'KeyM') toggleSound();
   else if (c === 'KeyV') resetView();
   else if (c === 'Digit1') toggles.lamp.set(!toggles.lamp.on);
@@ -553,10 +613,17 @@ engine.on('keydown', e => {
 /* HUDボタン */
 function toggleSound() { muted = !muted; if (master) master.gain.value = muted ? 0 : 0.55; $('btnSound').textContent = muted ? 'サウンド OFF' : 'サウンド ON'; $('btnSound').setAttribute('aria-pressed', String(muted)); }
 $('btnSound').onclick = () => { audioInit(); toggleSound(); };
-$('btnReset').onclick = () => { audioInit(); buildBlocks(); sfx.thud(0.2); toast('ブロックを積み直しました'); };
+$('btnReset').onclick = () => { audioInit(); buildBlocks(); resetGame(); sfx.thud(0.2); toast('ブロックを積み直しました'); };
 let viewAnim = null;
 function resetView() { const c = engine.controls; viewAnim = { t: 0, from: { d: c.distance, y: c.yaw, p: c.pitch, tg: Array.from(c.target) } }; }
 $('btnView').onclick = resetView;
+$('btnShare').onclick = async () => {
+  const data = { title: 'DESK CORNER — MASSIVE ENGINE', text: '机の上でいじれる3Dコーナー。スイッチ、ノブ、トイガンをブラウザで操作できます。', url: 'https://banana098905.github.io/Massive-engine/desk/' };
+  try {
+    if (navigator.share) await navigator.share(data);
+    else { await navigator.clipboard.writeText(data.url); toast('URLをコピーしました'); }
+  } catch (_) {}
+};
 
 /* ---------------------------------------------------------------- 初期状態 */
 toggles.lamp.set(true, true); toggles.neon.set(true, true); toggles.arm.set(true, true); toggles.fan.set(false, true);
@@ -564,7 +631,7 @@ toggles.lamp.angle = toggles.lamp.target; toggles.neon.angle = toggles.neon.targ
 
 /* ---------------------------------------------------------------- メインループ */
 let intro = OGP ? 1 : 0, ogpT = 0, neonK = 1;
-const HOME = { d: 13.5, y: 0.3, p: 0.62, tg: [0.6, 0.45, -0.1] };
+const HOME = { d: HOME_DISTANCE, y: 0.3, p: 0.62, tg: [0.6, 0.45, -0.1] };
 engine.addUpdate((dt) => {
   for (const f of anims) f(dt);
   // 部屋の明るさ（DIMMERノブ）
@@ -581,11 +648,27 @@ engine.addUpdate((dt) => {
   }
   for (let i = confettiList.length - 1; i >= 0; i--) { const c = confettiList[i]; c.t += dt; if (c.t > 9) { rigid.removeBody(c.h); c.mesh.removeFromParent(); confettiList.splice(i, 1); } }
   // 的ブロックの落下衝撃音（簡易）
-  for (const b of blocks) { const v = rigid.getLinearVelocity(b.h); if (!v) continue; const sp = Math.abs(v[1]); if (b.lastVy !== undefined && b.lastVy < -3 && sp < 1.2 && (b.cool || 0) <= 0) { sfx.thud(Math.min(0.35, -b.lastVy * 0.02)); b.cool = 0.15; } b.lastVy = v[1]; b.cool = Math.max(0, (b.cool || 0) - dt); }
+  for (const b of blocks) {
+    const v = rigid.getLinearVelocity(b.h); if (!v) continue;
+    const sp = Math.abs(v[1]);
+    if (b.lastVy !== undefined && b.lastVy < -3 && sp < 1.2 && (b.cool || 0) <= 0) { sfx.thud(Math.min(0.35, -b.lastVy * 0.02)); b.cool = 0.15; }
+    b.lastVy = v[1]; b.cool = Math.max(0, (b.cool || 0) - dt);
+    if (!b.scored && game.shots > 0) {
+      const p = rigid.getPosition(b.h);
+      if (p && (b.home[1] - p[1] > 0.34 || Math.hypot(p[0] - b.home[0], p[2] - b.home[2]) > 0.58)) {
+        b.scored = true; game.toppled++; updateScore(); buzz(8);
+        if (game.toppled === 5) toast('半分崩れた！ あと5個');
+        if (game.toppled >= blocks.length && !game.cleared) {
+          game.cleared = true; confetti(tray.cx, 2.2, tray.cz); sfx.pop(); buzz([30, 40, 30, 40, 60]);
+          toast('全部崩した！ ' + game.shots + '発でクリア');
+        }
+      }
+    }
+  }
   // カメラ
   const c = engine.controls;
   if (viewAnim) { viewAnim.t = Math.min(1, viewAnim.t + dt / 0.7); const e = 1 - Math.pow(1 - viewAnim.t, 3), f = viewAnim.from; c.distance = lerp(f.d, HOME.d, e); c.yaw = lerp(f.y, HOME.y, e); c.pitch = lerp(f.p, HOME.p, e); for (let k = 0; k < 3; k++) c.target[k] = lerp(f.tg[k], HOME.tg[k], e); if (viewAnim.t >= 1) viewAnim = null; }
-  else if (intro < 1 && !userMoved) { intro = Math.min(1, intro + dt / 2.4); const e = 1 - Math.pow(1 - intro, 3); c.distance = lerp(19, HOME.d, e); c.yaw = lerp(0.95, HOME.y, e); c.pitch = lerp(0.95, HOME.p, e); }
+  else if (intro < 1 && !userMoved) { intro = Math.min(1, intro + dt / 2.4); const e = 1 - Math.pow(1 - intro, 3); c.distance = lerp(HOME.d + 5.5, HOME.d, e); c.yaw = lerp(0.95, HOME.y, e); c.pitch = lerp(0.95, HOME.p, e); }
   c.yaw = clamp(c.yaw, -1.2, 1.25); c.target[0] = clamp(c.target[0], -4, 5); c.target[1] = clamp(c.target[1], -0.5, 2.5); c.target[2] = clamp(c.target[2], -3, 3); c.update();
   // OGP撮影モード: 自動で数発撃つ
   if (OGP) { ogpT += dt; if (!OGP_DONE.a && ogpT > 0.6) { OGP_DONE.a = 1; fire(); } if (!OGP_DONE.b && ogpT > 0.78) { OGP_DONE.b = 1; fire(); } if (!OGP_DONE.c && ogpT > 0.95) { OGP_DONE.c = 1; fire(); } window.__ogpT = ogpT; }
@@ -593,9 +676,9 @@ engine.addUpdate((dt) => {
 const OGP_DONE = {};
 if (OGP) { const c = engine.controls; c.yaw = 0.2; c.pitch = 0.5; c.distance = 12.2; c.target.set([0.5, 0.7, -0.5]); c.update(); GUN.yaw = -0.2; }
 
-requestAnimationFrame(() => requestAnimationFrame(() => $('loading').classList.add('off')));
+requestAnimationFrame(() => requestAnimationFrame(() => { $('loading').classList.add('off'); if (!OGP) setTimeout(() => hint('トイガンをドラッグで狙って、クリックで発射', 3600), 650); }));
 window.addEventListener('pagehide', () => { try { engine.dispose(); } catch (_) {} }, { once: true });
-window.__desk = { engine, state, toggles, fire, GUN, rigid, blocks };
+window.__desk = { engine, state, toggles, fire, GUN, rigid, blocks, game, buildBlocks, resetGame };
 }
 </script>
 </body>
