@@ -353,23 +353,23 @@ function buildScene() {
   const cyanLight = new ME.PointLight(0x38dfff, 2.8, 26); cyanLight.setPosition(-6, 5, 4); engine.add(cyanLight);
   const violetLight = new ME.PointLight(0x7c5cff, 1.8, 24); violetLight.setPosition(7, 3, -5); engine.add(violetLight);
   const underLight = new ME.PointLight(0x0ea5e9, 1.5, 18); underLight.setPosition(0, -5, 2); engine.add(underLight);
-  const warmLight = new ME.PointLight(0xffb35c, 1.35, 24); warmLight.setPosition(-5, 2.5, -5); engine.add(warmLight);
+  const warmLight = new ME.PointLight(0xffb35c, 1.9, 26); warmLight.setPosition(-4, 3.5, -1.5); engine.add(warmLight);
   const keyLight = new ME.PointLight(0xffffff, 1.15, 26); keyLight.setPosition(4.5, 7, 5.5); engine.add(keyLight);
 
   // Slow gears behind the liquid give the transparency something real to
   // reveal: steel and brass stay recognisable through the blue surface.
   backgroundGears = [];
   createBackgroundGear({
-    radius: 3.45, teeth: 14, thickness: 0.42,
-    material: new ME.Material({ color: 0x516b7d, specular: 0.62, shininess: 74, doubleSided: true }),
-    accent: new ME.Material({ color: 0x9fc6d8, specular: 0.72, shininess: 88 }),
-    position: [-3.7, -0.75, -6.2], speed: 0.055, phase: 0.2
+    radius: 3.8, teeth: 14, thickness: 0.42,
+    material: new ME.Material({ color: 0x8fb4c7, emissive: 0x16242e, specular: 0.72, shininess: 82, doubleSided: true }),
+    accent: new ME.Material({ color: 0xd7f2ff, emissive: 0x1c3542, specular: 0.8, shininess: 96 }),
+    position: [-5.2, 0.35, -5.0], speed: 0.055, phase: 0.2
   });
   createBackgroundGear({
-    radius: 2.25, teeth: 11, thickness: 0.36,
-    material: new ME.Material({ color: 0xa9742f, emissive: 0x1d0f02, specular: 0.66, shininess: 80, doubleSided: true }),
-    accent: new ME.Material({ color: 0xd8b36a, specular: 0.74, shininess: 92 }),
-    position: [4.55, 1.05, -7.4], speed: -0.075, phase: 0.65
+    radius: 2.55, teeth: 11, thickness: 0.36,
+    material: new ME.Material({ color: 0xd99a3d, emissive: 0x3a2005, specular: 0.74, shininess: 88, doubleSided: true }),
+    accent: new ME.Material({ color: 0xffd98a, emissive: 0x3d2a08, specular: 0.82, shininess: 100 }),
+    position: [5.4, 1.7, -5.6], speed: -0.075, phase: 0.65
   });
 
   liquidGroup = new ME.Group('FloatingLiquidGroup');
