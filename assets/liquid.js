@@ -363,13 +363,13 @@ function buildScene() {
     radius: 3.8, teeth: 14, thickness: 0.42,
     material: new ME.Material({ color: 0x8fb4c7, emissive: 0x16242e, specular: 0.72, shininess: 82, doubleSided: true }),
     accent: new ME.Material({ color: 0xd7f2ff, emissive: 0x1c3542, specular: 0.8, shininess: 96 }),
-    position: [-5.2, 0.35, -5.0], speed: 0.055, phase: 0.2
+    position: [-5.6, 0.5, -6.8], speed: 0.055, phase: 0.2
   });
   createBackgroundGear({
     radius: 2.55, teeth: 11, thickness: 0.36,
     material: new ME.Material({ color: 0xd99a3d, emissive: 0x3a2005, specular: 0.74, shininess: 88, doubleSided: true }),
     accent: new ME.Material({ color: 0xffd98a, emissive: 0x3d2a08, specular: 0.82, shininess: 100 }),
-    position: [5.4, 1.7, -5.6], speed: -0.075, phase: 0.65
+    position: [5.8, 1.9, -7.4], speed: -0.075, phase: 0.65
   });
 
   liquidGroup = new ME.Group('FloatingLiquidGroup');
