@@ -36,7 +36,6 @@ let liquidGroup = null;
 let liquidVertices = [];
 let dropletMesh = null;
 let droplets = [];
-let backgroundGears = [];
 let liquidBobY = 0;
 let accumulator = 0;
 let elapsed = 0;
@@ -176,8 +175,8 @@ function updateLiquidGeometry() {
     n[i * 3 + 1] = v.side * inv;
     n[i * 3 + 2] = nz * inv;
 
-    // Keep the centre deep and comparatively dark so the gears behind the
-    // liquid remain visible through it. Brighten wave crests and the rim,
+    // Keep the centre deep and comparatively dark so the background
+    // remains visible through the liquid. Brighten wave crests and the rim,
     // where a real water surface catches and reflects the most light.
     const slope = Math.hypot(hx, hz);
     const rim = r2 * r2 * r2;
@@ -272,105 +271,13 @@ function updateFloaters(dt) {
 }
 
 
-function createGearGeometry(radius, teeth, thickness) {
-  const outline = [];
-  const step = Math.PI * 2 / teeth;
-  for (let i = 0; i < teeth; i++) {
-    const a = i * step;
-    outline.push([a, radius * 0.8]);
-    outline.push([a + step * 0.38, radius * 0.8]);
-    outline.push([a + step * 0.52, radius]);
-    outline.push([a + step * 0.84, radius]);
-  }
-  const count = outline.length;
-  const holeRadius = radius * 0.34;
-  const positions = [];
-  const normals = [];
-  const colors = [];
-  const uvs = [];
-  const indices = [];
-
-  // Eight vertex rings keep the flat faces and the cut sides crisply lit.
-  const ring = (kind) => {
-    const base = positions.length / 3;
-    for (const [angle, outerRadius] of outline) {
-      const r = kind.includes('inner') ? holeRadius : outerRadius;
-      const z = (kind.includes('back') ? -1 : 1) * thickness * 0.5;
-      positions.push(Math.cos(angle) * r, Math.sin(angle) * r, z);
-      if (kind.startsWith('face')) normals.push(0, 0, kind.includes('back') ? -1 : 1);
-      else {
-        const sign = kind.includes('inner') ? -1 : 1;
-        normals.push(Math.cos(angle) * sign, Math.sin(angle) * sign, 0);
-      }
-      colors.push(1, 1, 1);
-      uvs.push(0.5, 0.5);
-    }
-    return base;
-  };
-  const faceOuter = ring('face-outer');
-  const faceInner = ring('face-inner');
-  const backOuter = ring('face-back-outer');
-  const backInner = ring('face-back-inner');
-  const sideOuterFront = ring('side-outer');
-  const sideOuterBack = ring('side-back-outer');
-  const sideInnerFront = ring('side-inner');
-  const sideInnerBack = ring('side-back-inner');
-
-  for (let i = 0; i < count; i++) {
-    const j = (i + 1) % count;
-    indices.push(faceOuter + i, faceOuter + j, faceInner + i, faceOuter + j, faceInner + j, faceInner + i);
-    indices.push(backOuter + i, backInner + i, backOuter + j, backOuter + j, backInner + i, backInner + j);
-    indices.push(sideOuterFront + i, sideOuterBack + i, sideOuterFront + j, sideOuterFront + j, sideOuterBack + i, sideOuterBack + j);
-    indices.push(sideInnerFront + i, sideInnerFront + j, sideInnerBack + i, sideInnerFront + j, sideInnerBack + j, sideInnerBack + i);
-  }
-  return new ME.Geometry({ name: 'background-gear', positions, normals, colors, uvs, indices });
-}
-
-function createBackgroundGear({ radius, teeth, thickness, material, accent, position, speed, phase }) {
-  const gear = new ME.Group('LiquidBackgroundGear');
-  gear.add(new ME.Mesh(createGearGeometry(radius, teeth, thickness), material));
-  const rim = new ME.Mesh(
-    ME.Geometry.torus(radius * 0.58, radius * 0.045, 10, 72),
-    accent
-  );
-  rim.setPosition(0, 0, thickness * 0.62);
-  rim.setRotationEuler(Math.PI / 2, 0, 0);
-  gear.add(rim);
-  const hub = new ME.Mesh(
-    ME.Geometry.cylinder(radius * 0.17, radius * 0.19, thickness * 1.7, 32),
-    accent
-  );
-  hub.setPosition(0, 0, thickness * 0.25);
-  hub.setRotationEuler(Math.PI / 2, 0, 0);
-  gear.add(hub);
-  gear.setPosition(...position);
-  engine.add(gear);
-  backgroundGears.push({ gear, speed, phase });
-}
-
 function buildScene() {
   engine.setBackground(0x02070d);
   const cyanLight = new ME.PointLight(0x38dfff, 2.8, 26); cyanLight.setPosition(-6, 5, 4); engine.add(cyanLight);
   const violetLight = new ME.PointLight(0x7c5cff, 1.8, 24); violetLight.setPosition(7, 3, -5); engine.add(violetLight);
   const underLight = new ME.PointLight(0x0ea5e9, 1.5, 18); underLight.setPosition(0, -5, 2); engine.add(underLight);
-  const warmLight = new ME.PointLight(0xffb35c, 1.9, 26); warmLight.setPosition(-4, 3.5, -1.5); engine.add(warmLight);
+  const warmLight = new ME.PointLight(0xffb35c, 0.9, 26); warmLight.setPosition(-4, 3.5, -1.5); engine.add(warmLight);
   const keyLight = new ME.PointLight(0xffffff, 1.15, 26); keyLight.setPosition(4.5, 7, 5.5); engine.add(keyLight);
-
-  // Slow gears behind the liquid give the transparency something real to
-  // reveal: steel and brass stay recognisable through the blue surface.
-  backgroundGears = [];
-  createBackgroundGear({
-    radius: 3.8, teeth: 14, thickness: 0.42,
-    material: new ME.Material({ color: 0x8fb4c7, emissive: 0x16242e, specular: 0.72, shininess: 82, doubleSided: true }),
-    accent: new ME.Material({ color: 0xd7f2ff, emissive: 0x1c3542, specular: 0.8, shininess: 96 }),
-    position: [-5.6, 0.5, -6.8], speed: 0.055, phase: 0.2
-  });
-  createBackgroundGear({
-    radius: 2.55, teeth: 11, thickness: 0.36,
-    material: new ME.Material({ color: 0xd99a3d, emissive: 0x3a2005, specular: 0.74, shininess: 88, doubleSided: true }),
-    accent: new ME.Material({ color: 0xffd98a, emissive: 0x3d2a08, specular: 0.82, shininess: 100 }),
-    position: [5.8, 1.9, -7.4], speed: -0.075, phase: 0.65
-  });
 
   liquidGroup = new ME.Group('FloatingLiquidGroup');
   engine.add(liquidGroup);
@@ -519,9 +426,6 @@ function attachPointer() {
 
 function update(dt) {
   elapsed += dt;
-  for (const item of backgroundGears) {
-    item.gear.setRotationEuler(-0.2, 0.16, item.phase + elapsed * item.speed);
-  }
   liquidBobY = Math.sin(elapsed * 0.72) * 0.16;
   if (liquidGroup) liquidGroup.position[1] = liquidBobY;
   accumulator += Math.min(dt, 0.05);
