@@ -1,0 +1,602 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>DESK CORNER — 机の上でいじれる3Dコーナー | MASSIVE ENGINE</title>
+<meta name="description" content="MASSIVE ENGINE 3.0 で動く、机の上のいじれる3Dコーナー。トイガンを撃ってブロックを崩し、トグルスイッチ・ノブ・スライダー・ボタンをカチカチ操作できます。ブラウザだけで遊べます。">
+<link rel="canonical" href="https://banana098905.github.io/Massive-engine/desk/">
+<meta name="theme-color" content="#0b0e14">
+
+<!-- OGP -->
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="MASSIVE ENGINE">
+<meta property="og:locale" content="ja_JP">
+<meta property="og:title" content="DESK CORNER — 机の上でいじれる3Dコーナー">
+<meta property="og:description" content="トイガンを撃ってブロックを崩す。スイッチ、ノブ、ボタンをカチカチ。MASSIVE ENGINE 3.0 の物理演算で動くブラウザ3D。">
+<meta property="og:url" content="https://banana098905.github.io/Massive-engine/desk/">
+<meta property="og:image" content="https://banana098905.github.io/Massive-engine/desk/ogp.png">
+<meta property="og:image:type" content="image/png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="木の机の上に、トイガン・トグルスイッチ・ノブ・赤いボタンが並ぶ3Dコーナー">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="DESK CORNER — 机の上でいじれる3Dコーナー">
+<meta name="twitter:description" content="トイガンを撃ってブロックを崩す。スイッチ、ノブ、ボタンをカチカチ。MASSIVE ENGINE 3.0 で動くブラウザ3D。">
+<meta name="twitter:image" content="https://banana098905.github.io/Massive-engine/desk/ogp.png">
+<meta name="twitter:image:alt" content="木の机の上に、トイガン・トグルスイッチ・ノブ・赤いボタンが並ぶ3Dコーナー">
+
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%230b0e14'/%3E%3Ccircle cx='32' cy='32' r='14' fill='%23ff3d4a'/%3E%3Ccircle cx='32' cy='32' r='22' fill='none' stroke='%232de2e6' stroke-width='4'/%3E%3C/svg%3E">
+<style>
+  :root{--bg:#0b0e14;--ink:#e8eefc;--dim:#8c97b3;--line:rgba(160,180,255,.18);--accent:#2de2e6;--pink:#ff3d8b}
+  *{box-sizing:border-box}
+  html,body{margin:0;height:100%;background:var(--bg);color:var(--ink);font-family:system-ui,-apple-system,"Hiragino Sans","Noto Sans JP","Yu Gothic",sans-serif;overflow:hidden;-webkit-tap-highlight-color:transparent}
+  #stage{position:fixed;inset:0;width:100%;height:100%;display:block;touch-action:none;outline:none}
+  .hud{position:fixed;pointer-events:none;z-index:2}
+  .title{top:calc(16px + env(safe-area-inset-top));left:calc(18px + env(safe-area-inset-left))}
+  .title h1{margin:0;font-size:clamp(18px,2.6vw,26px);letter-spacing:.18em;font-weight:800}
+  .title h1 span{color:var(--accent)}
+  .title p{margin:4px 0 0;font-size:12px;color:var(--dim);letter-spacing:.04em}
+  .tools{top:calc(14px + env(safe-area-inset-top));right:calc(14px + env(safe-area-inset-right));display:flex;gap:8px;pointer-events:auto}
+  .tools button{appearance:none;border:1px solid var(--line);background:rgba(14,18,28,.72);backdrop-filter:blur(8px);-webkit-backdrop-filter:blur(8px);color:var(--ink);font:inherit;font-size:12px;padding:8px 12px;border-radius:10px;cursor:pointer;transition:border-color .15s,background .15s}
+  .tools button:hover{border-color:var(--accent);background:rgba(20,28,44,.85)}
+  .tools button:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+  .tools button[aria-pressed="true"]{border-color:var(--pink);color:#ffd5e6}
+  .help{left:calc(18px + env(safe-area-inset-left));bottom:calc(14px + env(safe-area-inset-bottom));font-size:12px;line-height:1.7;color:var(--dim);background:rgba(11,14,20,.6);border:1px solid var(--line);border-radius:12px;padding:10px 14px;max-width:min(430px,calc(100vw - 36px));backdrop-filter:blur(6px);-webkit-backdrop-filter:blur(6px)}
+  .help b{color:var(--ink);font-weight:600}
+  .toast{left:50%;bottom:calc(26px + env(safe-area-inset-bottom));transform:translate(-50%,14px);opacity:0;transition:opacity .18s,transform .18s;background:rgba(14,18,28,.88);border:1px solid var(--line);color:var(--ink);padding:9px 16px;border-radius:999px;font-size:13px;white-space:nowrap}
+  .toast.on{opacity:1;transform:translate(-50%,0)}
+  .badge{right:calc(16px + env(safe-area-inset-right));bottom:calc(14px + env(safe-area-inset-bottom));font-size:11px;color:var(--dim);letter-spacing:.06em}
+  #fallback{position:fixed;inset:0;display:none;place-items:center;text-align:center;padding:24px;z-index:5;background:var(--bg)}
+  #fallback.on{display:grid}
+  #fallback p{max-width:460px;line-height:1.8;color:var(--dim)}
+  #fallback h2{margin:0 0 8px;color:var(--ink)}
+  #loading{position:fixed;inset:0;display:grid;place-items:center;z-index:4;background:var(--bg);color:var(--dim);font-size:13px;letter-spacing:.2em;transition:opacity .5s}
+  #loading.off{opacity:0;pointer-events:none}
+  body.ogp .hud,body.ogp #loading{display:none}
+  @media (max-width:640px){.help{display:none}.title p{display:none}}
+</style>
+</head>
+<body>
+<canvas id="stage" aria-label="3Dの机。トイガン、スイッチ、ノブ、ボタンをクリックやドラッグで操作できます" tabindex="0"></canvas>
+
+<div class="hud title"><h1>DESK <span>CORNER</span></h1><p>机の上のいじれる3Dコーナー ／ MASSIVE ENGINE 3.0</p></div>
+<div class="hud tools">
+  <button id="btnSound" aria-pressed="false" title="サウンド (M)">サウンド ON</button>
+  <button id="btnReset" title="的ブロックを積み直す (R)">的を積み直す</button>
+  <button id="btnView" title="視点を戻す (V)">視点リセット</button>
+</div>
+<div class="hud help">
+  <b>ドラッグ</b> 視点を回す　<b>ホイール</b> ズーム<br>
+  <b>スイッチ・ボタン</b> クリック　<b>ノブ・スライダー</b> ドラッグ<br>
+  <b>トイガン</b> ドラッグで狙う → クリック（Space）で発射
+</div>
+<div class="hud toast" id="toast" role="status" aria-live="polite"></div>
+<div class="hud badge">Powered by MASSIVE ENGINE 3.0</div>
+
+<div id="loading">LOADING…</div>
+<div id="fallback"><div><h2>3D表示を開始できませんでした</h2><p id="fbmsg">お使いのブラウザでWebGL 2が使えない可能性があります。最新のChrome / Edge / Firefox / Safariでお試しください。</p></div></div>
+
+<script src="./massive-engine.min.js"></script>
+<script>
+(function boot(){
+  function start(){ try { main(); } catch (e) { fail(e); } }
+  function fail(e){ console.error(e); document.getElementById('loading').classList.add('off'); document.getElementById('fallback').classList.add('on'); if (e && e.message) document.getElementById('fbmsg').textContent += '（' + e.message + '）'; }
+  if (window.MassiveEngine) return start();
+  // 同梱のエンジンが読めなかった場合は公式サイトから読み込む
+  var s = document.createElement('script'); s.src = 'https://banana098905.github.io/3D/massive-engine.js';
+  s.onload = start; s.onerror = function(){ fail(new Error('エンジンを読み込めません')); }; document.head.appendChild(s);
+})();
+
+function main(){
+'use strict';
+const ME = window.MassiveEngine;
+const { Mesh, Geometry, Material, Group, Texture, PointLight, AmbientLight, DirectionalLight } = ME;
+const $ = id => document.getElementById(id);
+const clamp = (v, a, b) => v < a ? a : v > b ? b : v;
+const lerp = (a, b, t) => a + (b - a) * t;
+const sm = (cur, tgt, k, dt) => cur + (tgt - cur) * (1 - Math.exp(-k * dt));
+const OGP = /[?&]ogp\b/.test(location.search);
+if (OGP) document.body.classList.add('ogp');
+
+/* ---------------------------------------------------------------- エンジン */
+const canvas = $('stage');
+const engine = ME.create({
+  canvas, shadows: true, background: '#0a0d14', antialias: true, maxPixelRatio: 2, defaultLights: false, fov: 38,
+  controls: { target: [0.6, 0.45, -0.1], distance: 13.5, yaw: 0.3, pitch: 0.62, minDistance: 5, maxDistance: 20, minPitch: 0.12, maxPitch: 1.35 },
+  onError: e => console.warn('[engine]', e && e.message || e)
+});
+engine.camera.near = 0.2; engine.camera.far = 200;
+const scene = engine.scene;
+const rigid = engine.enableRigidBodyPhysics({ gravity: [0, -24, 0], solverIterations: 12, maxSubSteps: 6 });
+
+/* ---------------------------------------------------------------- 便利関数 */
+const M = (color, o = {}) => new Material(Object.assign({ color, specular: 0.25, shininess: 40 }, o));
+const G = (parent, x = 0, y = 0, z = 0) => { const g = new Group(); g.setPosition(x, y, z); (parent || scene).add(g); return g; };
+function part(parent, geo, mat, x = 0, y = 0, z = 0, o = {}) {
+  const m = new Mesh(geo, mat, { castShadow: o.cast !== false, receiveShadow: o.recv !== false, name: o.name || '' });
+  m.setPosition(x, y, z);
+  if (o.rot) m.setRotationEuler(o.rot[0], o.rot[1], o.rot[2]);
+  if (o.scale) m.setScale(o.scale[0], o.scale[1], o.scale[2]);
+  parent.add(m); return m;
+}
+const BOX = (w, h, d) => Geometry.box(w, h, d);
+const CYL = (rt, rb, h, s = 28) => Geometry.cylinder(rt, rb, h, s);
+const SPH = (r, s = 20) => Geometry.sphere(r, s, Math.max(8, Math.round(s * 2 / 3)));
+function tag(root, act) { root.traverse(n => { if (n.type === 'Mesh') n.act = act; }); return root; }
+function canvasTex(w, h, draw, opts) { const c = document.createElement('canvas'); c.width = w; c.height = h; draw(c.getContext('2d'), w, h); return Texture.fromCanvas(c, Object.assign({ wrapS: 'clamp', wrapT: 'clamp' }, opts)); }
+const FONT = '"Hiragino Sans","Noto Sans JP","Yu Gothic",system-ui,sans-serif';
+function labelMesh(parent, text, w, d, x, y, z, o = {}) {
+  const px = 128, tw = Math.round(w * px), th = Math.round(d * px);
+  const tex = canvasTex(tw, th, (g) => {
+    g.clearRect(0, 0, tw, th); g.fillStyle = o.color || '#d8e2ff'; g.textAlign = 'center'; g.textBaseline = 'middle';
+    g.font = '700 ' + Math.round(th * (o.size || 0.62)) + 'px ' + FONT; g.fillText(text, tw / 2, th / 2 + th * 0.04, tw * 0.96);
+  });
+  const m = new Mesh(Geometry.plane(w, d), new Material({ map: tex, unlit: true, transparent: true, depthWrite: false, doubleSided: true }), { name: 'label' });
+  m.setPosition(x, y, z); if (o.rot) m.setRotationEuler(o.rot[0], o.rot[1], o.rot[2]); parent.add(m); return m;
+}
+const setEmis = (mat, rgb, k = 1) => { mat.emissive = [rgb[0] * k, rgb[1] * k, rgb[2] * k]; };
+
+/* ---------------------------------------------------------------- サウンド（Web Audio で合成。外部ファイルなし） */
+let actx = null, master = null, muted = false;
+function audioInit() {
+  if (actx) { if (actx.state === 'suspended') actx.resume(); return; }
+  try { actx = new (window.AudioContext || window.webkitAudioContext)(); master = actx.createGain(); master.gain.value = muted ? 0 : 0.55; master.connect(actx.destination); } catch (_) { actx = null; }
+}
+function tone(f, f2, t, type, v, delay = 0) {
+  if (!actx || muted) return; const t0 = actx.currentTime + delay, o = actx.createOscillator(), g = actx.createGain();
+  o.type = type || 'sine'; o.frequency.setValueAtTime(f, t0); if (f2) o.frequency.exponentialRampToValueAtTime(Math.max(20, f2), t0 + t);
+  g.gain.setValueAtTime(v, t0); g.gain.exponentialRampToValueAtTime(0.0001, t0 + t); o.connect(g); g.connect(master); o.start(t0); o.stop(t0 + t + 0.02);
+}
+function noise(t, v, lp, delay = 0) {
+  if (!actx || muted) return; const t0 = actx.currentTime + delay, n = Math.floor(actx.sampleRate * t), b = actx.createBuffer(1, n, actx.sampleRate), d = b.getChannelData(0);
+  for (let i = 0; i < n; i++) d[i] = (Math.random() * 2 - 1) * (1 - i / n);
+  const s = actx.createBufferSource(), f = actx.createBiquadFilter(), g = actx.createGain(); s.buffer = b; f.type = 'lowpass'; f.frequency.value = lp;
+  g.gain.setValueAtTime(v, t0); g.gain.exponentialRampToValueAtTime(0.0001, t0 + t); s.connect(f); f.connect(g); g.connect(master); s.start(t0);
+}
+const sfx = {
+  click: () => { tone(2200, 900, 0.03, 'square', 0.12); noise(0.03, 0.18, 5000); tone(300, 150, 0.06, 'sine', 0.12, 0.02); },
+  clack: () => { tone(900, 500, 0.04, 'square', 0.1); noise(0.05, 0.25, 3000); },
+  dry: () => { tone(1600, 800, 0.025, 'square', 0.1); noise(0.025, 0.12, 6000); },
+  bang: () => { noise(0.28, 0.7, 2600); tone(180, 40, 0.22, 'sine', 0.55); tone(900, 200, 0.08, 'sawtooth', 0.12); },
+  thud: v => { tone(140, 60, 0.12, 'sine', clamp(v, 0.05, 0.4)); noise(0.06, clamp(v, 0.04, 0.3), 1200); },
+  alarm: () => { for (let i = 0; i < 6; i++) tone(i % 2 ? 660 : 880, null, 0.14, 'square', 0.12, i * 0.16); },
+  pop: () => { noise(0.18, 0.4, 4000); tone(500, 1200, 0.12, 'triangle', 0.18); },
+  note: i => { const f = [523.25, 659.25, 783.99][i % 3]; tone(f, null, 0.5, 'triangle', 0.22); tone(f * 2, null, 0.3, 'sine', 0.06); },
+  whirr: () => { tone(120, 260, 0.35, 'sawtooth', 0.05); }
+};
+let toastT = 0;
+function toast(msg) { const el = $('toast'); el.textContent = msg; el.classList.add('on'); clearTimeout(toastT); toastT = setTimeout(() => el.classList.remove('on'), 1900); }
+
+/* ---------------------------------------------------------------- 状態 */
+const state = { lamp: true, fan: false, neon: true, arm: true, dim: 0.8, fanSpeed: 0.5, neonColor: [1.0, 0.24, 0.55] };
+const anims = [];   // 毎フレーム呼ぶ更新関数
+
+/* ---------------------------------------------------------------- 照明 */
+const ambient = new AmbientLight(0xaab8ff, 0.3);
+const sun = new DirectionalLight(0xbfcaff, 0.5, { direction: [0.42, -0.85, -0.34], castShadow: true, shadow: { extent: 11, mapSize: 2048, target: [0, 0, -0.3], bias: 0.0008 } });
+const lampLight = new PointLight(0xffc880, 1.35, 10); lampLight.setPosition(0.85, 1.75, -2.55);
+const neonLight = new PointLight(0xff3d8b, 1.6, 12); neonLight.setPosition(0.5, 2.6, -2.9);
+const flashLight = new PointLight(0xffa040, 0, 4.5);
+scene.add(ambient, sun, lampLight, neonLight, flashLight);
+
+/* ---------------------------------------------------------------- 部屋・机 */
+const wallMat = M(0x1d2336, { specular: 0.05 }), wallMat2 = M(0x232b42, { specular: 0.05 });
+part(scene, BOX(60, 16, 0.3), wallMat, 8, 3.8, -3.7, { cast: false, name: 'wall-back' });
+part(scene, BOX(0.3, 16, 40), wallMat2, -6.75, 3.8, 14, { cast: false, name: 'wall-left' });
+part(scene, BOX(60, 0.3, 60), M(0x121622, { specular: 0.05 }), 8, -4.35, 14, { cast: false, name: 'floor' });
+
+const woodTex = canvasTex(1024, 560, (g, w, h) => {
+  g.fillStyle = '#8c5a38'; g.fillRect(0, 0, w, h);
+  for (let i = 0; i < 160; i++) { const y = Math.random() * h, a = 0.03 + Math.random() * 0.08; g.strokeStyle = (Math.random() < 0.5 ? 'rgba(40,20,8,' : 'rgba(210,150,100,') + a + ')'; g.lineWidth = 1 + Math.random() * 3;
+    g.beginPath(); g.moveTo(0, y); for (let x = 0; x <= w; x += 64) g.lineTo(x, y + Math.sin(x * 0.01 + i) * 4 + (Math.random() - 0.5) * 2); g.stroke(); }
+  g.fillStyle = 'rgba(0,0,0,.18)'; for (let x = 0; x < w; x += 256) g.fillRect(x, 0, 2, h);
+}, { wrapS: 'clamp', wrapT: 'clamp' });
+const deskTop = part(scene, BOX(13, 0.3, 7), new Material({ color: 0xffffff, map: woodTex, specular: 0.2, shininess: 30 }), 0, -0.15, 0, { name: 'desk' });
+const legMat = M(0x2a2f3d);
+for (const [lx, lz] of [[-6.2, 3.1], [6.1, 3.1], [6.1, -3.1], [-6.2, -3.1]]) part(scene, BOX(0.35, 4.0, 0.35), legMat, lx, -2.3, lz);
+part(scene, BOX(12.2, 0.25, 0.25), legMat, 0, -0.75, 3.1); part(scene, BOX(0.25, 0.25, 6.2), legMat, 6.1, -0.75, 0);
+
+// 机の上のマット
+const matTex = canvasTex(512, 512, (g, w, h) => { g.fillStyle = '#1b2a22'; g.fillRect(0, 0, w, h); g.strokeStyle = 'rgba(255,255,255,.07)'; g.lineWidth = 2; for (let i = 0; i <= 8; i++) { g.beginPath(); g.moveTo(i * w / 8, 0); g.lineTo(i * w / 8, h); g.moveTo(0, i * h / 8); g.lineTo(w, i * h / 8); g.stroke(); } g.strokeStyle = 'rgba(255,255,255,.25)'; g.lineWidth = 6; g.strokeRect(10, 10, w - 20, h - 20); });
+part(scene, BOX(3.6, 0.03, 2.6), new Material({ color: 0xffffff, map: matTex, specular: 0.05 }), 3.4, 0.015, 1.55, { name: 'mat', cast: false });
+
+/* 物理: 机・壁・床の静的コライダ */
+rigid.addBody({ type: 'static', shape: 'box', halfExtents: [6.5, 0.15, 3.5], position: [0, -0.15, 0], friction: 0.7 });
+rigid.addBody({ type: 'static', shape: 'box', halfExtents: [30, 8, 0.15], position: [8, 3.8, -3.7] });
+rigid.addBody({ type: 'static', shape: 'box', halfExtents: [0.15, 8, 20], position: [-6.75, 3.8, 14] });
+rigid.addBody({ type: 'static', shape: 'plane', normal: [0, 1, 0], offset: -4.2, friction: 0.8 });
+
+/* ---------------------------------------------------------------- 壁: ネオンサイン・ポスター */
+const neonSign = (() => {
+  const tex = canvasTex(1024, 256, (g, w, h) => {
+    g.clearRect(0, 0, w, h); g.textAlign = 'center'; g.textBaseline = 'middle'; g.font = '800 132px ' + FONT;
+    for (const [lw, a] of [[22, .12], [14, .2], [8, .35]]) { g.strokeStyle = 'rgba(255,255,255,' + a + ')'; g.lineWidth = lw; g.lineJoin = 'round'; g.strokeText('DESK CORNER', w / 2, h / 2 + 6); }
+    g.fillStyle = '#ffffff'; g.fillText('DESK CORNER', w / 2, h / 2 + 6);
+  });
+  const mat = new Material({ map: tex, unlit: true, transparent: true, depthWrite: false, doubleSided: true, color: 0xff3d8b });
+  const m = new Mesh(Geometry.plane(6.4, 1.6), mat, { name: 'neon' }); m.setPosition(0.4, 2.7, -3.5); m.setRotationEuler(Math.PI / 2, 0, 0); scene.add(m);
+  return { mesh: m, mat };
+})();
+(() => {
+  const tex = canvasTex(512, 720, (g, w, h) => {
+    g.fillStyle = '#10182a'; g.fillRect(0, 0, w, h); g.strokeStyle = '#2de2e6'; g.lineWidth = 6; g.strokeRect(18, 18, w - 36, h - 36);
+    g.fillStyle = '#2de2e6'; g.textAlign = 'center'; g.font = '800 54px ' + FONT; g.fillText('MASSIVE', w / 2, 130); g.fillText('ENGINE', w / 2, 190);
+    g.fillStyle = '#ff3d8b'; g.font = '800 120px ' + FONT; g.fillText('3.0', w / 2, 330);
+    g.fillStyle = '#9aa6c7'; g.font = '600 26px ' + FONT; g.fillText('WebGL2 / Rigid Body Physics', w / 2, 400);
+    g.fillStyle = '#e8eefc'; g.font = '700 30px ' + FONT; g.fillText('いじって遊ぼう', w / 2, 500);
+    g.fillStyle = '#9aa6c7'; g.font = '500 22px ' + FONT; g.fillText('スイッチ ・ ノブ ・ トイガン', w / 2, 550);
+  });
+  const pg = G(scene, -6.58, 2.45, -1.7); pg.setRotationEuler(0, 0, -Math.PI / 2);
+  const m = new Mesh(Geometry.plane(2.6, 3.6), new Material({ map: tex, unlit: true, doubleSided: true }), { name: 'poster' });
+  m.setRotationEuler(0, Math.PI / 2, 0); pg.add(m);
+})();
+
+/* ---------------------------------------------------------------- コントロールパネル */
+const PANEL = { x: -3.95, z: -1.95, top: 0.45 };
+part(scene, BOX(4.9, 0.45, 2.7), M(0x2c3446, { specular: 0.35 }), PANEL.x, 0.225, PANEL.z, { name: 'panel' });
+part(scene, BOX(4.9, 0.06, 0.06), M(0x2de2e6, { emissive: 0x0b4b4d }), PANEL.x, 0.42, -0.58, { cast: false });
+rigid.addBody({ type: 'static', shape: 'box', halfExtents: [2.45, 0.225, 1.35], position: [PANEL.x, 0.225, PANEL.z] });
+const metal = M(0x9aa3b5, { specular: 0.8, shininess: 90 }), darkM = M(0x151a26, { specular: 0.3 });
+
+/* LED */
+function makeLED(x, z, rgb) {
+  const mat = M(0x222222, { specular: 0.6, shininess: 80 }); const m = part(scene, SPH(0.1, 14), mat, x, PANEL.top + 0.05, z, { cast: false });
+  part(scene, CYL(0.15, 0.15, 0.05, 20), darkM, x, PANEL.top + 0.025, z, { cast: false });
+  const led = { mat, rgb, set(on) { setEmis(mat, rgb, on ? 1 : 0.06); mat.color = on ? rgb.map(v => v * 0.6 + 0.2) : [0.1, 0.1, 0.12]; } };
+  led.set(false); return led;
+}
+
+/* トグルスイッチ */
+const toggles = {};
+function makeToggle(x, key, label, ledRGB, onChange) {
+  const z = -2.4;
+  const led = makeLED(x, -3.0, ledRGB);
+  part(scene, CYL(0.3, 0.3, 0.06, 24), darkM, x, PANEL.top + 0.03, z, {});
+  const base = part(scene, CYL(0.2, 0.22, 0.12, 20), metal, x, PANEL.top + 0.09, z, {});
+  const pivot = G(scene, x, PANEL.top + 0.14, z);
+  part(pivot, CYL(0.075, 0.09, 0.62, 14), metal, 0, 0.31, 0, {});
+  part(pivot, SPH(0.15, 14), M(0xe9edf8, { specular: 0.7, shininess: 80 }), 0, 0.66, 0, {});
+  labelMesh(scene, label, 0.9, 0.3, x, PANEL.top + 0.004, z + 0.62, { size: 0.64 });
+  const t = { on: false, angle: 0.55, target: 0.55, led, pivot };
+  t.set = (on, silent) => { t.on = on; t.target = on ? -0.55 : 0.55; led.set(on); if (!silent) { sfx.clack(); } onChange && onChange(on); };
+  const act = { cursor: 'pointer', click: () => t.set(!t.on) };
+  tag(pivot, act); base.act = act;
+  anims.push(dt => { t.angle = sm(t.angle, t.target, 22, dt); pivot.setRotationEuler(t.angle, 0, 0); });
+  toggles[key] = t; return t;
+}
+const tx = [-5.6, -4.65, -3.7, -2.75];
+makeToggle(tx[0], 'lamp', 'LAMP', [1.0, 0.7, 0.25], on => { state.lamp = on; });
+makeToggle(tx[1], 'fan', 'FAN', [0.3, 1.0, 0.45], on => { state.fan = on; if (on) sfx.whirr(); });
+makeToggle(tx[2], 'neon', 'NEON', [1.0, 0.24, 0.55], on => { state.neon = on; });
+makeToggle(tx[3], 'arm', 'ARM', [1.0, 0.2, 0.2], on => { state.arm = on; toast(on ? 'ARM ON — トイガン発射可能' : 'セーフティON — 撃てません'); });
+
+/* ノブ（ドラッグ） */
+const knob = (() => {
+  const x = -5.65, z = -1.15;
+  part(scene, CYL(0.5, 0.52, 0.06, 32), darkM, x, PANEL.top + 0.03, z, {});
+  const g = G(scene, x, PANEL.top + 0.06, z);
+  const body = part(g, CYL(0.36, 0.42, 0.34, 32), M(0x39425a, { specular: 0.7, shininess: 70 }), 0, 0.17, 0, {});
+  part(g, CYL(0.3, 0.3, 0.03, 32), metal, 0, 0.35, 0, {});
+  part(g, BOX(0.06, 0.04, 0.26), M(0xff5a3c, { emissive: 0x802010 }), 0, 0.38, -0.14, {});
+  for (let i = 0; i <= 10; i++) { const a = lerp(-2.4, 2.4, i / 10); part(scene, BOX(0.025, 0.012, 0.09), M(0x9aa6c7, { unlit: true }), x + Math.sin(a) * 0.62, PANEL.top + 0.008, z - Math.cos(a) * 0.62, { cast: false, rot: [0, -a, 0] }); }
+  labelMesh(scene, 'DIMMER', 1.1, 0.3, x, PANEL.top + 0.004, -0.74, { size: 0.58 });
+  const k = { angle: lerp(-2.4, 2.4, (state.dim - 0.15) / 1.1), g };
+  const act = { cursor: 'grab', down() { audioInit(); }, move(ev, dx, dy) { k.angle = clamp(k.angle + (dx - dy) * 0.028, -2.4, 2.4); state.dim = lerp(0.15, 1.25, (k.angle + 2.4) / 4.8); g.setRotationEuler(0, -k.angle, 0); if (Math.abs(dx) + Math.abs(dy) > 1) { k.ticks = (k.ticks || 0) + 1; if (k.ticks % 4 === 0) sfx.clack(); } } };
+  tag(g, act); g.setRotationEuler(0, -k.angle, 0); return k;
+})();
+
+/* スライダー（ドラッグ） */
+const slider = (() => {
+  const x0 = -4.85, x1 = -3.35, z = -1.15, y = PANEL.top;
+  part(scene, BOX(x1 - x0 + 0.5, 0.05, 0.42), darkM, (x0 + x1) / 2, y + 0.025, z, {});
+  part(scene, BOX(x1 - x0, 0.02, 0.07), M(0x05070c), (x0 + x1) / 2, y + 0.055, z, { cast: false });
+  for (let i = 0; i <= 8; i++) part(scene, BOX(0.02, 0.01, 0.12 + (i % 4 === 0 ? 0.08 : 0)), M(0x9aa6c7, { unlit: true }), lerp(x0, x1, i / 8), y + 0.056, z - 0.26, { cast: false });
+  labelMesh(scene, 'FAN SPEED', 1.4, 0.3, (x0 + x1) / 2, y + 0.004, -0.74, { size: 0.58 });
+  const cap = part(scene, BOX(0.26, 0.2, 0.34), M(0xe9edf8, { specular: 0.8 }), 0, y + 0.14, z, {});
+  part(cap, BOX(0.28, 0.025, 0.05), M(0xff5a3c, { emissive: 0x802010 }), 0, 0.105, 0, { cast: false });
+  const s = { cap, v: state.fanSpeed };
+  const place = () => cap.setPosition(lerp(x0, x1, s.v), y + 0.14, z);
+  const act = { cursor: 'grab', down(ev) { audioInit(); this.move(ev, 0, 0); }, move(ev) { const r = ev.ray(); const hit = planeHit(r, y + 0.1); if (hit) { s.v = clamp((hit[0] - x0) / (x1 - x0), 0, 1); state.fanSpeed = s.v; place(); } } };
+  tag(cap, act); place(); return s;
+})();
+
+/* カラーボタン（ネオン色 + 音階） */
+const pushButtons = [];
+[[-2.95, [1.0, 0.24, 0.55], 'PINK'], [-2.4, [0.18, 0.89, 0.9], 'CYAN'], [-1.85, [1.0, 0.7, 0.1], 'AMBER']].forEach(([x, rgb, name], i) => {
+  const z = -1.15;
+  part(scene, CYL(0.3, 0.3, 0.05, 24), darkM, x, PANEL.top + 0.025, z, {});
+  const capMat = M(0x222222, { specular: 0.7, shininess: 70 }); setEmis(capMat, rgb, 0.35); capMat.color = rgb.map(v => v * 0.7);
+  const cap = part(scene, CYL(0.2, 0.22, 0.14, 24), capMat, x, PANEL.top + 0.12, z, {});
+  labelMesh(scene, name, 0.62, 0.22, x, PANEL.top + 0.004, -0.74, { size: 0.6 });
+  const b = { cap, y: PANEL.top + 0.12, press: 0, mat: capMat, rgb };
+  const act = { cursor: 'pointer', down() { audioInit(); b.press = 1; state.neonColor = rgb.slice(); sfx.note(i); toast('NEON → ' + name); }, up() { b.press = 0; } };
+  tag(cap, act); pushButtons.push(b);
+  anims.push(dt => { const target = b.press ? -0.07 : 0; b.off = sm(b.off || 0, target, 30, dt); cap.setPosition(x, b.y + b.off, z); setEmis(capMat, rgb, 0.3 + (b.press ? 0.9 : 0) + (sameCol(state.neonColor, rgb) ? 0.45 : 0)); });
+});
+function sameCol(a, b) { return Math.abs(a[0] - b[0]) + Math.abs(a[1] - b[1]) + Math.abs(a[2] - b[2]) < 0.01; }
+
+/* ---------------------------------------------------------------- 大きな赤いボタン（カバー付き） */
+const bigBtn = (() => {
+  const cx = -0.2, cz = -2.0;
+  const stripes = canvasTex(256, 256, (g, w, h) => { g.fillStyle = '#f2c200'; g.fillRect(0, 0, w, h); g.fillStyle = '#16181f'; for (let i = -h; i < w + h; i += 56) { g.beginPath(); g.moveTo(i, 0); g.lineTo(i + 28, 0); g.lineTo(i + 28 - h, h); g.lineTo(i - h, h); g.closePath(); g.fill(); } });
+  part(scene, BOX(1.8, 0.3, 1.8), new Material({ color: 0xffffff, map: stripes, specular: 0.2 }), cx, 0.15, cz, { name: 'bigbase' });
+  rigid.addBody({ type: 'static', shape: 'box', halfExtents: [0.9, 0.15, 0.9], position: [cx, 0.15, cz] });
+  part(scene, CYL(0.62, 0.66, 0.1, 32), darkM, cx, 0.35, cz, {});
+  const redMat = M(0xd81e2a, { specular: 0.9, shininess: 90, emissive: 0x300508 });
+  const btn = part(scene, CYL(0.46, 0.5, 0.26, 32), redMat, cx, 0.53, cz, {});
+  labelMesh(scene, 'ALARM', 1.2, 0.3, cx, 0.006, cz + 1.25, { size: 0.55 });  // 台座の手前（机の上）
+  const hinge = G(scene, cx, 0.3, cz - 0.82);
+  const lidMat = new Material({ color: 0xff6a6a, opacity: 0.38, transparent: true, specular: 0.9, shininess: 90, doubleSided: true });
+  const lid = part(hinge, BOX(1.5, 0.78, 1.6), lidMat, 0, 0.4, 0.82, { cast: false });
+  part(hinge, BOX(0.5, 0.05, 0.12), M(0xe9edf8), 0, 0.76, 1.6, { cast: false });
+  const b = { open: false, angle: 0, press: 0, off: 0, hinge, cooldown: 0 };
+  const lidAct = { cursor: 'pointer', click() { b.open = !b.open; sfx.clack(); toast(b.open ? 'カバーを開けた — 赤いボタンを押せる' : 'カバーを閉じた'); } };
+  tag(hinge, lidAct);
+  const btnAct = { cursor: 'pointer', down() { audioInit(); if (!b.open || b.cooldown > 0) return; b.press = 1; b.cooldown = 1.2; sfx.alarm(); sfx.pop(); confetti(cx, 0.9, cz); b.flash = 1.6; }, up() { b.press = 0; } };
+  tag(btn, btnAct);
+  anims.push(dt => {
+    b.angle = sm(b.angle, b.open ? -2.0 : 0, 12, dt); hinge.setRotationEuler(b.angle, 0, 0);
+    b.off = sm(b.off, b.press ? -0.1 : 0, 30, dt); btn.setPosition(cx, 0.53 + b.off, cz); b.cooldown = Math.max(0, b.cooldown - dt);
+    if (b.press && b.cooldown < 1.0) b.press = 0;
+    b.flash = Math.max(0, (b.flash || 0) - dt); const f = b.flash > 0 ? (Math.sin(b.flash * 24) > 0 ? 1 : 0.2) : 0; setEmis(redMat, [1, 0.1, 0.1], 0.2 + f * 1.4);
+    b.fl = f;
+  });
+  return b;
+})();
+
+/* 紙吹雪 */
+const confettiMats = [0xff3d8b, 0x2de2e6, 0xffd23d, 0x7dff6a, 0xb08cff, 0xff8a3c].map(c => M(c, { specular: 0.1, doubleSided: true, emissive: 0x151515 }));
+const confettiGeo = BOX(0.16, 0.04, 0.11);
+const confettiList = [];
+function confetti(x, y, z) {
+  for (let i = 0; i < 34; i++) {
+    if (confettiList.length > 120) { const o = confettiList.shift(); rigid.removeBody(o.h); o.mesh.removeFromParent(); }
+    const mesh = new Mesh(confettiGeo, confettiMats[i % confettiMats.length], { castShadow: true, receiveShadow: true }); mesh.setPosition(x, y, z); scene.add(mesh);
+    const a = Math.random() * Math.PI * 2, sp = 2 + Math.random() * 4;
+    const h = rigid.addBody({ shape: 'box', halfExtents: [0.08, 0.02, 0.055], position: [x, y, z], velocity: [Math.cos(a) * sp, 9 + Math.random() * 6, Math.sin(a) * sp], angularVelocity: [(Math.random() - .5) * 20, (Math.random() - .5) * 20, (Math.random() - .5) * 20], mass: 0.01, restitution: 0.15, friction: 0.6, linearDamping: 0.9, angularDamping: 0.4, node: mesh });
+    confettiList.push({ h, mesh, t: 0 });
+  }
+}
+
+/* ---------------------------------------------------------------- デスクランプ・ファン・小物 */
+(() => {
+  const lm = M(0x2b3243, { specular: 0.6 });
+  part(scene, CYL(0.55, 0.6, 0.12, 28), lm, 1.8, 0.06, -2.9, {});
+  part(scene, CYL(0.07, 0.07, 1.9, 14), metal, 1.8, 1.0, -2.9, {});
+  part(scene, SPH(0.12, 14), metal, 1.8, 1.95, -2.9, {});
+  part(scene, CYL(0.055, 0.055, 0.92, 14), metal, 1.35, 1.99, -2.9, { rot: [0, 0, 1.46] });
+  const head = G(scene, 0.9, 2.0, -2.9); head.setRotationEuler(0, 0, 0.18);
+  part(head, CYL(0.14, 0.58, 0.62, 28), M(0xe8b04a, { specular: 0.6, shininess: 60, doubleSided: true }), 0, 0, 0, {});
+  const bulbMat = M(0xfff2cc, { specular: 0.1 }); part(head, SPH(0.24, 16), bulbMat, 0, -0.34, 0, { cast: false });
+  anims.push(dt => { const on = state.lamp ? 1 : 0; lampLight.intensity = sm(lampLight.intensity, on * 1.35, 14, dt); setEmis(bulbMat, [1, 0.85, 0.5], lampLight.intensity / 1.35 * 1.3); });
+})();
+
+const fan = (() => {
+  const x = -1.4, z = 2.1, hy = 1.25;
+  part(scene, CYL(0.55, 0.6, 0.1, 28), M(0x2b3243, { specular: 0.6 }), x, 0.05, z, {});
+  part(scene, CYL(0.08, 0.08, 1.0, 14), metal, x, 0.6, z, {});
+  const head = G(scene, x, hy, z); head.setRotationEuler(-0.1, 0.0, 0);
+  part(head, CYL(0.22, 0.22, 0.34, 20), M(0x39425a, { specular: 0.6 }), 0, 0, -0.1, { rot: [Math.PI / 2, 0, 0] });
+  const cage = part(head, Geometry.torus(0.78, 0.035, 8, 40), metal, 0, 0, 0.04, { rot: [Math.PI / 2, 0, 0] });
+  part(head, Geometry.torus(0.78, 0.035, 8, 40), metal, 0, 0, -0.16, { rot: [Math.PI / 2, 0, 0] });
+  const rot = G(head, 0, 0, 0.05);
+  for (let i = 0; i < 4; i++) { const arm = G(rot, 0, 0, 0); arm.setRotationEuler(0, 0, i * Math.PI / 2); const bl = part(arm, BOX(0.34, 0.7, 0.03), M(0xcfe6ff, { specular: 0.5, doubleSided: true }), 0, 0.42, 0, {}); bl.setRotationEuler(0.35, 0, 0); }
+  part(rot, SPH(0.13, 14), metal, 0, 0, 0.0, {});
+  const act = { cursor: 'pointer', click() { toggles.fan.set(!toggles.fan.on); } };
+  tag(head, act);
+  const f = { speed: 0, rot };
+  let a = 0;
+  anims.push(dt => { f.speed = sm(f.speed, state.fan ? lerp(4, 34, state.fanSpeed) : 0, 2.2, dt); a += f.speed * dt; rot.setRotationEuler(0, 0, a); head.setRotationEuler(-0.1, Math.sin(performance.now() * 0.0007) * 0.35 * (state.fan ? 1 : 0.0), 0); });
+  return f;
+})();
+
+// マグカップ・ペン・付箋
+(() => {
+  part(scene, CYL(0.34, 0.3, 0.6, 28), M(0xf2f4ff, { specular: 0.7, shininess: 80 }), 0.9, 0.3, 2.15, {});
+  part(scene, BOX(0.1, 0.34, 0.1), M(0xf2f4ff, { specular: 0.7 }), 1.3, 0.3, 2.15, {});
+  part(scene, BOX(0.1, 0.1, 0.1), M(0xf2f4ff, { specular: 0.7 }), 1.24, 0.46, 2.15, {});
+  part(scene, BOX(0.1, 0.1, 0.1), M(0xf2f4ff, { specular: 0.7 }), 1.24, 0.14, 2.15, {});
+  part(scene, CYL(0.3, 0.3, 0.02, 24), M(0x3a1f12, { specular: 0.9 }), 0.9, 0.58, 2.15, {});
+  part(scene, CYL(0.04, 0.04, 1.3, 10), M(0x2de2e6, { specular: 0.6 }), 0.0, 0.04, 2.6, { rot: [0, 0, Math.PI / 2], cast: true });
+  const sticky = part(scene, BOX(1.0, 0.02, 1.0), M(0xffe45e, { specular: 0.05 }), -0.1, 0.012, 1.3, { rot: [0, 0.18, 0] });
+  labelMesh(scene, 'いじってね！', 0.9, 0.32, -0.1, 0.025, 1.3, { rot: [0, 0.18, 0], color: '#6a4a00', size: 0.5 });
+})();
+
+/* ---------------------------------------------------------------- ハンドスピナー */
+const spinner = (() => {
+  const x = -3.9, z = 1.9, y = 0.09;
+  const g = G(scene, x, y, z);
+  const body = M(0x3a5bd9, { specular: 0.7, shininess: 70 });
+  part(g, CYL(0.3, 0.3, 0.14, 28), body, 0, 0, 0, {});
+  for (let i = 0; i < 3; i++) {
+    const a = i * Math.PI * 2 / 3, px = Math.sin(a) * 0.62, pz = Math.cos(a) * 0.62;
+    const arm = part(g, BOX(0.34, 0.12, 0.66), body, px / 2, 0, pz / 2, {}); arm.setRotationEuler(0, a, 0);
+    part(g, CYL(0.31, 0.31, 0.14, 28), body, px, 0, pz, {});
+    part(g, CYL(0.2, 0.2, 0.17, 24), metal, px, 0, pz, {});
+  }
+  part(g, CYL(0.13, 0.13, 0.2, 20), M(0xd8dcea, { specular: 0.9 }), 0, 0, 0, {});
+  const s = { g, angle: 0, w: 0, dragging: false, last: 0, lastT: 0 };
+  const ang = (ev) => { const hit = planeHit(ev.ray(), y); return hit ? Math.atan2(hit[0] - x, hit[2] - z) : null; };
+  const act = { cursor: 'grab',
+    down(ev) { audioInit(); s.dragging = true; s.last = ang(ev); s.lastT = performance.now(); s.moved = false; },
+    move(ev) { const a = ang(ev); if (a == null || s.last == null) return; let d = a - s.last; if (d > Math.PI) d -= 2 * Math.PI; if (d < -Math.PI) d += 2 * Math.PI; const t = performance.now(), dt = Math.max(0.008, (t - s.lastT) / 1000); s.angle += d; s.w = lerp(s.w, clamp(d / dt, -60, 60), 0.5); s.last = a; s.lastT = t; s.moved = true; },
+    up() { s.dragging = false; },
+    click() { s.w += (s.w >= 0 ? 1 : -1) * 16; sfx.whirr(); } };
+  tag(g, act);
+  anims.push(dt => { if (!s.dragging) { s.w *= Math.exp(-0.42 * dt); if (Math.abs(s.w) < 0.02) s.w = 0; s.angle += s.w * dt; } g.setRotationEuler(0, s.angle, 0); });
+  return s;
+})();
+
+/* ---------------------------------------------------------------- トイガン */
+const GUN = { x: 3.4, z: 1.7, yaw: -0.15, kick: 0, slide: 0, trig: 0, flash: 0 };
+const gunRoot = G(scene, GUN.x, 0.07, GUN.z);
+part(gunRoot, CYL(0.62, 0.66, 0.06, 32), M(0x20283a, { specular: 0.6 }), 0, -0.04, 0, {});
+const recoil = G(gunRoot, 0, 0.0, 0.4);                 // 反動の回転中心（グリップ付近）
+const gbody = M(0x4b5d85, { specular: 0.7, shininess: 70 }), gtip = M(0xff7a1a, { specular: 0.4, emissive: 0x401800 }), gacc = M(0xd8dcea, { specular: 0.8 });
+const gunMesh = G(recoil, 0, 0, -0.4);
+part(gunMesh, BOX(0.3, 0.8, 0.34), gbody, 0, 0.38, 0.38, { rot: [-0.2, 0, 0] });                // グリップ
+part(gunMesh, BOX(0.28, 0.3, 1.3), gbody, 0, 0.82, -0.05, {});                                   // フレーム
+const slideG = G(gunMesh, 0, 1.08, -0.08);
+part(slideG, BOX(0.34, 0.3, 1.6), M(0x8794b4, { specular: 0.8, shininess: 80 }), 0, 0, 0, {});    // スライド
+part(slideG, BOX(0.36, 0.05, 0.9), gacc, 0, 0.0, 0.0, { cast: false });
+part(slideG, BOX(0.06, 0.1, 0.1), gacc, 0, 0.2, -0.65, {});                                      // フロントサイト
+part(slideG, BOX(0.16, 0.08, 0.1), gacc, 0, 0.19, 0.7, {});                                     // リアサイト
+part(gunMesh, CYL(0.115, 0.115, 0.34, 20), gtip, 0, 1.08, -1.0, { rot: [Math.PI / 2, 0, 0] });    // 先端（オレンジ）
+part(gunMesh, CYL(0.07, 0.07, 0.36, 14), M(0x05070b), 0, 1.08, -1.0, { rot: [Math.PI / 2, 0, 0], cast: false });
+part(gunMesh, BOX(0.06, 0.06, 0.55), gbody, 0, 0.56, -0.02, {});                                 // トリガーガード底
+part(gunMesh, BOX(0.06, 0.26, 0.06), gbody, 0, 0.68, -0.28, {});                                 // トリガーガード前
+const trigG = G(gunMesh, 0, 0.7, 0.14); part(trigG, BOX(0.07, 0.24, 0.08), gacc, 0, -0.1, 0, {});
+part(gunMesh, BOX(0.26, 0.1, 0.36), gtip, 0, 0.0, 0.5, { rot: [-0.2, 0, 0] });                   // マガジン底
+const flashMat = new Material({ color: 0xffb040, emissive: 0xff9020, unlit: true, transparent: true, opacity: 0.95, blending: 'additive', depthWrite: false });
+const flashMesh = new Mesh(SPH(0.26, 12), flashMat, { name: 'flash' }); flashMesh.setPosition(0, 1.08, -1.3); flashMesh.visible = false; gunMesh.add(flashMesh);
+const gunAct = {
+  cursor: 'grab',
+  down() { audioInit(); },
+  move(ev) { const hit = planeHit(ev.ray(), 0.9); if (!hit) return; const dx = hit[0] - GUN.x, dz = hit[2] - GUN.z; if (Math.hypot(dx, dz) < 0.3) return; GUN.yaw = clamp(Math.atan2(-dx, -dz), -1.25, 1.25); },
+  click() { fire(); }
+};
+tag(gunRoot, gunAct);
+anims.push(dt => {
+  gunRoot.setRotationEuler(0, GUN.yaw, 0);
+  GUN.kick = sm(GUN.kick, 0, 16, dt); GUN.slide = sm(GUN.slide, 0, 20, dt); GUN.trig = sm(GUN.trig, 0, 18, dt);
+  recoil.setRotationEuler(GUN.kick * 0.22, 0, 0); slideG.setPosition(0, 1.08, -0.08 + GUN.slide * 0.34); trigG.setRotationEuler(GUN.trig * 0.5, 0, 0);
+  GUN.flash = Math.max(0, GUN.flash - dt); flashMesh.visible = GUN.flash > 0; if (GUN.flash > 0) { const s = 0.7 + Math.random() * 0.7; flashMesh.setScale(s, s, s * 1.4); }
+  flashLight.intensity = GUN.flash > 0 ? 2.2 : 0;
+});
+
+/* 弾（フォームボール） */
+const ballGeo = SPH(0.12, 14), ballMat = M(0xff7a1a, { specular: 0.3, emissive: 0x401800 });
+const balls = [];
+function fire() {
+  if (!state.arm) { sfx.dry(); GUN.trig = 1; toast('セーフティON — ARMスイッチを上げてください'); return; }
+  const th = GUN.yaw, dx = -Math.sin(th), dz = -Math.cos(th);
+  const mx = GUN.x + dx * 1.3, my = 1.15, mz = GUN.z + dz * 1.3;
+  gunRoot.updateWorldMatrix && gunRoot.updateWorldMatrix();
+  GUN.kick = 1; GUN.slide = 1; GUN.trig = 1; GUN.flash = 0.07; flashLight.setPosition(mx, my + 0.1, mz); sfx.bang();
+  while (balls.length >= 28) { const o = balls.shift(); rigid.removeBody(o.h); o.mesh.removeFromParent(); }
+  const mesh = new Mesh(ballGeo, ballMat, { castShadow: true, receiveShadow: true }); mesh.setPosition(mx, my, mz); scene.add(mesh);
+  const h = rigid.addBody({ shape: 'sphere', radius: 0.12, mass: 0.16, position: [mx, my, mz], velocity: [dx * 19, 1.1, dz * 19], restitution: 0.5, friction: 0.5, ccd: true, node: mesh });
+  balls.push({ h, mesh, t: 0, hit: false });
+}
+
+/* ---------------------------------------------------------------- 的（ブロックの山） */
+const tray = { cx: 4.0, cz: -1.95 };
+(() => {
+  const wood = M(0xb0743c, { specular: 0.2 });
+  const w = 4.0, d = 2.6, hh = 0.32, t = 0.16;
+  part(scene, BOX(w, 0.05, d), M(0x2a3350, { specular: 0.2 }), tray.cx, 0.025, tray.cz, { name: 'tray-floor' });
+  for (const [bx, bz, sx, sz] of [[0, -d / 2, w + t * 2, t], [0, d / 2, w + t * 2, t], [-w / 2 - t / 2, 0, t, d], [w / 2 + t / 2, 0, t, d]]) {
+    part(scene, BOX(sx, hh, sz), wood, tray.cx + bx, hh / 2, tray.cz + bz, {});
+    rigid.addBody({ type: 'static', shape: 'box', halfExtents: [sx / 2, hh / 2, sz / 2], position: [tray.cx + bx, hh / 2, tray.cz + bz], friction: 0.5, restitution: 0.2 });
+  }
+  labelMesh(scene, 'TARGET', 1.5, 0.3, tray.cx, 0.056, tray.cz + 1.0, { color: '#6f7fa8', size: 0.6 });
+})();
+const blocks = [];
+const blockGeo = BOX(0.46, 0.46, 0.46);
+const blockCols = [0xe94560, 0xf5a623, 0xf8e71c, 0x50e3c2, 0x4a90e2, 0xb48cff];
+function buildBlocks() {
+  for (const b of blocks) { rigid.removeBody(b.h); b.mesh.removeFromParent(); } blocks.length = 0;
+  const S = 0.47, rows = [4, 3, 2, 1]; let ci = 0;
+  rows.forEach((n, r) => {
+    for (let i = 0; i < n; i++) {
+      const x = tray.cx + (i - (n - 1) / 2) * S, y = 0.05 + 0.23 + r * (S + 0.002), z = tray.cz - 0.2;
+      const mesh = new Mesh(blockGeo, M(blockCols[ci++ % blockCols.length], { specular: 0.3, shininess: 30 }), { castShadow: true, receiveShadow: true }); mesh.setPosition(x, y, z); scene.add(mesh);
+      const h = rigid.addBody({ shape: 'box', halfExtents: [0.23, 0.23, 0.23], position: [x, y, z], mass: 0.1, friction: 0.55, restitution: 0.05, linearDamping: 0.02, angularDamping: 0.08, node: mesh });
+      blocks.push({ h, mesh });
+    }
+  });
+}
+buildBlocks();
+
+/* ---------------------------------------------------------------- 入力（ピッキング・ドラッグ） */
+function planeHit(ray, y) { const dy = ray.direction[1]; if (Math.abs(dy) < 1e-6) return null; const t = (y - ray.origin[1]) / dy; if (t < 0) return null; return [ray.origin[0] + ray.direction[0] * t, y, ray.origin[2] + ray.direction[2] * t]; }
+const decorate = ev => { const oe = ev.originalEvent; ev.ray = () => engine.screenRay(oe.clientX, oe.clientY); return ev; };
+const pickFilter = n => n.name !== 'label' && n.name !== 'neon' && n.name !== 'poster' && n.name !== 'flash';
+function pickAct(ev) { const h = engine.pick(ev.originalEvent.clientX, ev.originalEvent.clientY, { filter: pickFilter }); return h && h.object.act ? h.object.act : null; }
+let active = null, down = null, hoverAct = null, userMoved = false;
+engine.on('pointerdown', ev => {
+  userMoved = true; decorate(ev); audioInit(); canvas.focus({ preventScroll: true });
+  const act = pickAct(ev); if (!act) return;
+  active = act; down = { x: ev.x, y: ev.y, t: performance.now(), lx: ev.x, ly: ev.y, moved: 0 };
+  engine.controls.enabled = false; canvas.style.cursor = act.cursor === 'grab' ? 'grabbing' : 'pointer';
+  act.down && act.down(ev);
+});
+engine.on('pointermove', ev => {
+  decorate(ev);
+  if (active && down) {
+    const dx = ev.x - down.lx, dy = ev.y - down.ly; down.lx = ev.x; down.ly = ev.y; down.moved += Math.abs(dx) + Math.abs(dy);
+    active.move && active.move(ev, dx, dy); return;
+  }
+  if (ev.pointerType === 'mouse') { const a = pickAct(ev); if (a !== hoverAct) { hoverAct = a; canvas.style.cursor = a ? a.cursor : 'default'; } }
+});
+const endPointer = ev => {
+  if (!active) return; decorate(ev); const act = active, d = down; active = null; down = null; engine.controls.enabled = true; canvas.style.cursor = hoverAct ? hoverAct.cursor : 'default';
+  act.up && act.up(ev);
+  if (d && d.moved < 6 && performance.now() - d.t < 700) act.click && act.click(ev);
+};
+engine.on('pointerup', endPointer);
+
+/* キーボード */
+engine.on('keydown', e => {
+  const c = e.code;
+  if (c === 'Space') { e.originalEvent.preventDefault(); audioInit(); fire(); }
+  else if (c === 'KeyR') { buildBlocks(); sfx.thud(0.2); }
+  else if (c === 'KeyM') toggleSound();
+  else if (c === 'KeyV') resetView();
+  else if (c === 'Digit1') toggles.lamp.set(!toggles.lamp.on);
+  else if (c === 'Digit2') toggles.fan.set(!toggles.fan.on);
+  else if (c === 'Digit3') toggles.neon.set(!toggles.neon.on);
+  else if (c === 'Digit4') toggles.arm.set(!toggles.arm.on);
+});
+
+/* HUDボタン */
+function toggleSound() { muted = !muted; if (master) master.gain.value = muted ? 0 : 0.55; $('btnSound').textContent = muted ? 'サウンド OFF' : 'サウンド ON'; $('btnSound').setAttribute('aria-pressed', String(muted)); }
+$('btnSound').onclick = () => { audioInit(); toggleSound(); };
+$('btnReset').onclick = () => { audioInit(); buildBlocks(); sfx.thud(0.2); toast('ブロックを積み直しました'); };
+let viewAnim = null;
+function resetView() { const c = engine.controls; viewAnim = { t: 0, from: { d: c.distance, y: c.yaw, p: c.pitch, tg: Array.from(c.target) } }; }
+$('btnView').onclick = resetView;
+
+/* ---------------------------------------------------------------- 初期状態 */
+toggles.lamp.set(true, true); toggles.neon.set(true, true); toggles.arm.set(true, true); toggles.fan.set(false, true);
+toggles.lamp.angle = toggles.lamp.target; toggles.neon.angle = toggles.neon.target; toggles.arm.angle = toggles.arm.target;
+
+/* ---------------------------------------------------------------- メインループ */
+let intro = OGP ? 1 : 0, ogpT = 0, neonK = 1;
+const HOME = { d: 13.5, y: 0.3, p: 0.62, tg: [0.6, 0.45, -0.1] };
+engine.addUpdate((dt) => {
+  for (const f of anims) f(dt);
+  // 部屋の明るさ（DIMMERノブ）
+  ambient.intensity = 0.55 * state.dim; sun.intensity = 0.95 * state.dim;
+  // ネオン
+  const on = state.neon ? 1 : 0; neonK = sm(neonK, on, 10, dt);
+  const flick = 1 - (state.neon && Math.random() < 0.004 ? 0.35 : 0);
+  const nc = state.neonColor; neonSign.mat.color = [nc[0] * (0.25 + 0.75 * neonK) * flick, nc[1] * (0.25 + 0.75 * neonK) * flick, nc[2] * (0.25 + 0.75 * neonK) * flick];
+  neonLight.color = nc.slice(); neonLight.intensity = 1.9 * neonK * flick;
+  // 紙吹雪のアラーム点滅
+  if (bigBtn.fl) { neonLight.intensity += bigBtn.fl * 2; }
+  // ボールと紙吹雪の掃除、衝突音
+  for (let i = balls.length - 1; i >= 0; i--) { const b = balls[i]; b.t += dt; const p = rigid.getPosition(b.h); if (!p || b.t > 14 || p[1] < -4.6) { rigid.removeBody(b.h); b.mesh.removeFromParent(); balls.splice(i, 1); continue; }
+  }
+  for (let i = confettiList.length - 1; i >= 0; i--) { const c = confettiList[i]; c.t += dt; if (c.t > 9) { rigid.removeBody(c.h); c.mesh.removeFromParent(); confettiList.splice(i, 1); } }
+  // 的ブロックの落下衝撃音（簡易）
+  for (const b of blocks) { const v = rigid.getLinearVelocity(b.h); if (!v) continue; const sp = Math.abs(v[1]); if (b.lastVy !== undefined && b.lastVy < -3 && sp < 1.2 && (b.cool || 0) <= 0) { sfx.thud(Math.min(0.35, -b.lastVy * 0.02)); b.cool = 0.15; } b.lastVy = v[1]; b.cool = Math.max(0, (b.cool || 0) - dt); }
+  // カメラ
+  const c = engine.controls;
+  if (viewAnim) { viewAnim.t = Math.min(1, viewAnim.t + dt / 0.7); const e = 1 - Math.pow(1 - viewAnim.t, 3), f = viewAnim.from; c.distance = lerp(f.d, HOME.d, e); c.yaw = lerp(f.y, HOME.y, e); c.pitch = lerp(f.p, HOME.p, e); for (let k = 0; k < 3; k++) c.target[k] = lerp(f.tg[k], HOME.tg[k], e); if (viewAnim.t >= 1) viewAnim = null; }
+  else if (intro < 1 && !userMoved) { intro = Math.min(1, intro + dt / 2.4); const e = 1 - Math.pow(1 - intro, 3); c.distance = lerp(19, HOME.d, e); c.yaw = lerp(0.95, HOME.y, e); c.pitch = lerp(0.95, HOME.p, e); }
+  c.yaw = clamp(c.yaw, -1.2, 1.25); c.target[0] = clamp(c.target[0], -4, 5); c.target[1] = clamp(c.target[1], -0.5, 2.5); c.target[2] = clamp(c.target[2], -3, 3); c.update();
+  // OGP撮影モード: 自動で数発撃つ
+  if (OGP) { ogpT += dt; if (!OGP_DONE.a && ogpT > 0.6) { OGP_DONE.a = 1; fire(); } if (!OGP_DONE.b && ogpT > 0.78) { OGP_DONE.b = 1; fire(); } if (!OGP_DONE.c && ogpT > 0.95) { OGP_DONE.c = 1; fire(); } window.__ogpT = ogpT; }
+});
+const OGP_DONE = {};
+if (OGP) { const c = engine.controls; c.yaw = 0.2; c.pitch = 0.5; c.distance = 12.2; c.target.set([0.5, 0.7, -0.5]); c.update(); GUN.yaw = -0.2; }
+
+requestAnimationFrame(() => requestAnimationFrame(() => $('loading').classList.add('off')));
+window.addEventListener('pagehide', () => { try { engine.dispose(); } catch (_) {} }, { once: true });
+window.__desk = { engine, state, toggles, fire, GUN, rigid, blocks };
+}
+</script>
+</body>
+</html>
