@@ -376,15 +376,15 @@ function buildScene() {
   engine.add(liquidGroup);
   liquidGeometry = createLiquidGeometry();
   const liquid = new ME.Mesh(liquidGeometry, new ME.Material({
-    color: 0xffffff, vertexColors: true, opacity: 0.64, transparent: true,
-    specular: 1.65, shininess: 152, doubleSided: true, depthWrite: false
+    color: 0xffffff, vertexColors: true, opacity: 0.36, transparent: true,
+    specular: 1.8, shininess: 152, doubleSided: true, depthWrite: false
   }), { name: 'FloatingLiquid', frustumCulled: false, renderOrder: 2 });
   liquidGroup.add(liquid);
 
   // A faint additive pass over the same surface concentrates the sharp
   // specular streaks without making the body of the water opaque again.
   const liquidHighlight = new ME.Mesh(liquidGeometry, new ME.Material({
-    color: 0xbdf3ff, emissive: 0x042633, opacity: 0.085, transparent: true,
+    color: 0xbdf3ff, emissive: 0x042633, opacity: 0.06, transparent: true,
     specular: 2.1, shininess: 190, doubleSided: true, depthWrite: false,
     blending: 'additive'
   }), { name: 'FloatingLiquidHighlight', frustumCulled: false, renderOrder: 3 });
@@ -394,14 +394,14 @@ function buildScene() {
 
   const edge = new ME.Mesh(
     ME.Geometry.torus(POOL.radius, 0.06, 12, 128),
-    new ME.Material({ color: 0x38dfff, emissive: 0x075985, opacity: 0.52, transparent: true, specular: 1.35, shininess: 140, depthWrite: false })
+    new ME.Material({ color: 0x38dfff, emissive: 0x075985, opacity: 0.42, transparent: true, specular: 1.45, shininess: 140, depthWrite: false })
   );
   edge.setScale(1, 0.58, 1);
   liquidGroup.add(edge);
 
   dropletMesh = new ME.InstancedMesh(
     ME.Geometry.sphere(0.075, 12, 8),
-    new ME.Material({ color: 0xffffff, opacity: 0.66, transparent: true, emissive: 0x075985, specular: 1.45, shininess: 150, depthWrite: false }),
+    new ME.Material({ color: 0xffffff, opacity: 0.52, transparent: true, emissive: 0x075985, specular: 1.55, shininess: 150, depthWrite: false }),
     { capacity: 110, count: 110, frustumCulled: false }
   );
   droplets = Array.from({ length: 110 }, (_, i) => {
