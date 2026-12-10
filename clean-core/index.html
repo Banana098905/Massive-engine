@@ -1,0 +1,28 @@
+<!doctype html><html lang="ja"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Clean Core — MASSIVE ENGINE</title>
+<meta name="description" content="白と水とガラスの巨大施設を歩いて探索する、MASSIVE ENGINE製のブラウザ3Dゲーム。">
+<meta property="og:title" content="Clean Core"><meta property="og:description" content="白・水・ガラスの巨大施設を探索し、コア断片を集めよう。">
+<meta property="og:type" content="website"><meta property="og:url" content="https://banana098905.github.io/Massive-engine/clean-core/">
+<meta property="og:image" content="https://banana098905.github.io/Massive-engine/clean-core/ogp.png">
+<meta property="og:image:width" content="1200"><meta property="og:image:height" content="630">
+<meta name="twitter:card" content="summary_large_image">
+<style>
+html,body{margin:0;height:100%;background:#dfeaf2;overflow:hidden;font-family:system-ui,"Hiragino Sans","Noto Sans JP",sans-serif;color:#17384d;touch-action:none;user-select:none}
+#c{position:fixed;inset:0;width:100%;height:100%;display:block;outline:none}
+body.ogp #c{inset:auto;left:50%;top:50%;width:1200px;height:630px;transform:translate(-50%,-50%)}
+#hud{position:fixed;left:14px;top:12px;font-size:14px;line-height:1.5;text-shadow:0 0 6px #fff,0 0 2px #fff;pointer-events:none}
+#hud b{font-size:17px}#help{position:fixed;left:0;right:0;bottom:10px;text-align:center;font-size:12px;opacity:.75;text-shadow:0 0 5px #fff;pointer-events:none}
+#msg{position:fixed;left:0;right:0;top:22%;text-align:center;font-size:22px;letter-spacing:.08em;text-shadow:0 0 10px #fff,0 0 4px #fff;opacity:0;transition:opacity .6s;pointer-events:none}
+#load,#err{position:fixed;inset:0;display:flex;align-items:center;justify-content:center;background:#e8f1f7;font-size:18px;letter-spacing:.1em;z-index:9;text-align:center;padding:20px}
+#err{display:none}.stick{position:fixed;bottom:34px;left:30px;width:110px;height:110px;border-radius:50%;background:#ffffff66;border:2px solid #fff;display:none}
+.stick i{position:absolute;left:35px;top:35px;width:40px;height:40px;border-radius:50%;background:#fffd;box-shadow:0 0 8px #7ab}
+body.touch .stick{display:block}body.touch #help{display:none}body.video #hud,body.video #help,body.ogp #hud,body.ogp #help,body.video .stick,body.ogp .stick,body.video #msg,body.ogp #msg{display:none!important}
+</style></head><body>
+<canvas id="c" tabindex="0"></canvas>
+<div id="hud"></div><div id="msg"></div><div id="help">WASD/矢印 移動 ・ Shift 走る ・ Space ジャンプ ・ ドラッグ/クリックで視点 ・ T 転送</div>
+<div class="stick" id="stick"><i></i></div>
+<div id="load">Clean Core を読み込み中…</div>
+<div id="err">このブラウザは WebGL2 に対応していないため、Clean Core を表示できません。<br>最新の Chrome / Edge / Firefox / Safari でお試しください。</div>
+<script src="massive-engine.js"></script><script src="geo.js"></script><script src="hall.js"></script><script src="game.js"></script>
+</body></html>
