@@ -97,17 +97,10 @@ const RAD = 240, N = 8, ang = i => i * Math.PI / 4;
 const pos = i => [Math.cos(ang(i)) * RAD, Math.sin(ang(i)) * RAD];
 const farTower = (h, m = WHITE) => (x, z) => { C(x, 0, z, 6, h, m, false, 'cyl'); mesh('tor', GLOW, x, h * .8, z, 10, 10, 10, { rot: [1.57, 0, 0], sh: false }); };
 
-// 1 水の回廊
+// 1 水の回廊（water.js）
 district('water', '水の回廊', ...pos(0), (cx, cz) => {
-  for (let i = -3; i <= 3; i++) { if (i === 0) continue; pool(cx, cz + i * 16, 110, 9, .06); B(cx, 0, cz + i * 16 + (i > 0 ? -5 : 5), 110, .5, 1.2, WHITE, true); }
-  for (let j = 0; j < 4; j++) { const x = cx - 40 + j * 27; R(x - 3, cz - 4, x - 3, cz - 4, 0, 0, 'x'); }
-  for (let j = 0; j < 4; j++) { const x = cx - 38 + j * 25; for (const s of [-1, 1]) { const zs = cz + s * 16; B(x, 0, zs, 7, .15, 11, M('br', { color: 0xf8fcff }), false); } }
-  for (let j = 0; j < 5; j++) { const x = cx - 44 + j * 22; B(x, 0, cz - 56, 3, 22, 3, WHITE, true); mesh('box', FALL, x, 12, cz - 52, 2.2, 20, .3, { sh: false }); pool(x, cz - 48, 5, 6, .07); }
-  for (let j = 0; j < 4; j++) mesh('tor', GLASS, cx - 33 + j * 22, 3, cz, 8, 7, 8, { rot: [0, 1.57, 0], sh: false });
-  planter(cx - 50, cz + 40, 2); planter(cx + 46, cz - 30, 2.2);
-  frag('w0', cx - 30, 1.6, cz + 16); frag('w1', cx + 10, 1.6, cz - 18); frag('w2', cx + 40, 1.6, cz + 30);
-  pad('water', '水の回廊', cx, cz + 2);
-}, farTower(46));
+  CleanCoreWater.build({ eng, parent: cur, cx, cz, solids, anims, TOUCH, HALL, frag, pad });
+}, (x, z) => { CleanCoreWater.far({ eng, parent: cur, cx: x, cz: z, anims, HALL }); });
 
 // 2 ガラス庭園
 district('garden', 'ガラス庭園', ...pos(1), (cx, cz) => {
