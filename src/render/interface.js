@@ -21,7 +21,7 @@ import { MassiveEngineError } from '../util.js';
 /** インターフェースの構成（ドキュメントとテストの単一の真実）。 */
 export const RENDERER_INTERFACE = Object.freeze({
   required: Object.freeze(['initialize', 'dispose', 'beginFrame', 'endFrame', 'render', 'resize', 'createBuffer', 'createTexture', 'createShader', 'createRenderTarget']),
-  optional: Object.freeze(['createProgram', 'readPixels', 'uploadGeometry']),
+  optional: Object.freeze(['createProgram', 'readPixels', 'uploadGeometry', 'createComputePipeline', 'createComputeBindGroup', 'dispatchCompute', 'createStorageBuffer', 'readStorageBuffer']),
   properties: Object.freeze(['capabilities', 'statistics'])
 });
 
@@ -54,6 +54,13 @@ export class RendererBackend {
   createTexture() { throw new MassiveEngineError('createTexture() はこのバックエンドで実装されていません。', 'E_BACKEND_UNSUPPORTED'); }
   createShader() { throw new MassiveEngineError('createShader() はこのバックエンドで実装されていません。', 'E_BACKEND_UNSUPPORTED'); }
   createRenderTarget() { throw new MassiveEngineError('createRenderTarget() はこのバックエンドで実装されていません。', 'E_BACKEND_UNSUPPORTED'); }
+  /* GPU Compute（P3-A）。対応バックエンドだけが実装する。CPU で代用して GPU Compute と偽らない。 */
+  get computeSupported() { return false; }
+  createComputePipeline() { throw new MassiveEngineError('GPU Compute はこのバックエンドで実装されていません。', 'E_BACKEND_UNSUPPORTED'); }
+  createComputeBindGroup() { throw new MassiveEngineError('GPU Compute はこのバックエンドで実装されていません。', 'E_BACKEND_UNSUPPORTED'); }
+  dispatchCompute() { throw new MassiveEngineError('GPU Compute はこのバックエンドで実装されていません。', 'E_BACKEND_UNSUPPORTED'); }
+  createStorageBuffer() { throw new MassiveEngineError('GPU Compute はこのバックエンドで実装されていません。', 'E_BACKEND_UNSUPPORTED'); }
+  readStorageBuffer() { throw new MassiveEngineError('GPU Compute はこのバックエンドで実装されていません。', 'E_BACKEND_UNSUPPORTED'); }
   /** バックエンド非依存の能力情報。 */
   get capabilities() { return Object.freeze({ backend: this.backendName, limits: {}, extensions: {}, features: { core: {}, enhanced: {}, optional: {} }, tiers: { core: [], enhanced: [], optional: [] } }); }
   /** バックエンドの統計（描画統計 + リソース数など）。 */

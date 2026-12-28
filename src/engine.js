@@ -23,6 +23,16 @@ import { DebugDraw } from './debug.js';
 import { RigidBodyWorld } from './rigid/world.js';
 import { PostProcessPipeline } from './postprocessing.js';
 import { SoftwareOcclusionCuller } from './occlusion.js';
+import { ParticleManager } from './gpu-particles.js';
+import { CullingManager } from './gpu-culling.js';
+import { SkinningManager } from './gpu-skinning.js';
+import { MeshletManager } from './meshlet.js';
+import { GPUDrivenManager } from './gpu-driven.js';
+import { AdvancedRenderingManager } from './advanced-rendering.js';
+import { GPUPhysicsManager } from './gpu-physics.js';
+import { SoftBodyManager } from './soft-body.js';
+import { FluidSimulationManager } from './fluid.js';
+import { PhysicsSimulation } from './physics-integration.js';
 
 export const VERSION = '3.0.0';
 const LIVE = new WeakMap(); // canvas -> 使用中のエンジン（同一キャンバスの二重利用を防ぐ）
@@ -59,12 +69,34 @@ export class Engine extends Emitter {
     if (prior && !prior.disposed) throw new MassiveEngineError('このキャンバスは別の MassiveEngine インスタンスが使用中です。先に dispose() するか、別のキャンバスを使ってください。', 'E_CANVAS_IN_USE');
     this.canvas = canvas; this.disposed = false; this.running = false; this._contextLost = false; this._resumeAfterHidden = false; this._resumeAfterLost = false;
     this.postProcessing = new PostProcessPipeline(o.postProcessing || {});
+    /** P3: HDR（RGBA16F）描画。未対応環境では LDR に落ち、理由を stats に出す（偽装しない）。 */
+    this.hdr = !!o.hdr;
     this._errorHandler = (e, src) => this._reportError(e, src);
     this._onStats = typeof o.onStats === 'function' ? o.onStats : null;
     if (typeof o.onError === 'function') this.on('error', o.onError);
-    this.backendManager = new BackendManager({ canvas, options: { antialias: o.antialias !== false, powerPreference: o.powerPreference, preserveDrawingBuffer: !!o.preserveDrawingBuffer, gpu: o.gpu }, preference: o.backendPreference || null });
+    this.backendManager = new BackendManager({ canvas, options: { antialias: o.antialias !== false, powerPreference: o.powerPreference, preserveDrawingBuffer: !!o.preserveDrawingBuffer, gpu: o.gpu, requiredFeatures: o.requiredFeatures || null, requiredLimits: o.requiredLimits || null }, preference: o.backendPreference || null });
     this.backendManager.on('fallback', e => this.emit('warning', { message: e.reason + ' ' + e.used + ' にフォールバックしました。', requested: e.requested, used: e.used }));
     this.renderer = this.backendManager.create({ backend: o.backend || 'auto', allowFallback: !!o.allowBackendFallback, preference: o.backendPreference || null });
+    /** GPU Particle のファクトリ（WebGPU のみ。WebGL2 では create() が E_BACKEND_UNSUPPORTED）。 */
+    this.particles = new ParticleManager(this);
+    /** GPU / CPU Frustum Culling の管理（engine.culling.setMode('gpu') で InstancedMesh 描画へ反映）。 */
+    this.culling = new CullingManager(this);
+    /** GPU Skinning の管理（engine.skinning.create({ mesh, skeleton, binding, mode })）。 */
+    this.skinning = new SkinningManager(this);
+    /** Meshlet / Cluster Culling の管理（engine.meshlets.attach(mesh, hierarchy)）。 */
+    this.meshlets = new MeshletManager(this);
+    /** GPU Driven Rendering の管理（engine.gpuDriven.initialize() → addInstances → commit）。 */
+    this.gpuDriven = new GPUDrivenManager(this);
+    /** Advanced Rendering（P4-A〜C + P3）の統合設定・能力・統計。 */
+    this.advanced = new AdvancedRenderingManager(this);
+    /** GPU Physics（P5-A）。WebGPU は Compute、WebGL2 は CPU ミラー。 */
+    this.gpuPhysics = new GPUPhysicsManager(this);
+    /** Soft Body（P5-D）。CPU XPBD。 */
+    this.softBodies = new SoftBodyManager(this);
+    /** Fluid（P5-F）。SPH CPU ソルバ。 */
+    this.fluids = new FluidSimulationManager(this);
+    /** 統一 Physics Simulation（P5-G）。各システムを attach して駆動する。 */
+    this.physicsSimulation = new PhysicsSimulation(this);
     LIVE.set(canvas, this);
     this.gl = this.renderer.gl || null;
     this._initPromise = null; this._startWhenReady = false;
@@ -221,6 +253,16 @@ export class Engine extends Emitter {
     if (this.disposed) return;
     this.stop(); this.disposed = true; this.emit('dispose', {});
     this._unbind(); if (this.controls) this.controls.dispose();
+    if (this.physicsSimulation) { this.physicsSimulation.dispose(); this.physicsSimulation = null; }
+    if (this.fluids) { this.fluids.dispose(); this.fluids = null; }
+    if (this.softBodies) { this.softBodies.dispose(); this.softBodies = null; }
+    if (this.gpuPhysics) { this.gpuPhysics.dispose(); this.gpuPhysics = null; }
+    if (this.advanced) { this.advanced.dispose(); this.advanced = null; }
+    if (this.gpuDriven) { this.gpuDriven.dispose(); this.gpuDriven = null; }
+    if (this.meshlets) { this.meshlets.dispose(); this.meshlets = null; }
+    if (this.skinning) { this.skinning.dispose(); this.skinning = null; }
+    if (this.culling) { this.culling.dispose(); this.culling = null; }
+    if (this.particles) { this.particles.dispose(); this.particles = null; }
     if (this.particleField) this.particleField.dispose();
     if (this.physics) this.physics.dispose ? this.physics.dispose() : 0;
     this.physics = null; if (this.rigid) { this.rigid.dispose(); this.rigid = null; } if (this.collision) { this.collision.dispose(); this.collision = null; } if (this.inputManager) this.inputManager.dispose(); if (this.audio) this.audio.dispose(); if (this.debug) { this.debug.dispose(); this.debug = null; } if (this._resources) this._resources.dispose(); this._animators.length = 0; this._systems.length = 0;
@@ -293,7 +335,7 @@ export class Engine extends Emitter {
     if (this._pendingBackend) throw new MassiveEngineError('WebGPU バックエンドの初期化が完了していません。await engine.initializeAsync() を先に呼んでください。', 'E_BACKEND_NOT_READY');
     this.resize(); this.emit('beforeRender', {});
     const st = ADAPTIVE_STEPS[this.adaptive.enabled ? this.adaptive.level : 0];
-    const ctx = { time: this._time, shadows: this._shadowsOn(), shadowMapSize: Math.max(256, Math.round(this.quality.shadowMapSize * (st.shadow || 1))), lodBias: this.quality.lodBias * st.lod, shadowCenter: this.controls ? Array.from(this.controls.target) : null, postProcessing: this.postProcessing };
+    const ctx = { time: this._time, shadows: this._shadowsOn(), shadowMapSize: Math.max(256, Math.round(this.quality.shadowMapSize * (st.shadow || 1))), lodBias: this.quality.lodBias * st.lod, shadowCenter: this.controls ? Array.from(this.controls.target) : null, postProcessing: this.postProcessing, hdr: this.hdr };
     this.renderer.render(this.scene, this.camera, ctx); this.emit('afterRender', {});
   }
   /** 1フレームだけ手動で描画する（stop 中のスクリーンショット等）。 */
@@ -338,6 +380,8 @@ export class Engine extends Emitter {
   get isBackendReady() { return !this._pendingBackend && !!this.renderer; }
   /** バックエンドの能力レポート（limits / extensions / core・enhanced・optional の分類）。 */
   get capabilities() { return this.backendManager ? this.backendManager.capabilities : null; }
+  /** GPU Compute（ComputePipeline / StorageBuffer）をこのバックエンドで実行できるか。WebGL2 は false。 */
+  get isComputeSupported() { return !!(this.renderer && this.renderer.computeSupported); }
 
   /* ---------------- 統計 ---------------- */
   _publishStats() {
@@ -364,6 +408,8 @@ export class Engine extends Emitter {
   add(...nodes) { this._assertAlive(); this.scene.add(...nodes); return this; }
   remove(...nodes) { this._assertAlive(); this.scene.remove(...nodes); return this; }
   setBackground(c) { parseColor(c, this.scene.background); return this; }
+  /** P3: IBL 用の環境マップを設定する（null で解除）。 */
+  setEnvironment(env) { this._assertAlive(); this.scene.environment = env || null; return this; }
   addDefaultLights() {
     if (this._defaultLights) return this;
     this._defaultLights = [new AmbientLight(0xffffff, 0.35), new DirectionalLight(0xffffff, 0.85, { direction: [-0.45, -0.85, -0.55] })];

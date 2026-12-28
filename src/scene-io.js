@@ -2,7 +2,7 @@ import { MassiveEngineError, f32ToBase64, base64ToF32, base64ToBytes } from './u
 import { Geometry } from './geometry.js';
 import { Material } from './material.js';
 import { Texture } from './texture.js';
-import { Node, Group, Scene, Mesh, InstancedMesh, AmbientLight, DirectionalLight, PointLight, PerspectiveCamera, OrthographicCamera } from './node.js';
+import { Node, Group, Scene, Mesh, InstancedMesh, AmbientLight, DirectionalLight, PointLight, SpotLight, PerspectiveCamera, OrthographicCamera } from './node.js';
 
 export const SCENE_FORMAT = 'massive-engine-scene', SCENE_VERSION = 1;
 const arr = a => Array.from(a);
@@ -50,7 +50,8 @@ export function serializeScene(root, extra = {}) {
           matrices: f32ToBase64(n.matrices.subarray(0, n.count * 16)), colors: f32ToBase64(n.colors.subarray(0, n.count * 4)), lods: n.lods.slice(1).map(l => ({ geometry: gid(l.geometry), distance: l.distance })) }; break;
       case 'AmbientLight': j.color = arr(n.color); j.intensity = n.intensity; break;
       case 'DirectionalLight': j.color = arr(n.color); j.intensity = n.intensity; j.direction = arr(n.direction); j.castShadow = n.castShadow; j.shadow = Object.assign({}, n.shadow); break;
-      case 'PointLight': j.color = arr(n.color); j.intensity = n.intensity; j.range = n.range; break;
+      case 'PointLight': j.color = arr(n.color); j.intensity = n.intensity; j.range = n.range; j.castShadow = n.castShadow; break;
+      case 'SpotLight': j.color = arr(n.color); j.intensity = n.intensity; j.range = n.range; j.angle = n.angle; j.penumbra = n.penumbra; j.direction = arr(n.direction); j.castShadow = n.castShadow; j.shadow = Object.assign({}, n.shadow); break;
       case 'PerspectiveCamera': j.fov = n.fov; j.near = n.near; j.far = n.far; break;
       case 'OrthographicCamera': j.height = n.height; j.near = n.near; j.far = n.far; break;
     }
@@ -111,7 +112,8 @@ export function deserializeScene(json, { textureFactory } = {}) {
       }
       case 'AmbientLight': n = new AmbientLight(j.color, j.intensity); break;
       case 'DirectionalLight': n = new DirectionalLight(j.color, j.intensity, { direction: j.direction, castShadow: j.castShadow, shadow: j.shadow }); break;
-      case 'PointLight': n = new PointLight(j.color, j.intensity, j.range); break;
+      case 'PointLight': n = new PointLight(j.color, j.intensity, j.range); n.castShadow = !!j.castShadow; break;
+      case 'SpotLight': n = new SpotLight(j.color, j.intensity, j.range, { angle: j.angle, penumbra: j.penumbra, direction: j.direction, castShadow: j.castShadow, shadow: j.shadow }); break;
       case 'PerspectiveCamera': n = new PerspectiveCamera(j.fov, j.near, j.far); break;
       case 'OrthographicCamera': n = new OrthographicCamera(j.height, j.near, j.far); break;
       default: throw bad('未知のノード種別 ' + j.type, path);

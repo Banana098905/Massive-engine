@@ -17,6 +17,14 @@ import { MassiveEngineError, now } from '../../util.js';
 import { mat4, Frustum } from '../../math.js';
 import { detectWebGPUCapabilities } from '../capabilities.js';
 import { ResourceRegistry, BufferResource, TextureResource, ShaderResource, RenderTargetResource } from '../resources.js';
+import { ComputePipeline, ComputePipelineEntry, ComputeBindGroup, StorageBuffer, parseWorkgroupSize, normalizeWorkgroupSize, hashString, validateComputeDescriptor, COMPUTE_DEFAULT_ENTRY_POINT, COMPUTE_DEFAULT_WORKGROUP_SIZE } from '../compute.js';
+import { frustumPlaneArray, cullInstancesCPU, AUTO_GPU_THRESHOLD, AUTO_CPU_THRESHOLD } from '../../gpu-culling.js';
+import { instancedCullingShader, CULL_WORKGROUP_SIZE } from '../../gpu-culling-shaders.js';
+import { hzbBuildShader, HZB_WORKGROUP_SIZE } from '../../hzb-shaders.js';
+import { MeshletVisibilityBuffer, MeshletCullingPipeline, MeshletLODSelector, cullMeshletsCPU, MESHLET_WORKGROUP_SIZE, MESHLET_AUTO_GPU_THRESHOLD } from '../../meshlet.js';
+import { meshletRenderShader, meshletCullingShader, MESHLET_CULL_WORKGROUP } from '../../meshlet-shaders.js';
+import { gpuDrivenComputeShader, gpuDrivenRenderShader, GPU_DRIVEN_WORKGROUP } from '../../gpu-driven-shaders.js';
+import { generateDrawCommandsCPU } from '../../gpu-driven.js';
 import { wgslModule } from './webgpu-shaders.js';
 
 const MAX_DIR = 2, MAX_POINT = 8;
@@ -52,7 +60,10 @@ function emptyStats() {
   return {
     backend: 'webgpu', drawCalls: 0, triangles: 0, instances: 0, visibleObjects: 0, culledObjects: 0, visibleChunks: 0, culledChunks: 0,
     shadowDrawCalls: 0, uploadMs: 0, uploadBytes: 0, vertices: 0, textureBytes: 0, visibilityCulled: 0, programs: 0, pipelines: 0, bindGroups: 0,
-    geometries: 0, textures: 0, gpuBytes: 0, shadows: false, shadowCascades: 0, gpuMs: null, gpuTimer: false, uniformBytes: 0, skipped: 0, lastError: null
+    geometries: 0, textures: 0, gpuBytes: 0, shadows: false, shadowCascades: 0, gpuMs: null, gpuTimer: false, uniformBytes: 0, skipped: 0, lastError: null,
+    computePipelines: 0, computeDispatches: 0, computeInvocations: 0, computePasses: 0, storageBuffers: 0, storageBytes: 0,
+    computeUploadBytes: 0, readbacks: 0, readbackBytes: 0, particleSystems: 0, particleInstances: 0,
+    indirectDraws: 0, gpuCulledMeshes: 0, culledInstances: 0, skinnedMeshes: 0, skinningDispatches: 0, meshletDraws: 0, meshletClusters: 0, gpuDrivenDraws: 0
   };
 }
 
@@ -80,6 +91,17 @@ export class WebGPUBackend extends RendererBackend {
     this._frameData = new Float32Array(FRAME_BYTES / 4);
     this._objectSlots = INITIAL_OBJECT_SLOTS; this._objectStride = 256;
     this._pipelines = new Map(); this._shaderModules = new Map(); this._samplers = new Map(); this._textureBGs = new Map();
+    this._computePipelines = new Map(); this._storageBuffers = new Set();
+    this._particleSystems = new Set();
+    this._skinningSystems = new Set(); this.skinningTiming = false;
+    this.cullingMode = 'disabled'; this.cullingTiming = false; this._cullingPipeline = null; this._cullingInitPromise = null;
+    this.occlusionMode = 'off'; this.frustumCullingEnabled = true; this.occlusionTiming = false;
+    this.occlusionTemporalThreshold = 0.05;
+    this._hzb = null; this._hzbPipeline = null; this._hzbInitPromise = null; this._hzbCamera = null; this._hzbBuilds = 0;
+    this.meshletMode = 'auto'; this.meshletOptions = { frustum: true, occlusion: true, normalCone: true, lod: true }; this.meshletTiming = false;
+    this._meshletPipelines = null; this._meshletInitPromise = null; this._meshletCache = new Map();
+    this._gpuDriven = null; this._gpuDrivenPipelines = null; this._gpuDrivenInitPromise = null; this._gpuDrivenBG = null;
+    this._gpuDrivenRenderCache = new Map(); this.gpuDrivenTiming = false; this._hzbGeneration = 0; this._gpuDrivenDrawMode = 'indirect'; this._gpuDrivenCpuCounts = null; this._gpuDrivenQuerySet = null; this._gpuDrivenResolve = null; this._cameraRef = null;
     this.onDeviceLost = this.opts.onDeviceLost || null;
     this._disposedHandles = new Set();
   }
@@ -89,6 +111,8 @@ export class WebGPUBackend extends RendererBackend {
   get capabilities() { return this._capabilities || { backend: 'webgpu', pending: true, limits: {}, extensions: {}, features: { core: {}, enhanced: {}, optional: {} }, tiers: { core: [], enhanced: [], optional: [] } }; }
   get statistics() { return Object.assign({}, this.stats, { backend: 'webgpu', resources: this._registry.size, resourceBytes: this._registry.bytes, resourceStats: this._registry.stats() }); }
   get shadowSupported() { return false; }
+  /** WebGPU は GPU Compute を実行できる（実装可否はデバイス/アダプタに依存）。 */
+  get computeSupported() { return true; }
 
   /** 同期 API: 非同期初期化を開始するだけ。完了を待つには initializeAsync()。 */
   initialize(context = {}) {
@@ -207,7 +231,7 @@ export class WebGPUBackend extends RendererBackend {
   _ensureDepth(width, height) {
     if (this._depthTexture && this._depthSize[0] === width && this._depthSize[1] === height) return;
     if (this._depthTexture) this._depthTexture.destroy();
-    this._depthTexture = this.device.createTexture({ size: [width, height], format: 'depth24plus', usage: TEX().RENDER_ATTACHMENT });
+    this._depthTexture = this.device.createTexture({ size: [width, height], format: 'depth24plus', usage: TEX().RENDER_ATTACHMENT | TEX().TEXTURE_BINDING });
     this._depthView = this._depthTexture.createView();
     this._depthSize = [width, height];
   }
@@ -221,6 +245,8 @@ export class WebGPUBackend extends RendererBackend {
     const map = { vertex: U().VERTEX, index: U().INDEX, uniform: U().UNIFORM, storage: U().STORAGE, 'copy-dst': U().COPY_DST, 'copy-src': U().COPY_SRC, 'map-read': U().MAP_READ, indirect: U().INDIRECT };
     const flags = this._usage(usage, map) | (data ? U().COPY_DST : 0), bytes = align4(data ? data.byteLength : size);
     if (!(bytes > 0)) throw new RangeError('createBuffer: data か size が必要です。');
+    const maxBufferSize = this.device.limits.maxBufferSize || 0;
+    if (maxBufferSize && bytes > maxBufferSize) throw new MassiveEngineError('createBuffer: ' + bytes + ' bytes は GPU の maxBufferSize (' + maxBufferSize + ') を超えています。', 'E_BUFFER_LIMIT');
     const handle = this.device.createBuffer({ size: bytes, usage: flags, label });
     if (data) this.device.queue.writeBuffer(handle, 0, data);
     return this._registry.add(new BufferResource(handle, { backend: this, bytes, usage: flags, release: r => r.handle.destroy() }));
@@ -282,10 +308,10 @@ export class WebGPUBackend extends RendererBackend {
     if (g) this._freeGeometry(geo);
     g = {
       version: geo.version,
-      position: this._makeBuffer(geo.positions, U().VERTEX),
-      normal: geo.normals ? this._makeBuffer(geo.normals, U().VERTEX) : null,
-      uv: geo.uvs ? this._makeBuffer(geo.uvs, U().VERTEX) : null,
-      color: geo.colors ? this._makeBuffer(geo.colors, U().VERTEX) : null,
+      position: this._makeBuffer(geo.positions, U().VERTEX | U().STORAGE),
+      normal: geo.normals ? this._makeBuffer(geo.normals, U().VERTEX | U().STORAGE) : null,
+      uv: geo.uvs ? this._makeBuffer(geo.uvs, U().VERTEX | U().STORAGE) : null,
+      color: geo.colors ? this._makeBuffer(geo.colors, U().VERTEX | U().STORAGE) : null,
       index: geo.indices ? this._makeBuffer(geo.indices, U().INDEX) : null,
       indexFormat: geo.indices instanceof Uint32Array ? 'uint32' : 'uint16',
       indexCount: geo.indexCount, vertexCount: geo.vertexCount, triangleCount: geo.triangleCount
@@ -333,9 +359,9 @@ export class WebGPUBackend extends RendererBackend {
     if (!ig || ig.capacity < need) {
       if (ig) this._freeInstanced(mesh);
       ig = {
-        matrix: this.device.createBuffer({ size: align4(need * 64), usage: U().VERTEX | U().COPY_DST }),
-        color: this.device.createBuffer({ size: align4(need * 16), usage: U().VERTEX | U().COPY_DST }),
-        capacity: need, dirty: true
+        matrix: this.device.createBuffer({ size: align4(need * 64), usage: U().VERTEX | U().COPY_DST | U().STORAGE | U().COPY_SRC }),
+        color: this.device.createBuffer({ size: align4(need * 16), usage: U().VERTEX | U().COPY_DST | U().STORAGE | U().COPY_SRC }),
+        capacity: need, dirty: true, cull: null
       };
       mesh._gpu.set(this, ig); this._resources.add(mesh);
     }
@@ -351,7 +377,651 @@ export class WebGPUBackend extends RendererBackend {
   }
   _freeInstanced(mesh) {
     const ig = mesh._gpu.get(this); if (!ig) return;
+    this._freeInstancedCulling(ig);
     ig.matrix.destroy(); ig.color.destroy(); mesh._gpu.delete(this); this._resources.delete(mesh);
+  }
+
+  /* ================================================================ GPU Culling（P3-C） */
+  /** GPU Culling を使う前に呼ぶ（CullingManager が自動で開始する）。未使用時はパイプラインを作らない。 */
+  prepareInstancedCulling() {
+    if (this._cullingPipeline) return Promise.resolve(this._cullingPipeline);
+    if (this._cullingInitPromise) return this._cullingInitPromise;
+    // Compute Pipeline を作れないデバイス（テスト用モック等）では Culling を無効のままにする。
+    if (typeof this.device.createComputePipeline !== 'function' && typeof this.device.createComputePipelineAsync !== 'function') return Promise.resolve(null);
+    this._cullingInitPromise = this.createComputePipeline({
+      code: instancedCullingShader(CULL_WORKGROUP_SIZE), entryPoint: 'main',
+      label: 'instanced-culling', workgroupSize: [CULL_WORKGROUP_SIZE, 1, 1]
+    }).then(pl => { this._cullingPipeline = pl; this._cullingInitPromise = null; return pl; }, e => { this._cullingInitPromise = null; throw e; });
+    return this._cullingInitPromise;
+  }
+  /* ---------------- HZB（P4-A） ---------------- */
+  /** HZB 生成パイプラインを準備する（Occlusion 使用時のみ）。 */
+  prepareHZB() {
+    if (this._hzbPipeline) return Promise.resolve(this._hzbPipeline);
+    if (this._hzbInitPromise) return this._hzbInitPromise;
+    this._hzbInitPromise = (async () => {
+      if (typeof this.device.createComputePipeline !== 'function' && typeof this.device.createComputePipelineAsync !== 'function') return null;
+      const code = hzbBuildShader();
+      const depthToLevel = await this.createComputePipeline({ code, entryPoint: 'depthToLevel', label: 'hzb-depth', workgroupSize: [HZB_WORKGROUP_SIZE, HZB_WORKGROUP_SIZE, 1] });
+      const downsample = await this.createComputePipeline({ code, entryPoint: 'downsample', label: 'hzb-downsample', workgroupSize: [HZB_WORKGROUP_SIZE, HZB_WORKGROUP_SIZE, 1] });
+      this._hzbPipeline = { depthToLevel, downsample };
+      return this._hzbPipeline;
+    })().finally(() => { this._hzbInitPromise = null; });
+    return this._hzbInitPromise;
+  }
+  _destroyHZB() {
+    if (!this._hzb) return false;
+    this._hzb.texture.destroy();
+    if (this._hzb.querySet) this._hzb.querySet.destroy();
+    if (this._hzb.resolveBuffer) this._hzb.resolveBuffer.destroy();
+    this._hzb = null; this._hzbCamera = null;
+    return true;
+  }
+  _ensureHZB(width, height) {
+    if (!this._hzbPipeline) return null;
+    if (this._hzb && this._hzb.width === width && this._hzb.height === height) return this._hzb;
+    this._destroyHZB();
+    const UU = U(), TT = TEX();
+    // 1 つの mip チェーンとして作る（書き込みは mip ごとの storage view、判定は full view を textureLoad(level)）。
+    const levels = [];
+    const baseW = Math.max(1, Math.ceil(width / 2)), baseH = Math.max(1, Math.ceil(height / 2));
+    const mipCount = Math.min(12, Math.floor(Math.log2(Math.max(baseW, baseH))) + 1);
+    for (let i = 0; i < mipCount; i++) levels.push({ width: Math.max(1, baseW >> i), height: Math.max(1, baseH >> i), view: null, bindGroup: null });
+    const texture = this.device.createTexture({ size: [baseW, baseH], mipLevelCount: levels.length, format: 'r32float', usage: TT.STORAGE_BINDING | TT.TEXTURE_BINDING | TT.COPY_SRC, label: 'hzb-pyramid' });
+    for (let i = 0; i < levels.length; i++) levels[i].view = texture.createView({ baseMipLevel: i, mipLevelCount: 1 });
+    levels[0].bindGroup = this.device.createBindGroup({ layout: this._hzbPipeline.depthToLevel.handle.getBindGroupLayout(0), entries: [{ binding: 0, resource: this._depthView }, { binding: 1, resource: levels[0].view }] });
+    for (let i = 1; i < levels.length; i++) levels[i].bindGroup = this.device.createBindGroup({ layout: this._hzbPipeline.downsample.handle.getBindGroupLayout(0), entries: [{ binding: 0, resource: levels[i - 1].view }, { binding: 1, resource: levels[i].view }] });
+    let querySet = null, resolveBuffer = null;
+    if (this.device.features && this.device.features.has('timestamp-query')) {
+      querySet = this.device.createQuerySet({ type: 'timestamp', count: 2 });
+      resolveBuffer = this.device.createBuffer({ size: 16, usage: (UU.QUERY_RESOLVE || 512) | UU.COPY_SRC, label: 'hzb-timestamps' });
+    }
+    this._hzbGeneration++;
+    this._hzb = { width, height, levels, texture, fullView: texture.createView(), mipCount: levels.length, querySet, resolveBuffer };
+    return this._hzb;
+  }
+  _encodeHZB(encoder) {
+    const h = this._hzb; if (!h || !this._hzbPipeline) return false;
+    const timing = this.occlusionTiming && !!h.querySet, last = h.levels.length - 1;
+    for (let i = 0; i < h.levels.length; i++) {
+      const lv = h.levels[i];
+      let desc;
+      if (timing && (i === 0 || i === last)) {
+        const tw = { querySet: h.querySet };
+        if (i === 0) tw.beginningOfPassWriteIndex = 0;
+        if (i === last) tw.endOfPassWriteIndex = 1;
+        desc = { timestampWrites: tw };
+      }
+      const pass = encoder.beginComputePass(desc);
+      pass.setPipeline((i === 0 ? this._hzbPipeline.depthToLevel : this._hzbPipeline.downsample).handle);
+      pass.setBindGroup(0, lv.bindGroup);
+      pass.dispatchWorkgroups(Math.ceil(lv.width / HZB_WORKGROUP_SIZE), Math.ceil(lv.height / HZB_WORKGROUP_SIZE), 1);
+      pass.end();
+    }
+    if (timing) encoder.resolveQuerySet(h.querySet, 0, 2, h.resolveBuffer, 0);
+    this._hzbBuilds++;
+    return true;
+  }
+  /** このフレームの深度から HZB を作る（次フレームの Occlusion 判定に使う）。 */
+  _gpuDrivenOcclusionActive() { const m = this._gpuDriven; return !!(m && m.scene && m.scene.objectCount && m.effectiveMode === 'gpu' && m.options.occlusion !== false); }
+  _hzbWanted() { return this.occlusionMode === 'gpu' || this._meshletOcclusionActive() || this._gpuDrivenOcclusionActive(); }
+  _buildHZB(encoder, camera) {
+    if (!this._hzbWanted() || !this._hzbPipeline) return false;
+    if (!this._ensureHZB(this._depthSize[0], this._depthSize[1])) return false;
+    const ok = this._encodeHZB(encoder);
+    if (ok) this._hzbCamera = { viewProjection: Float32Array.from(camera.viewProjection), position: [camera._world[12], camera._world[13], camera._world[14]] };
+    return ok;
+  }
+  /** 前フレーム HZB を今フレームのカメラで使ってよいか（時間的誤判定の防止）。 */
+  _occlusionAllowed(camera) {
+    if (!this._hzbWanted() || !this._hzb || !this._hzbCamera) return false;
+    const a = this._hzbCamera.viewProjection, b = camera.viewProjection;
+    let diff = 0;
+    for (let i = 0; i < 16; i++) { const d = Math.abs(a[i] - b[i]); if (d > diff) diff = d; }
+    return diff <= this.occlusionTemporalThreshold;
+  }
+  /** HZB level 0（最大深度の半解像度）を CPU へ読み戻す。ベンチ・検証用。 */
+  async readHZBLevel0() {
+    const h = this._hzb; if (!h) return null;
+    const lv = h.levels[0], w = lv.width, ht = lv.height, device = this.device;
+    const bytesPerRow = Math.ceil(w * 4 / 256) * 256;
+    const staging = device.createBuffer({ size: bytesPerRow * ht, usage: U().MAP_READ | U().COPY_DST, label: 'hzb-readback' });
+    try {
+      const encoder = device.createCommandEncoder({ label: 'hzb-readback' });
+      encoder.copyTextureToBuffer({ texture: h.texture, mipLevel: 0 }, { buffer: staging, bytesPerRow, rowsPerImage: ht }, { width: w, height: ht });
+      device.queue.submit([encoder.finish()]);
+      await staging.mapAsync(typeof GPUMapMode !== 'undefined' ? GPUMapMode.READ : 1);
+      const src = new Uint8Array(staging.getMappedRange()), out = new Float32Array(w * ht);
+      for (let y = 0; y < ht; y++) out.set(new Float32Array(src.buffer, src.byteOffset + y * bytesPerRow, w), y * w);
+      staging.unmap();
+      return { width: w, height: ht, data: out };
+    } finally { try { staging.destroy(); } catch (_) { /* noop */ } }
+  }
+
+  async readHZBTiming() {
+    const h = this._hzb; if (!h || !h.querySet) return null;
+    const staging = this.device.createBuffer({ size: 16, usage: U().MAP_READ | U().COPY_DST, label: 'hzb-timestamp-read' });
+    try {
+      const encoder = this.device.createCommandEncoder();
+      encoder.copyBufferToBuffer(h.resolveBuffer, 0, staging, 0, 16);
+      this.device.queue.submit([encoder.finish()]);
+      await staging.mapAsync(typeof GPUMapMode !== 'undefined' ? GPUMapMode.READ : 1);
+      const t = new BigUint64Array(staging.getMappedRange());
+      const ms = t[1] > t[0] ? Number(t[1] - t[0]) / 1e6 : null;
+      staging.unmap();
+      return ms;
+    } catch (e) { if (e && e.name === 'AbortError') return null; throw e; }
+    finally { try { staging.destroy(); } catch (_) { /* noop */ } }
+  }
+
+  /* ---------------- GPU Driven Rendering（P4-C） ---------------- */
+  _setGPUDriven(manager) { this._gpuDriven = manager; return manager; }
+  _clearGPUDriven() { this._gpuDriven = null; this._resetGPUDrivenCache(); }
+  _resetGPUDrivenCache() { this._gpuDrivenBG = null; this._gpuDrivenRenderCache.clear(); }
+  prepareGPUDrivenSupport() {
+    if (this._gpuDrivenPipelines) return Promise.resolve(this._gpuDrivenPipelines);
+    if (this._gpuDrivenInitPromise) return this._gpuDrivenInitPromise;
+    this._gpuDrivenInitPromise = (async () => {
+      if (typeof this.device.createComputePipeline !== 'function' && typeof this.device.createComputePipelineAsync !== 'function') return null;
+      const code = gpuDrivenComputeShader(GPU_DRIVEN_WORKGROUP), wg = [GPU_DRIVEN_WORKGROUP, 1, 1];
+      this._gpuDrivenParams = this.device.createBuffer({ size: 256, usage: U().UNIFORM | U().COPY_DST, label: 'gpu-driven-params' });
+      this._gpuDrivenPipelines = {
+        lod: await this.createComputePipeline({ code, entryPoint: 'selectLod', workgroupSize: wg, label: 'gpu-driven-lod' }),
+        cull: await this.createComputePipeline({ code, entryPoint: 'cullMeshlets', workgroupSize: wg, label: 'gpu-driven-cull' }),
+        finalize: await this.createComputePipeline({ code, entryPoint: 'finalizeCommands', workgroupSize: wg, label: 'gpu-driven-finalize' })
+      };
+      if (this.device.features && this.device.features.has('timestamp-query')) {
+        this._gpuDrivenQuerySet = this.device.createQuerySet({ type: 'timestamp', count: 2 });
+        this._gpuDrivenResolve = this.device.createBuffer({ size: 16, usage: (U().QUERY_RESOLVE || 512) | U().COPY_SRC, label: 'gpu-driven-timestamps' });
+      }
+      return this._gpuDrivenPipelines;
+    })().finally(() => { this._gpuDrivenInitPromise = null; });
+    return this._gpuDrivenInitPromise;
+  }
+  _ensureGPUDrivenBindGroups(scene) {
+    const view = (this._hzb && this._cameraRef && this._occlusionAllowed(this._cameraRef)) ? this._hzb.fullView : this._ensureHZBPlaceholder().view;
+    const key = [scene.commands, scene.meshletData.meshlets, scene.objectsGpu.buffer, scene.instancesGpu.buffer, scene.visibility.meshLod].map(x => x && (x.id || x.gpuId || x)).join('|') + '|' + (this._hzb ? 'h' + this._hzbGeneration : 'p');
+    if (this._gpuDrivenBG && this._gpuDrivenBG.key === key) return this._gpuDrivenBG;
+    const res = {
+      0: this._gpuDrivenParams,
+      1: scene.objectsGpu.buffer, 2: scene.instancesGpu.buffer, 3: scene.meshletData.meshlets, 4: scene.meshletData.clusters,
+      5: scene.visibility.meshLod, 6: scene.commands.commands, 7: scene.commands.args, 8: scene.commands.stats,
+      9: view
+    };
+    const lodBG = this._gpuDrivenPipelines.lod.createBindGroup([0, 1, 2, 5, 8].map(binding => ({ binding, resource: res[binding] })));
+    const cullBG = this._gpuDrivenPipelines.cull.createBindGroup([0, 1, 2, 3, 4, 5, 6, 7, 8, 9].map(binding => ({ binding, resource: res[binding] })));
+    const finalizeBG = this._gpuDrivenPipelines.finalize.createBindGroup([0, 7].map(binding => ({ binding, resource: res[binding] })));
+    this._gpuDrivenBG = { key, lodBG, cullBG, finalizeBG, view };
+    return this._gpuDrivenBG;
+  }
+  _writeGPUDrivenParams(scene, camera, occlusionOn) {
+    const ab = new ArrayBuffer(256), f = new Float32Array(ab), u = new Uint32Array(ab);
+    frustumPlaneArray(camera.viewProjection, f.subarray(0, 24));
+    f[24] = camera._world[12]; f[25] = camera._world[13]; f[26] = camera._world[14]; f[27] = 0;
+    const h = this._hzb;
+    f[28] = h ? h.levels[0].width : 1; f[29] = h ? h.levels[0].height : 1; f[30] = h ? h.mipCount : 1; f[31] = h && occlusionOn ? 1 : 0;
+    u[32] = scene.objectCount; u[33] = scene.groupCount; u[34] = scene.maxMeshletsPerObject; u[35] = scene.maxCommandsPerGroup;
+    const mo = this._gpuDriven ? this._gpuDriven.options : {};
+    u[36] = (occlusionOn ? 1 : 0) | (mo.frustum !== false ? 2 : 0) | (mo.normalCone !== false ? 4 : 0) | (mo.meshlet !== false ? 16 : 0) | (mo.lod !== false ? 32 : 0);
+    u[37] = 0; u[38] = 0; u[39] = 0;
+    f[40] = 0.0005; f[41] = 0.5; f[42] = 0.4; f[43] = 2.0;
+    for (let k = 0; k < 16; k++) f[44 + k] = camera.viewProjection[k];
+    f[60] = 0; f[61] = 0; f[62] = 0; f[63] = 0;
+    this._gpuDrivenFlags = u[36]; this._gpuDrivenHZBAvailable = f[31];
+    this.device.queue.writeBuffer(this._gpuDrivenParams, 0, ab);
+  }
+  /** RenderPass の前に GPU LOD 選択 + Meshlet カリング/コマンド生成をエンコードする。 */
+  _prepareGPUDriven(encoder, camera) {
+    const mgr = this._gpuDriven;
+    if (!mgr || !mgr.scene || !this._gpuDrivenPipelines) return false;
+    const scene = mgr.scene;
+    if (!scene.objectCount || !scene.commands || !scene._committed) return false;
+    const limit = this.device.limits.maxComputeWorkgroupsPerDimension || 65535;
+    if (Math.ceil(scene.objectCount / GPU_DRIVEN_WORKGROUP) > limit || scene.maxMeshletsPerObject > limit) return false;
+    this._cameraRef = camera;
+    const t0 = now();
+    scene.update();
+    scene.commands.clear();
+    const occlusionOn = mgr.options.occlusion !== false && !!this._hzb && this._occlusionAllowed(camera);
+    const useGPU = mgr.effectiveMode === 'gpu' && mgr.options.indirect !== false;
+    if (!useGPU) {
+      // CPU フォールバック: 同じ規則で Draw Command を作り、直接描画する。
+      const cpu = generateDrawCommandsCPU(scene, {
+        frustum: this.frustum, cameraPosition: [camera._world[12], camera._world[13], camera._world[14]],
+        normalCone: mgr.options.normalCone !== false, maxCommandsPerGroup: scene.maxCommandsPerGroup
+      });
+      if (cpu.packedCommands) this.device.queue.writeBuffer(scene.commands.commands.handle, 0, cpu.packedCommands);
+      const args = new Uint32Array(scene.groupCount * 4);
+      for (let g = 0; g < scene.groupCount; g++) { args[g * 4] = scene.commands.maxDrawVertices; args[g * 4 + 1] = Math.min(cpu.groupCounts[g], scene.maxCommandsPerGroup); }
+      this.device.queue.writeBuffer(scene.commands.args.handle, 0, args);
+      this._gpuDrivenCpuCounts = cpu.groupCounts;
+      this._gpuDrivenDrawMode = 'cpu';
+      this.device.queue.writeBuffer(scene.commands.stats.handle, 0, new Uint32Array([0, cpu.stats.tested, cpu.stats.visible, 0, 0, scene.groupCount, cpu.stats.occluded, cpu.stats.triangles]));
+      mgr.lastCpuStats = cpu.stats;
+      mgr.lastCpuMs = now() - t0;
+      return true;
+    }
+    this._gpuDrivenDrawMode = 'indirect';
+    this._writeGPUDrivenParams(scene, camera, occlusionOn);
+    const bg = this._ensureGPUDrivenBindGroups(scene);
+    const timing = this.gpuDrivenTiming && !!this._gpuDrivenQuerySet;
+    const pass = encoder.beginComputePass(timing ? { timestampWrites: { querySet: this._gpuDrivenQuerySet, beginningOfPassWriteIndex: 0 } } : {});
+    pass.setPipeline(this._gpuDrivenPipelines.lod.handle); pass.setBindGroup(0, bg.lodBG.handle);
+    pass.dispatchWorkgroups(Math.ceil(scene.objectCount / GPU_DRIVEN_WORKGROUP), 1, 1); pass.end();
+    const pass2 = encoder.beginComputePass();
+    pass2.setPipeline(this._gpuDrivenPipelines.cull.handle); pass2.setBindGroup(0, bg.cullBG.handle);
+    pass2.dispatchWorkgroups(Math.ceil(scene.objectCount / GPU_DRIVEN_WORKGROUP), scene.maxMeshletsPerObject, 1); pass2.end();
+    const pass3 = encoder.beginComputePass(timing ? { timestampWrites: { querySet: this._gpuDrivenQuerySet, endOfPassWriteIndex: 1 } } : {});
+    pass3.setPipeline(this._gpuDrivenPipelines.finalize.handle); pass3.setBindGroup(0, bg.finalizeBG.handle);
+    pass3.dispatchWorkgroups(Math.max(1, Math.ceil(scene.groupCount / GPU_DRIVEN_WORKGROUP)), 1, 1); pass3.end();
+    if (timing) encoder.resolveQuerySet(this._gpuDrivenQuerySet, 0, 2, this._gpuDrivenResolve, 0);
+    mgr.lastCpuMs = now() - t0;
+    return true;
+  }
+  /** GPU Driven の Compute 時間（timestamp-query 時のみ）。 */
+  async readGPUDrivenTiming() {
+    if (!this._gpuDrivenQuerySet) return null;
+    const staging = this.device.createBuffer({ size: 16, usage: U().MAP_READ | U().COPY_DST, label: 'gpu-driven-timestamp-read' });
+    try {
+      const encoder = this.device.createCommandEncoder();
+      encoder.copyBufferToBuffer(this._gpuDrivenResolve, 0, staging, 0, 16);
+      this.device.queue.submit([encoder.finish()]);
+      await staging.mapAsync(typeof GPUMapMode !== 'undefined' ? GPUMapMode.READ : 1);
+      const t = new BigUint64Array(staging.getMappedRange());
+      const ms = t[1] > t[0] ? Number(t[1] - t[0]) / 1e6 : null;
+      staging.unmap();
+      return ms;
+    } catch (e) { if (e && e.name === 'AbortError') return null; throw e; }
+    finally { try { staging.destroy(); } catch (_) { /* noop */ } }
+  }
+  _gpuDrivenRenderState(group) {
+    const scene = this._gpuDriven.scene, material = scene.materials[group] ? scene.materials[group].material : null;
+    const blend = material && material.transparent ? (material.blending === 'additive' ? 'additive' : 'alpha') : 'none';
+    const key = [group, material ? material.id : 0, blend, material ? (material.depthWrite ? 1 : 0) : 1, material ? (material.depthTest ? 1 : 0) : 1, scene.commands].join('|');
+    if (this._gpuDrivenRenderCache.has(key)) return this._gpuDrivenRenderCache.get(key);
+    const device = this.device;
+    if (!this._gpuDrivenBGL3) {
+      const SH = () => (typeof GPUShaderStage !== 'undefined' ? GPUShaderStage : { VERTEX: 1 });
+      this._gpuDrivenBGL3 = device.createBindGroupLayout({ entries: Array.from({ length: 7 }, (_, binding) => ({ binding, visibility: SH().VERTEX, buffer: { type: 'read-only-storage' } })), label: 'gpu-driven-bgl' });
+      this._gpuDrivenLayout = device.createPipelineLayout({ bindGroupLayouts: [this._bgl0, this._bgl1, this._bgl2, this._gpuDrivenBGL3] });
+    }
+    const module = this._gpuDrivenRenderModule || (this._gpuDrivenRenderModule = device.createShaderModule({ code: gpuDrivenRenderShader(), label: 'gpu-driven-render' }));
+    const blendState = blend === 'additive'
+      ? { color: { srcFactor: 'src-alpha', dstFactor: 'one', operation: 'add' }, alpha: { srcFactor: 'one', dstFactor: 'one', operation: 'add' } }
+      : blend === 'alpha'
+        ? { color: { srcFactor: 'src-alpha', dstFactor: 'one-minus-src-alpha', operation: 'add' }, alpha: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha', operation: 'add' } }
+        : undefined;
+    const pipeline = device.createRenderPipeline({
+      layout: this._gpuDrivenLayout,
+      vertex: { module, entryPoint: 'vsMain', buffers: [] },
+      fragment: { module, entryPoint: 'fsMain', targets: [{ format: this.format, blend: blendState }] },
+      primitive: { topology: 'triangle-list', cullMode: material && material.doubleSided ? 'none' : 'back', frontFace: 'ccw' },
+      depthStencil: { format: 'depth24plus', depthWriteEnabled: material ? !!material.depthWrite : true, depthCompare: material && material.depthTest === false ? 'always' : 'less-equal' },
+      multisample: { count: 1 }
+    });
+    const max = scene.maxCommandsPerGroup;
+    const bindGroup = device.createBindGroup({
+      layout: this._gpuDrivenBGL3,
+      entries: [
+        { binding: 0, resource: { buffer: scene.commands.commands.handle, offset: group * max * 16, size: max * 16 } },
+        { binding: 1, resource: { buffer: scene.objectsGpu.buffer.handle } },
+        { binding: 2, resource: { buffer: scene.instancesGpu.buffer.handle } },
+        { binding: 3, resource: { buffer: scene.meshletData.meshlets.handle } },
+        { binding: 4, resource: { buffer: scene.meshletData.vertices.handle } },
+        { binding: 5, resource: { buffer: scene.meshletData.triangles.handle } },
+        { binding: 6, resource: { buffer: scene.meshletData.attributes.handle } }
+      ],
+      label: 'gpu-driven-render-bg'
+    });
+    const state = { pipeline, bindGroup, material };
+    this._gpuDrivenRenderCache.set(key, state);
+    return state;
+  }
+  _encodeGPUDrivenDraws(pass, baseSlot) {
+    const mgr = this._gpuDriven;
+    if (!mgr || !mgr.scene || !mgr.scene.commands) return 0;
+    const scene = mgr.scene, groups = scene.groupCount;
+    for (let g = 0; g < groups; g++) {
+      const state = this._gpuDrivenRenderState(g);
+      pass.setPipeline(state.pipeline);
+      pass.setBindGroup(0, this._frameBG);
+      pass.setBindGroup(1, this._objectBG, [(baseSlot + g) * this._objectStride]);
+      pass.setBindGroup(2, this._textureBindGroup(state.material ? state.material.map : null));
+      pass.setBindGroup(3, state.bindGroup);
+      if (this._gpuDrivenDrawMode === 'cpu') pass.draw(scene.commands.maxDrawVertices, Math.min((this._gpuDrivenCpuCounts || [])[g] || 0, scene.maxCommandsPerGroup));
+      else pass.drawIndirect(scene.commands.args.handle, g * 16);
+      this._writeMaterialObject(state.material, baseSlot + g);
+      this.stats.drawCalls++; this.stats.indirectDraws++; this.stats.gpuDrivenDraws++;
+    }
+    return groups;
+  }
+  _writeMaterialObject(mat, slot) {
+    const d = this._objectData, base = slot * (this._objectStride / 4);
+    for (let i = 0; i < 16; i++) d[base + i] = (i % 5 === 0) ? 1 : 0;
+    for (let i = 0; i < 16; i++) d[base + 16 + i] = (i % 5 === 0) ? 1 : 0;
+    d[base + 32] = mat ? mat.color[0] : 1; d[base + 33] = mat ? mat.color[1] : 1; d[base + 34] = mat ? mat.color[2] : 1; d[base + 35] = mat ? mat.opacity : 1;
+    d[base + 36] = mat ? mat.emissive[0] : 0; d[base + 37] = mat ? mat.emissive[1] : 0; d[base + 38] = mat ? mat.emissive[2] : 0; d[base + 39] = mat ? mat.shininess : 32;
+    d[base + 40] = mat ? mat.specular : 0; d[base + 41] = mat ? mat.alphaTest : 0; d[base + 42] = mat && mat.unlit ? 1 : 0; d[base + 43] = mat && mat.map ? 1 : 0;
+  }
+
+  /* ---------------- Meshlet / Cluster（P4-B） ---------------- */
+  /** Meshlet 用 Compute パイプラインを準備する（使用時のみ）。 */
+  prepareMeshletSupport() {
+    if (this._meshletPipelines) return Promise.resolve(true);
+    if (this._meshletInitPromise) return this._meshletInitPromise;
+    this._meshletInitPromise = (async () => {
+      if (typeof this.device.createComputePipeline !== 'function' && typeof this.device.createComputePipelineAsync !== 'function') return false;
+      const code = meshletCullingShader(MESHLET_CULL_WORKGROUP), wg = [MESHLET_CULL_WORKGROUP, 1, 1];
+      this._meshletPipelines = {
+        cluster: await this.createComputePipeline({ code, entryPoint: 'cullClusters', workgroupSize: wg, label: 'meshlet-cluster-cull' }),
+        meshlet: await this.createComputePipeline({ code, entryPoint: 'cullMeshlets', workgroupSize: wg, label: 'meshlet-cull' })
+      };
+      return true;
+    })().finally(() => { this._meshletInitPromise = null; });
+    return this._meshletInitPromise;
+  }
+  _meshletOptionsFor(mesh) { return Object.assign({}, this.meshletOptions, mesh.meshletOptions || {}); }
+  _meshletModeFor(mesh, hierarchy) {
+    const opt = this._meshletOptionsFor(mesh), mode = opt.mode || this.meshletMode;
+    if (!this.computeSupported) return 'cpu';
+    if (mode === 'gpu') return 'gpu';
+    if (mode === 'cpu') return 'cpu';
+    return hierarchy.meshletCount >= (opt.autoThreshold || MESHLET_AUTO_GPU_THRESHOLD) ? 'gpu' : 'cpu';
+  }
+  _meshletOcclusionActive() {
+    if (!this._meshletCache.size) return false;
+    for (const [mesh] of this._meshletCache) if (this._meshletOptionsFor(mesh).occlusion !== false) return true;
+    return false;
+  }
+  _ensureMeshlet(mesh) {
+    let entry = this._meshletCache.get(mesh);
+    if (entry) return entry;
+    const h = mesh.meshletHierarchy;
+    if (!h || !this._meshletPipelines) return null;
+    const meshletBuffer = this.createBuffer({ data: h.descriptorData(), usage: ['storage', 'copy-dst'], label: 'meshlet-descriptors' });
+    const vertexBuffer = this.createBuffer({ data: h.vertices, usage: ['storage', 'copy-dst'], label: 'meshlet-vertices' });
+    const triangleBuffer = this.createBuffer({ data: h.triangleIndices, usage: ['storage', 'copy-dst'], label: 'meshlet-triangles' });
+    const clusterBuffer = this.createBuffer({ data: h.clusterData(), usage: ['storage', 'copy-dst'], label: 'meshlet-clusters' });
+    const visibility = new MeshletVisibilityBuffer(this, { meshletCount: h.meshletCount, clusterCount: h.clusterCount, label: 'meshlet' });
+    const cullPipeline = new MeshletCullingPipeline(this, visibility, { meshletBuffer, vertexBuffer, triangleBuffer, clusterBuffer, workgroupSize: MESHLET_WORKGROUP_SIZE, label: 'meshlet' });
+    cullPipeline.setPipelines(this._meshletPipelines.cluster, this._meshletPipelines.meshlet);
+    const distances = h.lodLevels.map(l => l.maxDistance === Infinity ? 1e9 : l.maxDistance);
+    const lodSelector = new MeshletLODSelector({ distances: distances.length ? distances : [0], hysteresis: (mesh.meshletOptions && mesh.meshletOptions.lodHysteresis) || 5 });
+    entry = { hierarchy: h, meshletBuffer, vertexBuffer, triangleBuffer, clusterBuffer, visibility, cullPipeline, lodSelector, renderCache: new Map(), lastStats: null, selectedLod: 0 };
+    this._meshletCache.set(mesh, entry);
+    return entry;
+  }
+  _meshletRenderState(entry, mesh, g, mat, transparent) {
+    const flags = { uv: !!g.uv, vcolor: !!(mat.vertexColors && g.color) };
+    const blend = transparent ? (mat.blending === 'additive' ? 'additive' : 'alpha') : 'none';
+    const key = `${flags.uv ? 1 : 0}${flags.vcolor ? 1 : 0}|${blend}|${mat.depthWrite ? 1 : 0}|${mat.depthTest ? 1 : 0}|${mat.doubleSided ? 1 : 0}|${g.id}:${g.version}`;
+    let st = entry.renderCache.get(key);
+    if (st) return st;
+    const device = this.device, SH = () => (typeof GPUShaderStage !== 'undefined' ? GPUShaderStage : { VERTEX: 1 });
+    const bglEntries = [
+      { binding: 0, visibility: SH().VERTEX, buffer: { type: 'read-only-storage' } },
+      { binding: 1, visibility: SH().VERTEX, buffer: { type: 'read-only-storage' } },
+      { binding: 2, visibility: SH().VERTEX, buffer: { type: 'read-only-storage' } },
+      { binding: 3, visibility: SH().VERTEX, buffer: { type: 'read-only-storage' } },
+      { binding: 4, visibility: SH().VERTEX, buffer: { type: 'read-only-storage' } },
+      { binding: 5, visibility: SH().VERTEX, buffer: { type: 'read-only-storage' } }
+    ];
+    if (flags.uv) bglEntries.push({ binding: 6, visibility: SH().VERTEX, buffer: { type: 'read-only-storage' } });
+    if (flags.vcolor) bglEntries.push({ binding: 7, visibility: SH().VERTEX, buffer: { type: 'read-only-storage' } });
+    const bgl = device.createBindGroupLayout({ entries: bglEntries, label: 'meshlet-render-bgl' });
+    const layout = device.createPipelineLayout({ bindGroupLayouts: [this._bgl0, this._bgl1, this._bgl2, bgl] });
+    const module = device.createShaderModule({ code: meshletRenderShader(flags), label: 'meshlet-render' });
+    const blendState = blend === 'additive'
+      ? { color: { srcFactor: 'src-alpha', dstFactor: 'one', operation: 'add' }, alpha: { srcFactor: 'one', dstFactor: 'one', operation: 'add' } }
+      : blend === 'alpha'
+        ? { color: { srcFactor: 'src-alpha', dstFactor: 'one-minus-src-alpha', operation: 'add' }, alpha: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha', operation: 'add' } }
+        : undefined;
+    const pipeline = device.createRenderPipeline({
+      layout, vertex: { module, entryPoint: 'vsMain', buffers: [] },
+      fragment: { module, entryPoint: 'fsMain', targets: [{ format: this.format, blend: blendState }] },
+      primitive: { topology: 'triangle-list', cullMode: mat.doubleSided ? 'none' : 'back', frontFace: 'ccw' },
+      depthStencil: { format: 'depth24plus', depthWriteEnabled: !!mat.depthWrite, depthCompare: mat.depthTest ? 'less-equal' : 'always' },
+      multisample: { count: 1 }
+    });
+    const bgEntries = [
+      { binding: 0, resource: { buffer: entry.meshletBuffer.handle } }, { binding: 1, resource: { buffer: entry.triangleBuffer.handle } },
+      { binding: 2, resource: { buffer: entry.vertexBuffer.handle } }, { binding: 3, resource: { buffer: entry.visibility.visibleMeshlets.handle } },
+      { binding: 4, resource: { buffer: g.position } }, { binding: 5, resource: { buffer: g.normal } }
+    ];
+    if (flags.uv) bgEntries.push({ binding: 6, resource: { buffer: g.uv } });
+    if (flags.vcolor) bgEntries.push({ binding: 7, resource: { buffer: g.color } });
+    st = { pipeline, bindGroup: device.createBindGroup({ layout: bgl, entries: bgEntries, label: 'meshlet-render-bg' }), flags };
+    entry.renderCache.set(key, st);
+    return st;
+  }
+  _prepareMeshlets(encoder, objects, camera) {
+    const plan = new Map();
+    if (!this._meshletPipelines) return plan;
+    const camPos = [camera._world[12], camera._world[13], camera._world[14]];
+    const planes = new Float32Array(24); frustumPlaneArray(camera.viewProjection, planes);
+    const w32 = new Float32Array(16);
+    for (const mesh of objects) {
+      if (!mesh.meshletHierarchy || mesh.meshletEnabled === false || mesh.type !== 'Mesh') continue;
+      const entry = this._ensureMeshlet(mesh); if (!entry) continue;
+      const h = entry.hierarchy, opt = this._meshletOptionsFor(mesh), w = mesh._world;
+      const distance = Math.hypot(camPos[0] - w[12], camPos[1] - w[13], camPos[2] - w[14]);
+      const tl = now();
+      const selectedLod = opt.lod === false ? 0 : entry.lodSelector.select(distance);
+      entry.lodMs = now() - tl;
+      entry.selectedLod = selectedLod;
+      entry.lodSelector.screenSpaceError(h.clusters[0] ? h.clusters[0].sphere[3] : 1, distance);
+      const mode = this._meshletModeFor(mesh, h);
+      const occlusionOn = opt.occlusion !== false && this._occlusionAllowed(camera);
+      const flags = (occlusionOn ? 1 : 0) | (opt.frustum !== false ? 2 : 0) | (opt.normalCone !== false ? 4 : 0) | (mesh.material && mesh.material.doubleSided ? 8 : 0);
+      entry.cullPipeline.rebuildBindGroups();
+      if (this.meshletTiming) entry.cullPipeline.enableTiming();
+      const maxDraw = h.maxTrianglesPerMeshlet * 3;
+      if (mode === 'gpu') {
+        for (let k = 0; k < 16; k++) w32[k] = w[k];
+        entry.cullPipeline.writeParams({ planes, cameraPosition: camPos, hzb: this._hzb, meshletCount: h.meshletCount, clusterCount: h.clusterCount, selectedLod, flags, world: w32, viewProjection: camera.viewProjection });
+        this.device.queue.writeBuffer(entry.visibility.args.handle, 0, new Uint32Array([maxDraw, 0, 0, 0]));
+        const total = (h.lodLevels[selectedLod] || {}).meshletCount || 0;
+        this.device.queue.writeBuffer(entry.visibility.stats.handle, 0, new Uint32Array([0, 0, 0, 0, 0, total, selectedLod, 0]));
+        entry.cullPipeline.encode(encoder, this.meshletTiming);
+        plan.set(mesh, { mode: 'gpu', entry, selectedLod });
+      } else {
+        const r = cullMeshletsCPU(h, { frustum: this.frustum, cameraPosition: camPos, selectedLod, normalCone: opt.normalCone !== false, doubleSided: mesh.material && mesh.material.doubleSided, world: w });
+        const visible = Uint32Array.from(r.visibleMeshlets);
+        if (visible.length) this.device.queue.writeBuffer(entry.visibility.visibleMeshlets.handle, 0, visible);
+        this.device.queue.writeBuffer(entry.visibility.args.handle, 0, new Uint32Array([maxDraw, visible.length, 0, 0]));
+        plan.set(mesh, { mode: 'cpu', entry, selectedLod, visible: visible.length, stats: r.stats });
+      }
+    }
+    return plan;
+  }
+  async readMeshletVisibleList(mesh) {
+    const entry = this._meshletCache.get(mesh); if (!entry) return null;
+    return entry.visibility.readVisibleMeshlets();
+  }
+  async readMeshletCullingStats(mesh) {
+    const entry = this._meshletCache.get(mesh); if (!entry) return null;
+    const device = this.device, withTiming = this.meshletTiming && !!entry.cullPipeline.querySet && !!entry.cullPipeline.resolveBuffer;
+    const size = 48 + (withTiming ? 16 : 0);
+    const staging = device.createBuffer({ size, usage: U().MAP_READ | U().COPY_DST, label: 'meshlet-readback' });
+    try {
+      const encoder = device.createCommandEncoder({ label: 'meshlet-readback' });
+      encoder.copyBufferToBuffer(entry.visibility.args.handle, 0, staging, 0, 16);
+      encoder.copyBufferToBuffer(entry.visibility.stats.handle, 0, staging, 16, 32);
+      if (withTiming) encoder.copyBufferToBuffer(entry.cullPipeline.resolveBuffer, 0, staging, 48, 16);
+      device.queue.submit([encoder.finish()]);
+      await staging.mapAsync(typeof GPUMapMode !== 'undefined' ? GPUMapMode.READ : 1);
+      const all = new Uint8Array(staging.getMappedRange()), u = new Uint32Array(all.buffer, 0, 12);
+      let gpuMs = null;
+      if (withTiming) { const t = new BigUint64Array(all.buffer, 48, 2); if (t[1] > t[0]) gpuMs = Number(t[1] - t[0]) / 1e6; }
+      const out = { total: u[9], visible: u[1], culled: u[6], occluded: u[7], coneCulled: u[8], clustersVisible: u[4], selectedLod: u[10], visibleTriangles: u[11], gpuTimeMs: gpuMs, lodMs: entry.lodMs || 0, lodSwitches: entry.lodSelector.switches, sse: entry.lodSelector.lastSse };
+      entry.lastStats = out;
+      staging.unmap();
+      return out;
+    } catch (e) { if (e && e.name === 'AbortError') return null; throw e; }
+    finally { try { staging.destroy(); } catch (_) { /* noop */ } }
+  }
+  _freeMeshlet(mesh) {
+    const entry = this._meshletCache.get(mesh); if (!entry) return false;
+    entry.cullPipeline.dispose(); entry.visibility.dispose();
+    for (const b of [entry.meshletBuffer, entry.vertexBuffer, entry.triangleBuffer, entry.clusterBuffer]) if (b) b.dispose();
+    entry.renderCache.clear();
+    this._meshletCache.delete(mesh);
+    return true;
+  }
+
+  /** モードとメッシュから実際の方式を決める（auto のしきい値は実測に基づき調整）。 */
+  _effectiveCullingMode(mesh) {
+    if (!mesh || !mesh.frustumCulled || !this._cullingPipeline) return 'disabled';
+    switch (this.cullingMode) {
+      case 'gpu': return 'gpu';
+      case 'cpu': return 'cpu';
+      case 'auto': return mesh.count >= AUTO_GPU_THRESHOLD ? 'gpu' : mesh.count >= AUTO_CPU_THRESHOLD ? 'cpu' : 'disabled';
+      default: return 'disabled';
+    }
+  }
+  _ensureInstancedCulling(ig) {
+    if (ig.cull && ig.cull.capacity >= ig.capacity) return ig.cull;
+    if (ig.cull) this._freeInstancedCulling(ig);
+    if (!this._cullingPipeline) return null;
+    const device = this.device, cap = ig.capacity, UU = U();
+    const maxStorage = device.limits.maxStorageBufferBindingSize || 0;
+    if (maxStorage && cap * 64 > maxStorage) return null;
+    const mk = (size, usage, label) => device.createBuffer({ size, usage, label });
+    const outMatrix = mk(cap * 64, UU.VERTEX | UU.STORAGE | UU.COPY_DST, 'cull-matrix');
+    const outColor = mk(cap * 16, UU.VERTEX | UU.STORAGE | UU.COPY_DST, 'cull-color');
+    const args = mk(20, UU.INDIRECT | UU.STORAGE | UU.COPY_DST | UU.COPY_SRC, 'cull-args');
+    const visibility = mk(cap * 4, UU.STORAGE | UU.COPY_DST | UU.COPY_SRC, 'cull-visibility');
+    const stats = mk(32, UU.STORAGE | UU.COPY_DST | UU.COPY_SRC, 'cull-stats');
+    const params = mk(288, UU.UNIFORM | UU.COPY_DST | UU.COPY_SRC, 'cull-params');
+    let querySet = null, resolveBuffer = null;
+    if (device.features && device.features.has('timestamp-query')) {
+      querySet = device.createQuerySet({ type: 'timestamp', count: 2 });
+      resolveBuffer = mk(16, (UU.QUERY_RESOLVE || 512) | UU.COPY_SRC, 'cull-timestamps');
+    }
+    ig.cull = {
+      capacity: cap, outMatrix, outColor, args, visibility, stats, params, bindGroup: null, hzbView: null, querySet, resolveBuffer,
+      cpuMatrices: new Float32Array(cap * 16), cpuColors: new Float32Array(cap * 4), lastVisible: null, lastGpuMs: null
+    };
+    return ig.cull;
+  }
+  /** HZB の view は Resize で変わるため、BindGroup は変わったときだけ作り直す。 */
+  _syncInstancedCullingBindGroup(ig, c) {
+    const view = (this._hzb && this.occlusionMode === 'gpu') ? this._hzb.fullView : this._hzbPlaceholder.view;
+    if (c.bindGroup && c.hzbView === view) return c.bindGroup;
+    if (c.bindGroup) c.bindGroup.dispose();
+    c.hzbView = view;
+    c.bindGroup = this._cullingPipeline.createBindGroup([
+      { binding: 0, resource: c.params },
+      { binding: 1, resource: ig.matrix },
+      { binding: 2, resource: ig.color },
+      { binding: 3, resource: c.outMatrix },
+      { binding: 4, resource: c.outColor },
+      { binding: 5, resource: c.args },
+      { binding: 6, resource: c.visibility },
+      { binding: 7, resource: c.stats },
+      { binding: 8, resource: view }
+    ]);
+    return c.bindGroup;
+  }
+  /** occlusion 無効時にも binding 8 が必要なので 1x1 の「far」テクスチャを用意する。 */
+  _ensureHZBPlaceholder() {
+    if (this._hzbPlaceholder) return this._hzbPlaceholder;
+    const texture = this.device.createTexture({ size: [1, 1], format: 'r32float', usage: TEX().TEXTURE_BINDING | TEX().COPY_DST, label: 'hzb-placeholder' });
+    this.device.queue.writeTexture({ texture }, new Float32Array([1]), { bytesPerRow: 4 }, { width: 1, height: 1 });
+    this._hzbPlaceholder = { texture, view: texture.createView() };
+    return this._hzbPlaceholder;
+  }
+  _freeInstancedCulling(ig) {
+    const c = ig && ig.cull; if (!c) return;
+    if (c.bindGroup) c.bindGroup.dispose();
+    for (const b of [c.outMatrix, c.outColor, c.args, c.visibility, c.stats, c.params, c.resolveBuffer]) if (b) b.destroy();
+    if (c.querySet) c.querySet.destroy();
+    ig.cull = null;
+  }
+  _encodeInstancedCulling(encoder, mesh, ig, camera, flags = 3) {
+    const c = this._ensureInstancedCulling(ig); if (!c) return null;
+    this._ensureHZBPlaceholder();
+    const bindGroup = this._syncInstancedCullingBindGroup(ig, c);
+    const g = this._geometry(mesh.geometry);
+    const ab = new ArrayBuffer(288), f = new Float32Array(ab), u = new Uint32Array(ab);
+    frustumPlaneArray(camera.viewProjection, f.subarray(0, 24));
+    f[24] = mesh.geometry.bounds.center[0]; f[25] = mesh.geometry.bounds.center[1]; f[26] = mesh.geometry.bounds.center[2]; f[27] = mesh.geometry.bounds.radius;
+    u[28] = mesh.count; u[29] = 0; u[30] = 0; u[31] = 0;
+    for (let k = 0; k < 16; k++) f[32 + k] = mesh._world[k];
+    for (let k = 0; k < 16; k++) f[48 + k] = camera.viewProjection[k];
+    const h = this._hzb;
+    f[64] = h ? h.levels[0].width : 1; f[65] = h ? h.levels[0].height : 1; f[66] = h ? h.mipCount : 1; f[67] = h && (flags & 1) ? 1 : 0;
+    f[68] = 0.0005; f[69] = 0.5; f[70] = 0.4; f[71] = flags; // f32 フィールドなので数値として書く
+    this.device.queue.writeBuffer(c.params, 0, ab);
+    this.device.queue.writeBuffer(c.args, 0, new Uint32Array([g.index ? g.indexCount : g.vertexCount, 0, 0, 0, 0]));
+    this.device.queue.writeBuffer(c.stats, 0, new Uint32Array([0, 0, 0, mesh.count]));
+    const timing = this.cullingTiming && !!c.querySet;
+    const pass = encoder.beginComputePass(timing ? { timestampWrites: { querySet: c.querySet, beginningOfPassWriteIndex: 0, endOfPassWriteIndex: 1 } } : {});
+    pass.setPipeline(this._cullingPipeline.handle);
+    pass.setBindGroup(0, bindGroup.handle);
+    pass.dispatchWorkgroups(Math.ceil(mesh.count / CULL_WORKGROUP_SIZE), 1, 1);
+    pass.end();
+    if (timing) encoder.resolveQuerySet(c.querySet, 0, 2, c.resolveBuffer, 0);
+    return c;
+  }
+  /** RenderPass の前に GPU / CPU カリングを準備し、メッシュごとの描画計画を返す。 */
+  _prepareInstancedCulling(encoder, list, camera) {
+    const plan = new Map();
+    if (!this._cullingPipeline) return plan;
+    const occlusionAvailable = this.occlusionMode === 'gpu' && this._occlusionAllowed(camera);
+    for (const m of list) {
+      if (!m.count || m.geometry.mode !== 'triangles') continue;
+      const mode = this._effectiveCullingMode(m);
+      const frustumOn = this.frustumCullingEnabled && !!m.frustumCulled;
+      const occlusionOn = occlusionAvailable && !!m.frustumCulled;
+      if (mode === 'cpu' && frustumOn) {
+        const ig = this._instanced(m);
+        const c = this._ensureInstancedCulling(ig); if (!c) continue;
+        const visible = cullInstancesCPU({
+          matrices: m.matrices, colors: m.colors, count: m.count, world: m._world,
+          localCenter: m.geometry.bounds.center, localRadius: m.geometry.bounds.radius, frustum: this.frustum,
+          outMatrices: c.cpuMatrices, outColors: c.cpuColors
+        });
+        this.device.queue.writeBuffer(c.outMatrix, 0, c.cpuMatrices.subarray(0, visible * 16));
+        this.device.queue.writeBuffer(c.outColor, 0, c.cpuColors.subarray(0, visible * 4));
+        plan.set(m, { mode: 'cpu', cull: c, visible });
+        continue;
+      }
+      if (mode !== 'gpu' && mode !== 'auto' && !occlusionOn) continue;
+      const flags = (frustumOn ? 2 : 0) | (occlusionOn ? 1 : 0);
+      if (!flags) continue;
+      const ig = this._instanced(m);
+      const c = this._encodeInstancedCulling(encoder, m, ig, camera, flags);
+      if (c) plan.set(m, { mode: 'gpu', cull: c });
+    }
+    return plan;
+  }
+  /** GPU カリング結果（args の instanceCount と timestamp）を読み戻す。描画経路では呼ばない。 */
+  async readInstancedCullingStats(mesh) {
+    const ig = mesh && mesh._gpu ? mesh._gpu.get(this) : null;
+    const c = ig && ig.cull; if (!c) return null;
+    const device = this.device, withTiming = this.cullingTiming && !!c.querySet, size = 32 + (withTiming ? 16 : 0);
+    const staging = device.createBuffer({ size, usage: U().MAP_READ | U().COPY_DST, label: 'cull-readback' });
+    try {
+      const encoder = device.createCommandEncoder({ label: 'cull-readback' });
+      encoder.copyBufferToBuffer(c.args, 0, staging, 0, 16);
+      encoder.copyBufferToBuffer(c.stats, 0, staging, 16, 16);
+      if (withTiming) encoder.copyBufferToBuffer(c.resolveBuffer, 0, staging, 32, 16);
+      device.queue.submit([encoder.finish()]);
+      await staging.mapAsync(typeof GPUMapMode !== 'undefined' ? GPUMapMode.READ : 1);
+      const all = new Uint8Array(staging.getMappedRange());
+      const u = new Uint32Array(all.buffer, 0, 8);
+      let gpuMs = null;
+      if (withTiming) { const t = new BigUint64Array(all.buffer, 32, 2); if (t[1] > t[0]) gpuMs = Number(t[1] - t[0]) / 1e6; }
+      const visible = u[1];
+      c.lastVisible = visible; c.lastGpuMs = gpuMs;
+      return { total: mesh.count, visible, culled: u[5], occluded: u[6], gpuTimeMs: gpuMs };
+    } catch (e) {
+      if (e && e.name === 'AbortError') return null; // デバイスロスト中の保留 readback は静かに中断
+      throw e;
+    } finally {
+      if (staging) { try { staging.unmap(); } catch (_) { /* noop */ } try { staging.destroy(); } catch (_) { /* noop */ } }
+    }
   }
 
   /* ================================================================ パイプライン */
@@ -455,7 +1125,7 @@ export class WebGPUBackend extends RendererBackend {
     if (this.disposed) throw new MassiveEngineError('レンダラは破棄済みです。', 'E_DISPOSED');
     if (!this.ready || this.lost) return false;
     const W = this.canvas.width, H = this.canvas.height; if (!(W > 0 && H > 0)) return false;
-    const st = this.stats; for (const k of Object.keys(st)) if (typeof st[k] === 'number' && k !== 'pipelines' && k !== 'bindGroups' && k !== 'programs') st[k] = 0;
+    const st = this.stats; for (const k of Object.keys(st)) if (typeof st[k] === 'number' && k !== 'pipelines' && k !== 'bindGroups' && k !== 'programs' && !k.startsWith('compute') && !k.startsWith('storage') && !k.startsWith('readback')) st[k] = 0;
     const t0 = now();
     scene.updateMatrices();
     camera.updateCamera(W / Math.max(1, H));
@@ -484,13 +1154,20 @@ export class WebGPUBackend extends RendererBackend {
     opaque.sort((a, b) => ((a.renderOrder || 0) - (b.renderOrder || 0)) || (a.material.id - b.material.id) || (a.geometry.id - b.geometry.id));
     transp.sort((a, b) => ((a.renderOrder || 0) - (b.renderOrder || 0)) || (dist(b) - dist(a)));
     const total = opaque.length + transp.length;
-    this._ensureObjectCapacity(Math.max(1, total));
+    const gpuGroupReserve = this._gpuDriven && this._gpuDriven.scene ? this._gpuDriven.scene.groupCount : 0;
+    this._ensureObjectCapacity(Math.max(1, total + gpuGroupReserve));
     // コマンド
-    let encoder, pass, swap;
+    let encoder, pass, swap, cullPlan = new Map(), skinPlan = new Map(), meshletPlan = new Map();
     try {
       encoder = this.device.createCommandEncoder({ label: 'massive-frame' });
       swap = this.context.getCurrentTexture();
       this._ensureDepth(W, H); this._ensureColorTarget(W, H);
+      // Resize 時は HZB を「参照を記録する前」に作り直す（破棄済みテクスチャ参照を防ぐ）。
+      if (this._hzb) this._ensureHZB(W, H);
+      skinPlan = this._prepareSkinning(encoder, opaque.concat(transp));
+      meshletPlan = this._prepareMeshlets(encoder, opaque.concat(transp), camera);
+      this._prepareGPUDriven(encoder, camera);
+      cullPlan = this._prepareInstancedCulling(encoder, lists.instanced, camera);
       pass = encoder.beginRenderPass({
         colorAttachments: [{ view: this._colorView, clearValue: { r: scene.background[0], g: scene.background[1], b: scene.background[2], a: 1 }, loadOp: 'clear', storeOp: 'store' }],
         depthStencilAttachment: { view: this._depthView, depthClearValue: 1, depthLoadOp: 'clear', depthStoreOp: 'store' }
@@ -502,6 +1179,21 @@ export class WebGPUBackend extends RendererBackend {
     const draw = (o, transparent) => {
       const mat = o.material, instanced = o.type === 'InstancedMesh';
       const g = this._geometry(o.geometry);
+      const mp = !instanced ? meshletPlan.get(o) : null;
+      if (mp) {
+        const rs = this._meshletRenderState(mp.entry, o, g, mat, transparent);
+        pass.setPipeline(rs.pipeline);
+        pass.setBindGroup(0, this._frameBG);
+        pass.setBindGroup(1, this._objectBG, [slot * this._objectStride]);
+        pass.setBindGroup(2, this._textureBindGroup(mat.map));
+        pass.setBindGroup(3, rs.bindGroup);
+        if (mp.mode === 'gpu') pass.drawIndirect(mp.entry.visibility.args.handle, 0);
+        else pass.draw(mp.entry.hierarchy.maxTrianglesPerMeshlet * 3, mp.visible);
+        this._writeObject(o, slot); slot++;
+        st.drawCalls++; st.meshletDraws++;
+        if (mp.mode === 'gpu') st.indirectDraws++; else st.instances += mp.visible;
+        return;
+      }
       const flags = { instanced, uv: !!g.uv, vcolor: !!(mat.vertexColors && g.color) };
       const entry = this._pipeline(flags, { blend: transparent ? (mat.blending === 'additive' ? 'additive' : 'alpha') : 'none', doubleSided: mat.doubleSided, depthWrite: mat.depthWrite, depthTest: mat.depthTest });
       pass.setPipeline(entry.pipeline);
@@ -511,19 +1203,47 @@ export class WebGPUBackend extends RendererBackend {
       pass.setVertexBuffer(entry.slots.normal, g.normal);
       if (flags.uv) pass.setVertexBuffer(entry.slots.uv, g.uv);
       if (flags.vcolor) pass.setVertexBuffer(entry.slots.color, g.color);
-      if (instanced) { const ig = this._instanced(o); pass.setVertexBuffer(entry.slots.matrix, ig.matrix); pass.setVertexBuffer(entry.slots.instColor, ig.color); }
-      if (g.index) { pass.setIndexBuffer(g.index, g.indexFormat); if (instanced) pass.drawIndexed(g.indexCount, o.count); else pass.drawIndexed(g.indexCount); }
-      else if (instanced) pass.draw(g.vertexCount, o.count); else pass.draw(g.vertexCount);
+      const plan = instanced ? cullPlan.get(o) : null;
+      if (instanced) {
+        const src = plan ? plan.cull : this._instanced(o);
+        pass.setVertexBuffer(entry.slots.matrix, plan ? src.outMatrix : src.matrix);
+        pass.setVertexBuffer(entry.slots.instColor, plan ? src.outColor : src.color);
+      }
+      const skin = !instanced ? skinPlan.get(o) : null;
+      if (skin) { skin.integration.apply(pass, entry.slots); st.skinnedMeshes++; st.skinningDispatches++; }
+      let drawn = instanced ? o.count : 1;
+      if (g.index) {
+        pass.setIndexBuffer(g.index, g.indexFormat);
+        if (instanced && plan && plan.mode === 'gpu') { pass.drawIndexedIndirect(plan.cull.args, 0); drawn = -1; }
+        else if (instanced) { const n = plan ? plan.visible : o.count; pass.drawIndexed(g.indexCount, n); drawn = n; }
+        else pass.drawIndexed(g.indexCount);
+      } else if (instanced && plan && plan.mode === 'gpu') { pass.drawIndirect(plan.cull.args, 0); drawn = -1; }
+      else if (instanced) { const n = plan ? plan.visible : o.count; pass.draw(g.vertexCount, n); drawn = n; }
+      else pass.draw(g.vertexCount);
       this._writeObject(o, slot); slot++;
-      st.drawCalls++; st.triangles += g.triangleCount * (instanced ? o.count : 1); st.vertices += g.vertexCount * (instanced ? o.count : 1); if (instanced) st.instances += o.count;
+      st.drawCalls++;
+      if (instanced) {
+        if (drawn < 0) { st.indirectDraws++; st.gpuCulledMeshes++; }
+        else { st.instances += drawn; st.triangles += g.triangleCount * drawn; st.vertices += g.vertexCount * drawn; if (plan) st.culledInstances += o.count - drawn; }
+      } else { st.triangles += g.triangleCount; st.vertices += g.vertexCount; }
     };
     for (const o of opaque) draw(o, false);
     for (const o of transp) draw(o, true);
+    // GPU Particle: Compute 済みの storage buffer をそのまま描画する（CPU readback なし）。
+    for (const sys of this._particleSystems) {
+      if (!sys.visible || sys.disposed) continue;
+      st.drawCalls += sys._encodeRender(pass, camera);
+      st.particleSystems = (st.particleSystems || 0) + 1;
+      st.particleInstances = (st.particleInstances || 0) + sys.capacity;
+    }
+    const gpuDrivenGroups = this._encodeGPUDrivenDraws(pass, slot);
     pass.end();
+    // このフレームの深度から HZB を作る（次フレームの Occlusion 判定用）。
+    if (this._hzbWanted()) this._buildHZB(encoder, camera);
     // オフスクリーン → スワップチェーンへブリット
     const blit = encoder.beginRenderPass({ colorAttachments: [{ view: swap.createView(), clearValue: { r: 0, g: 0, b: 0, a: 1 }, loadOp: 'clear', storeOp: 'store' }] });
     blit.setPipeline(this._blitPipeline); blit.setBindGroup(0, this._colorBindGroup); blit.draw(3); blit.end();
-    const used = slot;
+    const used = slot + gpuDrivenGroups;
     if (used > 0) this.device.queue.writeBuffer(this._objectUBO, 0, this._objectData.subarray(0, used * (this._objectStride / 4)));
     this.device.queue.submit([encoder.finish()]);
     st.programs = this._shaderModules.size; st.pipelines = this._pipelines.size;
@@ -555,6 +1275,261 @@ export class WebGPUBackend extends RendererBackend {
     return out;
   }
 
+  /* ================================================================ GPU Skinning 接続（P3-D） */
+  _registerSkinning(system) {
+    if (!system || typeof system._encodeCompute !== 'function') throw new TypeError('_registerSkinning: _encodeCompute を持つシステムが必要です。');
+    this._skinningSystems.add(system); return system;
+  }
+  _unregisterSkinning(system) { return this._skinningSystems.delete(system); }
+  get skinningSystemCount() { return this._skinningSystems.size; }
+  /** RenderPass の前に GPU Skinning の Compute をエンコードし、mesh → system の計画を返す。 */
+  _prepareSkinning(encoder, objects) {
+    const plan = new Map();
+    if (!this._skinningSystems.size) return plan;
+    const drawable = new Set(objects);
+    for (const sys of this._skinningSystems) {
+      if (sys.disposed || sys.effectiveMode !== 'gpu' || !drawable.has(sys.mesh)) continue;
+      if (sys._encodeCompute(encoder, this)) plan.set(sys.mesh, sys);
+    }
+    return plan;
+  }
+
+  /* ================================================================ GPU Particle 接続（P3-B） */
+  /** GPU Particle System を描画対象として登録する（システム側が呼ぶ）。 */
+  _registerParticleSystem(system) {
+    if (!system || typeof system._encodeRender !== 'function') throw new TypeError('_registerParticleSystem: _encodeRender を持つシステムが必要です。');
+    this._particleSystems.add(system);
+    return system;
+  }
+  _unregisterParticleSystem(system) { return this._particleSystems.delete(system); }
+  get particleSystemCount() { return this._particleSystems.size; }
+
+  /* ================================================================ GPU Compute（P3-A） */
+  _computeLimits() {
+    const L = this.device.limits || {};
+    return {
+      maxX: L.maxComputeWorkgroupSizeX || 256, maxY: L.maxComputeWorkgroupSizeY || 256, maxZ: L.maxComputeWorkgroupSizeZ || 64,
+      maxInvocations: L.maxComputeInvocationsPerWorkgroup || 256, maxWorkgroups: L.maxComputeWorkgroupsPerDimension || 65535,
+      maxStorageBinding: L.maxStorageBufferBindingSize || 134217728, storageAlignment: L.minStorageBufferOffsetAlignment || 256,
+      maxBindGroups: L.maxBindGroups || 4, maxBufferSize: L.maxBufferSize || 0
+    };
+  }
+  _validateWorkgroupSize(size) {
+    const l = this._computeLimits();
+    if (!size.every(n => Number.isInteger(n) && n >= 1)) throw new MassiveEngineError('workgroupSize は 1 以上の整数 [x, y, z] が必要です: ' + size.join('x'), 'E_COMPUTE_PIPELINE');
+    if (size[0] > l.maxX || size[1] > l.maxY || size[2] > l.maxZ) throw new MassiveEngineError('workgroupSize ' + size.join('x') + ' は GPU の上限 (' + l.maxX + 'x' + l.maxY + 'x' + l.maxZ + ') を超えています。', 'E_COMPUTE_PIPELINE');
+    const invocations = size[0] * size[1] * size[2];
+    if (invocations > l.maxInvocations) throw new MassiveEngineError('workgroupSize ' + size.join('x') + ' = ' + invocations + ' invocations は GPU の上限 (' + l.maxInvocations + ') を超えています。', 'E_COMPUTE_PIPELINE');
+  }
+  _refreshStorageStats() {
+    let bytes = 0, count = 0;
+    for (const b of this._storageBuffers) if (!b.disposed) { count++; bytes += b.size; }
+    this.stats.storageBuffers = count; this.stats.storageBytes = bytes;
+  }
+  _releaseStorageBuffer(storage) { if (this._storageBuffers.delete(storage)) this._refreshStorageStats(); }
+
+  /** 既存 createBuffer({usage:'storage'}) を包んだ StorageBuffer を作る（二重実装しない）。 */
+  createStorageBuffer({ data = null, size = 0, readOnly = false, label = '' } = {}) {
+    this._checkAlive();
+    if (data && data.byteLength % 4 !== 0) throw new RangeError('createStorageBuffer: data の byteLength は 4 の倍数が必要です。');
+    const bytes = align4(data ? data.byteLength : size);
+    if (!(bytes > 0)) throw new RangeError('createStorageBuffer: data か size が必要です。');
+    const resource = this.createBuffer({ data, size: bytes, usage: ['storage', 'copy-dst', 'copy-src'], label: label || 'storage-buffer' });
+    const storage = new StorageBuffer(this, resource, { readOnly, label });
+    this._storageBuffers.add(storage); this._refreshStorageStats();
+    return storage;
+  }
+
+  writeStorageBuffer(storage, data, offset = 0) {
+    this._checkAlive();
+    if (!storage || storage.disposed) throw new MassiveEngineError('StorageBuffer は破棄済みです。', 'E_DISPOSED');
+    if (!data || data.byteLength === undefined) throw new TypeError('writeStorageBuffer: ArrayBuffer / TypedArray が必要です。');
+    const bytes = data.byteLength;
+    if (!(bytes > 0) || bytes % 4 !== 0) throw new RangeError('writeStorageBuffer: 書き込みサイズは 4 の倍数である必要があります。');
+    if (!Number.isInteger(offset) || offset < 0 || offset % 4 !== 0) throw new RangeError('writeStorageBuffer: offset は 4 の倍数である必要があります。');
+    if (offset + bytes > storage.size) throw new MassiveEngineError('writeStorageBuffer: 書き込み範囲 (' + (offset + bytes) + ') がバッファサイズ (' + storage.size + ') を超えています。', 'E_BUFFER_LIMIT');
+    this.device.queue.writeBuffer(storage.handle, offset, data);
+    this.stats.computeUploadBytes += bytes;
+    return storage;
+  }
+
+  async _mapRead(buffer) {
+    let lostInfo = null;
+    const lost = this.device.lost.then(info => { lostInfo = info; });
+    try { await Promise.race([buffer.mapAsync(typeof GPUMapMode !== 'undefined' ? GPUMapMode.READ : 1), lost]); }
+    catch (e) {
+      if (lostInfo || this.lost || (e && e.name === 'AbortError')) throw new MassiveEngineError('WebGPU デバイスが失われたため読み戻しできません。', 'E_DEVICE_LOST');
+      throw new MassiveEngineError('バッファの mapAsync に失敗: ' + (e && e.message ? e.message : e), 'E_BUFFER_MAP', e);
+    }
+    if (lostInfo || this.lost) throw new MassiveEngineError('WebGPU デバイスが失われたため読み戻しできません。', 'E_DEVICE_LOST');
+  }
+
+  async readStorageBuffer(storage, { offset = 0, size = 0 } = {}) {
+    this._checkAlive();
+    if (!storage || storage.disposed) throw new MassiveEngineError('StorageBuffer は破棄済みです。', 'E_DISPOSED');
+    const total = size || (storage.size - offset);
+    if (!Number.isInteger(offset) || offset < 0 || offset % 4 !== 0) throw new RangeError('readStorageBuffer: offset は 4 の倍数である必要があります。');
+    if (!Number.isInteger(total) || total <= 0 || total % 4 !== 0) throw new RangeError('readStorageBuffer: 読み戻しサイズは 4 の倍数の正数である必要があります。');
+    if (offset + total > storage.size) throw new MassiveEngineError('readStorageBuffer: 読み戻し範囲がバッファサイズを超えています。', 'E_BUFFER_LIMIT');
+    const staging = this.device.createBuffer({ size: total, usage: U().MAP_READ | U().COPY_DST, label: 'compute-readback' });
+    try {
+      const encoder = this.device.createCommandEncoder({ label: 'compute-readback' });
+      encoder.copyBufferToBuffer(storage.handle, offset, staging, 0, total);
+      this.device.queue.submit([encoder.finish()]);
+      await this._mapRead(staging);
+      const out = new Uint8Array(staging.getMappedRange()).slice();
+      staging.unmap();
+      this.stats.readbacks++; this.stats.readbackBytes += total;
+      return out;
+    } finally { try { staging.destroy(); } catch (_) { /* 既に破棄 */ } }
+  }
+
+  copyStorageBuffer(src, dst, { size = 0, srcOffset = 0, dstOffset = 0 } = {}) {
+    this._checkAlive();
+    if (!src || src.disposed) throw new MassiveEngineError('コピー元 StorageBuffer は破棄済みです。', 'E_DISPOSED');
+    if (!dst || dst.disposed) throw new MassiveEngineError('コピー先 StorageBuffer は破棄済みです。', 'E_DISPOSED');
+    if (dst.readOnly) throw new MassiveEngineError('read-only StorageBuffer へはコピーできません。', 'E_BUFFER_STATE');
+    const total = size || Math.min(src.size - srcOffset, dst.size - dstOffset);
+    if (!Number.isInteger(srcOffset) || srcOffset < 0 || srcOffset % 4 !== 0) throw new RangeError('copyStorageBuffer: srcOffset は 4 の倍数である必要があります。');
+    if (!Number.isInteger(dstOffset) || dstOffset < 0 || dstOffset % 4 !== 0) throw new RangeError('copyStorageBuffer: dstOffset は 4 の倍数である必要があります。');
+    if (!Number.isInteger(total) || total <= 0 || total % 4 !== 0) throw new RangeError('copyStorageBuffer: コピーサイズは 4 の倍数の正数である必要があります。');
+    if (srcOffset + total > src.size || dstOffset + total > dst.size) throw new MassiveEngineError('copyStorageBuffer: コピー範囲がバッファサイズを超えています。', 'E_BUFFER_LIMIT');
+    const encoder = this.device.createCommandEncoder({ label: 'compute-copy' });
+    encoder.copyBufferToBuffer(src.handle, srcOffset, dst.handle, dstOffset, total);
+    this.device.queue.submit([encoder.finish()]);
+    return dst;
+  }
+
+  resizeStorageBuffer(storage, newSize) {
+    this._checkAlive();
+    if (!storage || storage.disposed) throw new MassiveEngineError('StorageBuffer は破棄済みです。', 'E_DISPOSED');
+    if (!Number.isInteger(newSize) || newSize <= 0 || newSize % 4 !== 0) throw new RangeError('resizeStorageBuffer: newSize は 4 の倍数の正数である必要があります。');
+    const l = this._computeLimits();
+    if (l.maxBufferSize && newSize > l.maxBufferSize) throw new MassiveEngineError('resizeStorageBuffer: ' + newSize + ' bytes は maxBufferSize (' + l.maxBufferSize + ') を超えています。', 'E_BUFFER_LIMIT');
+    if (newSize === storage.size) return storage;
+    const old = storage.resource;
+    const resource = this.createBuffer({ size: newSize, usage: ['storage', 'copy-dst', 'copy-src'], label: (storage.label || 'storage') + ':resize' });
+    const copySize = Math.min(old.bytes, newSize);
+    const encoder = this.device.createCommandEncoder({ label: 'compute-resize' });
+    encoder.copyBufferToBuffer(old.handle, 0, resource.handle, 0, copySize);
+    this.device.queue.submit([encoder.finish()]);
+    storage.resource = resource;
+    old.dispose();
+    this._refreshStorageStats();
+    return storage;
+  }
+
+  async createComputePipeline({ code, entryPoint = COMPUTE_DEFAULT_ENTRY_POINT, workgroupSize = null, label = '', constants = null } = {}) {
+    this._checkAlive();
+    validateComputeDescriptor({ code, entryPoint });
+    const declared = parseWorkgroupSize(code);
+    const wg = normalizeWorkgroupSize(workgroupSize) || declared || COMPUTE_DEFAULT_WORKGROUP_SIZE.slice();
+    this._validateWorkgroupSize(wg);
+    const constantsKey = constants ? JSON.stringify(Object.keys(constants).sort().map(k => [k, constants[k]])) : '';
+    const key = [hashString(code), code.length, entryPoint, wg.join('x'), constantsKey].join('|');
+    const cached = this._computePipelines.get(key);
+    if (cached && !cached.disposed) { cached.refs++; return new ComputePipeline(this, cached); }
+    const module = this.device.createShaderModule({ code, label: label || 'compute-shader' });
+    if (typeof module.getCompilationInfo === 'function') {
+      const info = await module.getCompilationInfo();
+      const messages = Array.from(info.messages || [], m => ({ type: m.type, message: m.message, line: m.lineNum, column: m.linePos }));
+      const errors = messages.filter(m => m.type === 'error');
+      if (errors.length) throw new MassiveEngineError('WGSL コンピュートシェーダのコンパイルエラー [' + (label || 'compute') + ']: ' + errors.map(m => m.line + ':' + m.column + ' ' + m.message).join(' | '), 'E_WGSL');
+    }
+    const desc = { layout: 'auto', compute: { module, entryPoint } };
+    if (constants) desc.compute.constants = constants;
+    let handle;
+    try { handle = this.device.createComputePipelineAsync ? await this.device.createComputePipelineAsync(desc) : this.device.createComputePipeline(desc); }
+    catch (e) {
+      if (e instanceof MassiveEngineError) throw e;
+      throw new MassiveEngineError('Compute pipeline の作成に失敗: ' + (e && e.message ? e.message : e), 'E_COMPUTE_PIPELINE', e);
+    }
+    if (!handle) throw new MassiveEngineError('Compute pipeline を取得できませんでした。', 'E_COMPUTE_PIPELINE');
+    const entry = new ComputePipelineEntry(this, key, handle, { layout: handle.getBindGroupLayout ? handle.getBindGroupLayout(0) : null, code, entryPoint, workgroupSize: wg, constants });
+    this._computePipelines.set(key, entry);
+    this.stats.computePipelines = this._computePipelines.size;
+    return new ComputePipeline(this, entry);
+  }
+
+  _releaseComputePipeline(entry) {
+    if (!entry || entry.disposed) return false;
+    entry.refs--;
+    if (entry.refs > 0) return false;
+    entry.disposed = true;
+    this._computePipelines.delete(entry.key);
+    this.stats.computePipelines = this._computePipelines.size;
+    return true;
+  }
+
+  createComputeBindGroup(pipeline, entries, { group = 0, label = '' } = {}) {
+    this._checkAlive();
+    if (!pipeline || pipeline.disposed || !pipeline.valid) throw new MassiveEngineError('ComputePipeline が無効です。', 'E_COMPUTE_PIPELINE');
+    if (pipeline.backend !== this) throw new MassiveEngineError('ComputePipeline は別のバックエンドのものです。', 'E_COMPUTE_PIPELINE');
+    const l = this._computeLimits();
+    if (!Number.isInteger(group) || group < 0 || group >= l.maxBindGroups) throw new MassiveEngineError('createComputeBindGroup: group は 0〜' + (l.maxBindGroups - 1) + ' です。', 'E_COMPUTE_BIND_GROUP');
+    if (!Array.isArray(entries) || !entries.length) throw new MassiveEngineError('createComputeBindGroup: entries が必要です。', 'E_COMPUTE_BIND_GROUP');
+    const seen = new Set(), out = [];
+    for (const e of entries) {
+      if (!e || !Number.isInteger(e.binding) || e.binding < 0) throw new MassiveEngineError('createComputeBindGroup: binding は 0 以上の整数が必要です。', 'E_COMPUTE_BIND_GROUP');
+      if (seen.has(e.binding)) throw new MassiveEngineError('createComputeBindGroup: binding ' + e.binding + ' が重複しています。', 'E_COMPUTE_BIND_GROUP');
+      seen.add(e.binding);
+      const res = e.resource || e.buffer;
+      if (!res) throw new MassiveEngineError('createComputeBindGroup: binding ' + e.binding + ' に resource がありません。', 'E_COMPUTE_BIND_GROUP');
+      const wrapped = !!(res.resource && res.backend);
+      const resource = wrapped ? res.resource : res;
+      const bufferLike = wrapped || !!(resource && (resource.handle || resource.buffer || typeof resource.size === 'number' || resource.bytes !== undefined));
+      if (!bufferLike) { out.push({ binding: e.binding, resource: res }); continue; } // texture view / sampler 等
+      const handle = wrapped ? res.handle : (resource.handle || resource);
+      if (!handle) throw new MassiveEngineError('createComputeBindGroup: binding ' + e.binding + ' の GPU ハンドルがありません。', 'E_COMPUTE_BIND_GROUP');
+      if (resource.disposed) throw new MassiveEngineError('createComputeBindGroup: binding ' + e.binding + ' のバッファは破棄済みです。', 'E_DISPOSED');
+      if (resource.lost) throw new MassiveEngineError('createComputeBindGroup: binding ' + e.binding + ' のバッファはデバイスロストで無効です。', 'E_DEVICE_LOST');
+      const capacity = wrapped ? res.size : (resource.bytes !== undefined ? resource.bytes : resource.size);
+      const offset = e.offset === undefined ? 0 : e.offset;
+      if (!Number.isInteger(offset) || offset < 0 || offset % l.storageAlignment !== 0) throw new MassiveEngineError('createComputeBindGroup: binding ' + e.binding + ' の offset は ' + l.storageAlignment + ' の倍数が必要です。', 'E_COMPUTE_BIND_GROUP');
+      const size = e.size === undefined ? (capacity !== undefined ? capacity - offset : undefined) : e.size;
+      if (!Number.isInteger(size) || size <= 0 || size % 4 !== 0) throw new MassiveEngineError('createComputeBindGroup: binding ' + e.binding + ' の size は 4 の倍数の正数が必要です。', 'E_COMPUTE_BIND_GROUP');
+      if (capacity !== undefined && offset + size > capacity) throw new MassiveEngineError('createComputeBindGroup: binding ' + e.binding + ' の範囲がバッファサイズを超えています。', 'E_BUFFER_LIMIT');
+      if (size > l.maxStorageBinding) throw new MassiveEngineError('createComputeBindGroup: binding ' + e.binding + ' の size ' + size + ' は maxStorageBufferBindingSize (' + l.maxStorageBinding + ') を超えています。', 'E_BUFFER_LIMIT');
+      out.push({ binding: e.binding, resource: { buffer: handle, offset, size } });
+    }
+    let layout;
+    try { layout = pipeline.handle.getBindGroupLayout ? pipeline.handle.getBindGroupLayout(group) : pipeline._entry.layout; }
+    catch (e) { throw new MassiveEngineError('createComputeBindGroup: group ' + group + ' のレイアウトを取得できません: ' + (e && e.message ? e.message : e), 'E_COMPUTE_BIND_GROUP', e); }
+    if (!layout) throw new MassiveEngineError('createComputeBindGroup: group ' + group + ' のレイアウトがありません。', 'E_COMPUTE_BIND_GROUP');
+    const handle = this.device.createBindGroup({ layout, entries: out, label: label || 'compute-bind-group' });
+    return new ComputeBindGroup(pipeline, handle, { group, entries: out, label });
+  }
+
+  dispatchCompute(pipeline, { bindGroups = [], workgroups = [1, 1, 1] } = {}) {
+    this._checkAlive();
+    if (!pipeline || pipeline.disposed || !pipeline.valid) throw new MassiveEngineError('ComputePipeline が無効です。', 'E_COMPUTE_PIPELINE');
+    if (pipeline.backend !== this) throw new MassiveEngineError('ComputePipeline は別のバックエンドのものです。', 'E_COMPUTE_PIPELINE');
+    const l = this._computeLimits();
+    const raw = Array.isArray(workgroups) ? workgroups : [workgroups, 1, 1];
+    if (raw.length < 1 || raw.length > 3) throw new RangeError('dispatchCompute: workgroups は [x, y, z] です。');
+    const wg = [raw[0], raw[1] === undefined ? 1 : raw[1], raw[2] === undefined ? 1 : raw[2]];
+    for (let i = 0; i < 3; i++) if (!Number.isInteger(wg[i]) || wg[i] < 1 || wg[i] > l.maxWorkgroups) throw new RangeError('dispatchCompute: workgroups[' + i + '] は 1〜' + l.maxWorkgroups + ' の整数が必要です。');
+    if (!Array.isArray(bindGroups)) throw new TypeError('dispatchCompute: bindGroups は配列です。');
+    const groups = new Set();
+    for (const bg of bindGroups) {
+      if (!bg || bg.disposed || !bg.valid) throw new MassiveEngineError('dispatchCompute: 無効な BindGroup です。', 'E_COMPUTE_DISPATCH');
+      if (bg.pipeline !== pipeline) throw new MassiveEngineError('dispatchCompute: 別のパイプラインの BindGroup は使えません。', 'E_COMPUTE_DISPATCH');
+      if (groups.has(bg.group)) throw new MassiveEngineError('dispatchCompute: group ' + bg.group + ' が重複しています。', 'E_COMPUTE_DISPATCH');
+      groups.add(bg.group);
+    }
+    const encoder = this.device.createCommandEncoder({ label: 'compute-dispatch' });
+    const pass = encoder.beginComputePass({ label: 'compute' });
+    pass.setPipeline(pipeline.handle);
+    for (const bg of bindGroups) pass.setBindGroup(bg.group, bg.handle);
+    pass.dispatchWorkgroups(wg[0], wg[1], wg[2]);
+    pass.end();
+    this.device.queue.submit([encoder.finish()]);
+    const invocations = wg[0] * wg[1] * wg[2] * pipeline.workgroupSize[0] * pipeline.workgroupSize[1] * pipeline.workgroupSize[2];
+    this.stats.computePasses++; this.stats.computeDispatches++; this.stats.computeInvocations += invocations;
+    pipeline.stats.dispatches++; pipeline.stats.invocations += invocations;
+    return { workgroups: wg.slice(), invocations };
+  }
+
   /* ================================================================ 破棄 */
   dispose() {
     if (this.disposed) return;
@@ -568,6 +1543,19 @@ export class WebGPUBackend extends RendererBackend {
     if (this._frameUBO) { this._frameUBO.destroy(); this._frameUBO = null; }
     if (this._objectUBO) { this._objectUBO.destroy(); this._objectUBO = null; }
     this._pipelines.clear(); this._shaderModules.clear(); this._samplers.clear(); this._textureBGs.clear();
+    this._destroyHZB();
+    for (const m of Array.from(this._meshletCache.keys())) this._freeMeshlet(m);
+    this._meshletCache.clear();
+    if (this._meshletPipelines) { this._meshletPipelines.cluster.dispose(); this._meshletPipelines.meshlet.dispose(); this._meshletPipelines = null; }
+    if (this._gpuDrivenQuerySet) { this._gpuDrivenQuerySet.destroy(); this._gpuDrivenQuerySet = null; }
+    if (this._gpuDrivenResolve) { this._gpuDrivenResolve.destroy(); this._gpuDrivenResolve = null; }
+    this._gpuDriven = null; this._gpuDrivenPipelines = null; this._gpuDrivenBG = null; this._gpuDrivenRenderCache.clear();
+    if (this._hzbPlaceholder) { this._hzbPlaceholder.texture.destroy(); this._hzbPlaceholder = null; }
+    if (this._hzbPipeline) { this._hzbPipeline.depthToLevel.dispose(); this._hzbPipeline.downsample.dispose(); this._hzbPipeline = null; }
+    if (this._cullingPipeline) { this._cullingPipeline.dispose(); this._cullingPipeline = null; }
+    for (const p of this._computePipelines.values()) p.disposed = true;
+    this._computePipelines.clear(); this._storageBuffers.clear(); this._particleSystems.clear(); this._skinningSystems.clear();
+    this.stats.computePipelines = 0; this.stats.storageBuffers = 0; this.stats.storageBytes = 0;
     if (this.device) { try { this.device.destroy(); } catch (_) { /* 既に lost */ } }
     this.device = null; this.adapter = null; this.context = null;
     super.dispose();

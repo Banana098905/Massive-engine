@@ -40,7 +40,7 @@ struct ObjectData {
 @group(1) @binding(0) var<uniform> obj: ObjectData;
 `;
 
-const VS_OUT = `
+export const VS_OUT = `
 struct VSOut {
   @builtin(position) position: vec4<f32>,
   @location(0) worldPos: vec3<f32>,

@@ -152,9 +152,12 @@ export function detectWebGPUCapabilities(adapter, device, gpu, canvasFormat = nu
     maxUniformBufferBindingSize: L.maxUniformBufferBindingSize || 0,
     minUniformBufferOffsetAlignment: L.minUniformBufferOffsetAlignment || 256,
     maxComputeWorkgroupSizeX: L.maxComputeWorkgroupSizeX || 0,
+    maxComputeWorkgroupSizeY: L.maxComputeWorkgroupSizeY || 0,
+    maxComputeWorkgroupSizeZ: L.maxComputeWorkgroupSizeZ || 0,
     maxComputeInvocationsPerWorkgroup: L.maxComputeInvocationsPerWorkgroup || 0,
     maxComputeWorkgroupStorageSize: L.maxComputeWorkgroupStorageSize || 0,
-    maxComputeWorkgroupsPerDimension: L.maxComputeWorkgroupsPerDimension || 0
+    maxComputeWorkgroupsPerDimension: L.maxComputeWorkgroupsPerDimension || 0,
+    minStorageBufferOffsetAlignment: L.minStorageBufferOffsetAlignment || 0
   };
   const featureSet = adapter.features || null;
   const has = f => !!(featureSet && typeof featureSet.has === 'function' && featureSet.has(f));

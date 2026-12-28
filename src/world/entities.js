@@ -32,7 +32,7 @@ export class ChunkEntityManager {
   get game() { return this.sw.game; }
   /**
    * @param {number} h ECS ハンドル
-   * @param {{freezeUntilGround?:boolean, dormantLogic?:Function, logicInterval?:number, throttle?:boolean}} [o]
+   * @param {{freezeUntilGround:(boolean|undefined), dormantLogic:(Function|undefined), logicInterval:(number|undefined), throttle:(boolean|undefined)}} [o]
    */
   track(h, o = {}) {
     if (this.recs.has(h)) return h; const w = this.sw.ecs; if (!w || w.indexOf(h) < 0) throw new RangeError('track: 無効なエンティティです。');

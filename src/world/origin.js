@@ -19,7 +19,7 @@
 import { Emitter, MassiveEngineError } from '../util.js';
 
 export class FloatingOrigin extends Emitter {
-  /** @param {{threshold?:number, snap?:number, axes?:'xz'|'xyz', x?:number, y?:number, z?:number}} [o] */
+  /** @param {{threshold:(number|undefined), snap:(number|undefined), axes:('xz'|'xyz'|undefined), x:(number|undefined), y:(number|undefined), z:(number|undefined)}} [o] */
   constructor(o = {}) {
     super();
     this.threshold = o.threshold === undefined ? 1024 : o.threshold; this.snap = o.snap === undefined ? 512 : o.snap; this.axes = o.axes === 'xyz' ? 'xyz' : 'xz';
@@ -63,7 +63,7 @@ export class FloatingOrigin extends Emitter {
    *  - 剛体ワールド（RigidBodyWorld.shiftOrigin）  - ECS の Transform（x,y,z）  - シーン直下の子ノード（userData.noOriginShift が true のものを除く）
    *  - カメラ位置・OrbitControls の target（Engine があるとき）
    * @param {import('../game/game.js').Game} game
-   * @param {{nodes?:boolean, camera?:boolean, ecs?:boolean, physics?:boolean}} [o] 同期する対象（既定すべて true）
+   * @param {{nodes:(boolean|undefined), camera:(boolean|undefined), ecs:(boolean|undefined), physics:(boolean|undefined)}} [o] 同期する対象（既定すべて true）
    */
   attachGame(game, o = {}) {
     if (this.game) throw new MassiveEngineError('FloatingOrigin: すでに Game に接続済みです。', 'E_ORIGIN');

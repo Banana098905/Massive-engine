@@ -177,6 +177,9 @@ export class ModuleManager extends Emitter {
     this.clearListeners();
     return this;
   }
+  /** モジュール用のコンテキストを組み立てる。
+   * @param {string} n モジュール名
+   * @returns {Record<string, any>} */
   _ctx(n) { return Object.assign({}, this.context, { modules: this, moduleName: n }); }
   /**
    * プラグインを導入する。plugin は { name, install(manager, options) } か関数(manager, options)。

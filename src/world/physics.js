@@ -7,7 +7,7 @@ import { now } from '../util.js';
 import { ArrayPool } from './pool.js';
 
 export class ChunkPhysics {
-  /** @param {import('../rigid/world.js').RigidBodyWorld} rigid @param {{tileCells?:number, props?:boolean, group?:number}} o */
+  /** @param {import('../rigid/world.js').RigidBodyWorld} rigid @param {{tileCells:(number|undefined), props:(boolean|undefined), group:(number|undefined)}} o */
   constructor(rigid, o = {}) { this.rigid = rigid; this.tileCells = o.tileCells || 8; this.props = o.props !== false; this.group = o.group; this.registered = 0; this.pool = o.pool === undefined ? new ArrayPool({ maxBytes: 2 * 1048576 }) : o.pool; }
   /** チャンクの物理ボディを作る。chunk.physicsHandles に保存。戻り値: 作った数。 */
   register(chunk, offX = 0, offZ = 0) {

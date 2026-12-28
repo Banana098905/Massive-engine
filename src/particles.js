@@ -12,7 +12,8 @@
  *  - 描画は InstancedMesh 1 つ（= 1 ドローコール）。実際に使う範囲だけ GPU へ転送される（dirty range）。
  *  - glow:true は加算合成（additive）・unlit・深度書き込みなし。寿命に応じ色を暗くして消す（加算では黒=透明）。
  *    glow:false は通常合成で寿命に応じて縮小して消す。
- *  - CPU シミュレーションのみ。GPU 上でのパーティクル更新（transform feedback 等）は未実装。
+ *  - CPU シミュレーションのみ。GPU 上でのパーティクル更新（transform feedback 等）はこのクラスには無い。
+ *    GPU パーティクルは別 API（src/gpu-particles.js、WebGPU のみ）。
  */
 import { Geometry } from './geometry.js';
 import { Material } from './material.js';

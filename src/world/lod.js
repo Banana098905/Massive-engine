@@ -60,7 +60,7 @@ export class LODGroup {
 }
 
 export class LODManager {
-  /** @param {{staticMoveThreshold?:number, farEvalInterval?:number}} [o] */
+  /** @param {{staticMoveThreshold:(number|undefined), farEvalInterval:(number|undefined)}} [o] */
   constructor(o = {}) {
     this.groups = new Set(); this.fading = new Set(); this.frame = 0; this.staticMoveThreshold = o.staticMoveThreshold === undefined ? 2 : o.staticMoveThreshold; this.farEvalInterval = o.farEvalInterval || 8;
     this._lastCam = null; this.stats = { groups: 0, evaluated: 0, switched: 0, byLevel: [] }; Object.defineProperty(this.stats, 'fading', { get: () => this.fading.size, enumerable: true });

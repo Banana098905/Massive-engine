@@ -131,6 +131,18 @@ export class WebGL2Backend extends WebGL2Renderer {
     return this._registry.add(res);
   }
 
+  /* ---------------- GPU Compute（P3-A）: WebGL2 は非対応（偽装しない） ---------------- */
+  get computeSupported() { return false; }
+  _computeUnsupported() {
+    this._checkAlive();
+    throw new MassiveEngineError('WebGL2 は GPU Compute（ストレージバッファ・コンピュートシェーダ）に対応していません。WebGPU バックエンドを使用してください。', 'E_BACKEND_UNSUPPORTED');
+  }
+  createComputePipeline() { return this._computeUnsupported(); }
+  createComputeBindGroup() { return this._computeUnsupported(); }
+  dispatchCompute() { return this._computeUnsupported(); }
+  createStorageBuffer() { return this._computeUnsupported(); }
+  readStorageBuffer() { return this._computeUnsupported(); }
+
   /** コンテキスト喪失: 既存描画リソースに加え、ユーザー生成リソースも「無効」として印を付ける。 */
   handleContextLost() {
     super.handleContextLost();

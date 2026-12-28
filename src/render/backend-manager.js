@@ -4,11 +4,11 @@
  *   const manager = new BackendManager({ canvas, options: { antialias: true } });
  *   const backend = manager.create();                    // auto → 利用可能なもの
  *   manager.create({ backend: 'webgl2' });               // 明示
- *   manager.create({ backend: 'webgpu' });               // → E_BACKEND_UNAVAILABLE（未実装）
- *   manager.create({ backend: 'webgpu', allowFallback: true }); // 明示許可時だけ webgl2 へ
+ *   manager.create({ backend: 'webgpu' });               // 実装済み（利用可能な環境のみ）
+ *   manager.create({ backend: 'webgpu', allowFallback: true }); // 利用不可時だけ webgl2 へ
  *
  * auto は「実装済み かつ 利用可能」なものだけを選ぶ。WebGPU は API が存在しても
- * バックエンドが未実装なので選ばれない（WebGL2 を WebGPU と偽装しない）。
+ * 利用できなければ選ばれない（WebGL2 を WebGPU と偽装しない）。Native GPU は未実装。
  */
 import { Emitter, MassiveEngineError } from '../util.js';
 import { WebGL2Backend } from './backends/webgl2.js';

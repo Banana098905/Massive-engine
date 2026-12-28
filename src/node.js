@@ -6,6 +6,23 @@ import { Material } from './material.js';
 const _tmpMin = new Float64Array(3), _tmpMax = new Float64Array(3);
 const _inv = mat4.create();
 const _v = vec3.create();
+const _typedSet = Float64Array.prototype.set;
+/**
+ * P6: position.set(x,y,z) の罠対策。TypedArray.prototype.set(arrayLike, offset) を壊さずに、
+ * 数値 3 引数のときだけ直感的な代入 + markDirty にする（配列引数は従来どおり）。
+ */
+function installVec3Set(v, node) {
+  Object.defineProperty(v, 'set', {
+    configurable: true, writable: true,
+    value: function (x, y, z) {
+      if (arguments.length === 3 && typeof x === 'number' && typeof y === 'number' && typeof z === 'number') {
+        this[0] = x; this[1] = y; this[2] = z; node.markDirty(); return this;
+      }
+      return _typedSet.apply(this, arguments);
+    }
+  });
+  return v;
+}
 
 /**
  * シーングラフのノード。位置・回転(クォータニオン)・拡大縮小と親子関係。
@@ -16,7 +33,7 @@ export class Node {
   constructor(name = '') {
     this.id = uid(); this.name = name; this.type = 'Node';
     this.parent = null; this.children = [];
-    this.position = vec3.create(); this.quaternion = quat.create(); this.scale = new Float64Array([1, 1, 1]);
+    this.position = installVec3Set(vec3.create(), this); this.quaternion = quat.create(); this.scale = new Float64Array([1, 1, 1]);
     this.visible = true; this.static = false; this.userData = {};
     this._local = mat4.create(); this._world = mat4.create();
     this._prev = new Float64Array(10); this._prev[3 + 3] = NaN; // 初回は必ず「変化あり」
@@ -109,7 +126,7 @@ export class Scene extends Node {
       switch (n.type) {
         case 'Mesh': out.meshes.push(n); break;
         case 'InstancedMesh': out.instanced.push(n); break;
-        case 'AmbientLight': case 'DirectionalLight': case 'PointLight': out.lights.push(n); break;
+        case 'AmbientLight': case 'DirectionalLight': case 'PointLight': case 'SpotLight': out.lights.push(n); break;
       }
       for (let i = 0; i < n.children.length; i++) walk(n.children[i]);
     };
@@ -125,12 +142,15 @@ export class Mesh extends Node {
     this.type = 'Mesh'; this.geometry = geometry; this.material = material || new Material();
     this.castShadow = !!o.castShadow; this.receiveShadow = !!o.receiveShadow; this.frustumCulled = o.frustumCulled !== false; this.renderOrder = o.renderOrder || 0;
     this.wmin = new Float64Array(3); this.wmax = new Float64Array(3); this._bv = 0; this._bgv = 0; this._bgid = 0;
+    // GPU Skinning 等がローカル空間の保守的境界を差し替えるためのフック（既定は null）。
+    this.skinnedBounds = null; this._skinnedBoundsVersion = 0; this._bsv = -1;
     if (o.static) this.static = true;
   }
   updateWorldBounds() {
-    if (this._bv !== this._worldVersion || this._bgv !== this.geometry.version || this._bgid !== this.geometry.id) {
-      mat4.transformAABB(this.wmin, this.wmax, this.geometry.bounds.min, this.geometry.bounds.max, this._world);
-      this._bv = this._worldVersion; this._bgv = this.geometry.version; this._bgid = this.geometry.id;
+    if (this._bv !== this._worldVersion || this._bgv !== this.geometry.version || this._bgid !== this.geometry.id || this._bsv !== this._skinnedBoundsVersion) {
+      const b = this.skinnedBounds || this.geometry.bounds;
+      mat4.transformAABB(this.wmin, this.wmax, b.min, b.max, this._world);
+      this._bv = this._worldVersion; this._bgv = this.geometry.version; this._bgid = this.geometry.id; this._bsv = this._skinnedBoundsVersion;
     }
   }
   disposeResources({ textures = true } = {}) { this.geometry.dispose(); if (textures && this.material.map) this.material.map.dispose(); }
@@ -255,7 +275,17 @@ export class DirectionalLight extends Light {
   }
 }
 export class PointLight extends Light {
-  constructor(color, intensity = 1, range = 20) { super(color, intensity); this.type = 'PointLight'; this.range = range; }
+  constructor(color, intensity = 1, range = 20) { super(color, intensity); this.type = 'PointLight'; this.range = range; this.castShadow = false; this.shadow = { bias: 0.0015, normalBias: 1 }; }
+}
+/** 円錐状の光。angle は外側の半角（度, 1〜80）、penumbra は縁のぼかし(0〜1)。direction はワールドの進行方向。 */
+export class SpotLight extends Light {
+  constructor(color, intensity = 1, range = 20, o = {}) {
+    super(color, intensity); this.type = 'SpotLight'; this.range = range;
+    const angle = o.angle === undefined ? 35 : o.angle, penumbra = o.penumbra === undefined ? 0.3 : o.penumbra;
+    if (![range, angle, penumbra].every(Number.isFinite) || !(range > 0)) throw new RangeError('SpotLight: range は正の有限値、angle / penumbra は有限値が必要です。');
+    this.angle = Math.max(1, Math.min(80, angle)); this.penumbra = Math.max(0, Math.min(1, penumbra));
+    this.direction = Float64Array.from(o.direction || [0, -1, 0]); this.castShadow = !!o.castShadow; this.shadow = Object.assign({ bias: 0.0008, normalBias: 1 }, o.shadow);
+  }
 }
 
 /* カメラ */

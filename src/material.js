@@ -17,6 +17,15 @@ export class Material {
     this.unlit = !!o.unlit;
     this.specular = o.specular === undefined ? 0.15 : o.specular;
     this.shininess = o.shininess === undefined ? 32 : o.shininess;
+    // P3: PBR（任意プロパティ。既定は Blinn-Phong の互換モード）
+    const num01 = (v, d) => (typeof v === 'number' && Number.isFinite(v) ? Math.max(0, Math.min(1, v)) : d);
+    /** true で PBR（metallic-roughness）シェーディング。既定 false = Blinn-Phong。 */
+    this.pbr = !!o.pbr;
+    this.metallic = num01(o.metallic, 0);
+    this.roughness = num01(o.roughness, 0.5);
+    /** P3: 法線マップ（Texture）。TANGENT 属性があれば TBN、無ければ画面微分から近似。 */
+    this.normalMap = o.normalMap || null;
+    this.normalScale = typeof o.normalScale === 'number' && Number.isFinite(o.normalScale) ? o.normalScale : 1;
     this.doubleSided = !!o.doubleSided;
     this.depthTest = o.depthTest !== false;
     this.depthWrite = o.depthWrite === undefined ? !this.transparent : !!o.depthWrite;

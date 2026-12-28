@@ -10,26 +10,52 @@
     "dist",
     "massive-engine.js",
     "massive-engine.mjs",
-    "src"
+    "src",
+    "index.d.ts"
   ],
   "scripts": {
     "build": "node tools/build.mjs",
-    "test": "node --test \"tests/unit/*.test.js\"",
+    "test": "node --test --test-concurrency=1 \"tests/unit/*.test.js\"",
     "bench:game": "node --expose-gc bench/game-bench.mjs",
     "bench:streaming": "node --expose-gc bench/streaming-bench.mjs --out bench/results/streaming-v1.5-node-legacy.json",
     "bench:v15": "node --expose-gc bench/v15-streaming-bench.mjs --out bench/results/streaming-v1.5-node.json",
     "test:browser15": "node tests/browser/run15.mjs",
     "test:browser": "node tests/browser/run.mjs",
+    "test:compute": "node tests/browser/run-compute.mjs",
+    "test:particles": "node tests/browser/run-particles.mjs",
+    "test:culling": "node tests/browser/run-culling.mjs",
+    "test:skinning": "node tests/browser/run-skinning.mjs",
+    "test:integration": "node tests/browser/run-integration.mjs",
+    "test:occlusion": "node tests/browser/run-occlusion.mjs",
+    "bench:gpu-particles": "node tests/browser/run-particle-bench.mjs",
+    "bench:gpu-culling": "node tests/browser/run-culling-bench.mjs",
+    "bench:gpu-skinning": "node tests/browser/run-skinning-bench.mjs",
+    "bench:gpu-occlusion": "node tests/browser/run-occlusion-bench.mjs",
     "bench:physics": "node bench/physics-bench.mjs",
     "serve": "node tools/serve.mjs",
     "bench:collision": "node --expose-gc bench/collision-bench.mjs",
     "bench:load": "node --expose-gc bench/load-tests.mjs",
-    "bench:render": "node bench/render-bench.mjs"
+    "bench:render": "node bench/render-bench.mjs",
+    "test:meshlets": "node tests/browser/run-meshlets.mjs",
+    "bench:gpu-meshlets": "node tests/browser/run-meshlet-bench.mjs",
+    "test:gpu-driven": "node tests/browser/run-gpu-driven.mjs",
+    "bench:gpu-driven": "node tests/browser/run-gpu-driven-bench.mjs",
+    "test:rigid-body": "node tests/browser/run-gpu-rigid-body.mjs",
+    "bench:gpu-rigid-body": "node tests/browser/run-rigid-body-bench.mjs",
+    "bench:gpu-collision": "node tests/browser/run-collision-bench.mjs",
+    "test:assets": "node tests/browser/run-assets.mjs",
+    "test:rendering": "node tests/browser/run-rendering.mjs",
+    "types:check": "tsc -p tsconfig.types.json",
+    "types:emit": "tsc --allowJs --declaration --emitDeclarationOnly --outDir types-generated src/index.js",
+    "docs:api": "jsdoc -c jsdoc.json",
+    "api:inventory": "node scripts/api-inventory.mjs"
   },
   "devDependencies": {
-    "esbuild": "^0.28.2"
+    "esbuild": "^0.28.2",
+    "jsdoc": "^4.0.5",
+    "playwright": "^1.65.2",
+    "typescript": "^7.1.2"
   },
-  "optionalDependencies": {},
   "keywords": [
     "webgl2",
     "3d",
@@ -40,5 +66,18 @@
     "particles"
   ],
   "license": "UNLICENSED",
-  "private": false
+  "private": false,
+  "types": "index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./index.d.ts",
+      "import": "./dist/massive-engine.esm.js",
+      "default": "./dist/massive-engine.esm.js"
+    },
+    "./src/*": "./src/*",
+    "./dist/*": "./dist/*",
+    "./massive-engine.js": "./massive-engine.js",
+    "./massive-engine.mjs": "./massive-engine.mjs",
+    "./package.json": "./package.json"
+  }
 }

@@ -12,7 +12,7 @@ var _uid = 1;
 var uid = () => _uid++;
 var now = () => typeof performance !== "undefined" && performance.now ? performance.now() : Date.now();
 var clamp = (v, a, b) => v < a ? a : v > b ? b : v;
-var MassiveEngineError = class extends Error {
+var MassiveEngineError2 = class extends Error {
   constructor(message, code, cause) {
     super(message);
     this.name = "MassiveEngineError";
@@ -706,7 +706,9 @@ var Geometry = class _Geometry {
     this.colors = data.colors ? toF32(data.colors, "colors") : null;
     this.normals = data.normals ? toF32(data.normals, "normals") : null;
     this.morph = data.morph ? toF32(data.morph, "morph") : null;
+    this.tangents = data.tangents ? toF32(data.tangents, "tangents") : null;
     if (this.morph && this.morph.length !== vc) throw new RangeError("Geometry: morph \u306E\u9577\u3055\u304C\u9802\u70B9\u6570\u3068\u4E00\u81F4\u3057\u307E\u305B\u3093\u3002");
+    if (this.tangents && this.tangents.length !== vc * 4) throw new RangeError("Geometry: tangents \u306E\u9577\u3055\u304C\u9802\u70B9\u6570\xD74\u3068\u4E00\u81F4\u3057\u307E\u305B\u3093\u3002");
     if (this.uvs && this.uvs.length !== vc * 2) throw new RangeError("Geometry: uvs \u306E\u9577\u3055\u304C\u9802\u70B9\u6570\xD72\u3068\u4E00\u81F4\u3057\u307E\u305B\u3093\u3002");
     if (this.colors && this.colors.length !== vc * 3) throw new RangeError("Geometry: colors \u306E\u9577\u3055\u304C\u9802\u70B9\u6570\xD73\u3068\u4E00\u81F4\u3057\u307E\u305B\u3093\u3002");
     if (this.normals && this.normals.length !== vc * 3) throw new RangeError("Geometry: normals \u306E\u9577\u3055\u304C\u9802\u70B9\u6570\xD73\u3068\u4E00\u81F4\u3057\u307E\u305B\u3093\u3002");
@@ -794,6 +796,71 @@ var Geometry = class _Geometry {
     if (bounds) this.computeBounds();
     return this;
   }
+  /**
+   * P3: UV・法線から接線（vec4: xyz=接線、w=従法線の向き ±1）を計算して this.tangents に設定する。
+   * 退化三角形（UV 面積がほぼ 0）は寄与しない。接線が法線と平行になった頂点は任意の直交ベクトルで補う。
+   * UV が無い・lines モードの場合は TypeError。
+   */
+  computeTangents() {
+    if (this.mode !== "triangles") throw new TypeError("Geometry.computeTangents: triangles \u30E2\u30FC\u30C9\u306E\u307F\u5BFE\u5FDC\u3057\u307E\u3059\u3002");
+    if (!this.uvs) throw new TypeError("Geometry.computeTangents: UV \u304C\u5FC5\u8981\u3067\u3059\u3002");
+    const p = this.positions, u = this.uvs, vc = this.vertexCount;
+    const n = this.normals || this.computeNormals();
+    const tan = new Float32Array(vc * 3), bit = new Float32Array(vc * 3);
+    const ind = this.indices, tri = ind ? ind.length / 3 : vc / 3;
+    for (let t = 0; t < tri; t++) {
+      const a = ind ? ind[t * 3] : t * 3, b = ind ? ind[t * 3 + 1] : t * 3 + 1, c = ind ? ind[t * 3 + 2] : t * 3 + 2;
+      const ax = p[a * 3], ay = p[a * 3 + 1], az = p[a * 3 + 2], bx = p[b * 3], by = p[b * 3 + 1], bz = p[b * 3 + 2], cx = p[c * 3], cy = p[c * 3 + 1], cz = p[c * 3 + 2];
+      const e1x = bx - ax, e1y = by - ay, e1z = bz - az, e2x = cx - ax, e2y = cy - ay, e2z = cz - az;
+      const du1 = u[b * 2] - u[a * 2], dv1 = u[b * 2 + 1] - u[a * 2 + 1], du2 = u[c * 2] - u[a * 2], dv2 = u[c * 2 + 1] - u[a * 2 + 1];
+      const den = du1 * dv2 - du2 * dv1;
+      if (!Number.isFinite(den) || Math.abs(den) < 1e-12) continue;
+      const r = 1 / den;
+      const sx = (e1x * dv2 - e2x * dv1) * r, sy = (e1y * dv2 - e2y * dv1) * r, sz = (e1z * dv2 - e2z * dv1) * r;
+      const tx = (e2x * du1 - e1x * du2) * r, ty = (e2y * du1 - e1y * du2) * r, tz = (e2z * du1 - e1z * du2) * r;
+      for (const k of [a, b, c]) {
+        tan[k * 3] += sx;
+        tan[k * 3 + 1] += sy;
+        tan[k * 3 + 2] += sz;
+        bit[k * 3] += tx;
+        bit[k * 3 + 1] += ty;
+        bit[k * 3 + 2] += tz;
+      }
+    }
+    const out = new Float32Array(vc * 4);
+    for (let i = 0; i < vc; i++) {
+      const nx = n[i * 3], ny = n[i * 3 + 1], nz = n[i * 3 + 2];
+      let tx = tan[i * 3], ty = tan[i * 3 + 1], tz = tan[i * 3 + 2];
+      const d = tx * nx + ty * ny + tz * nz;
+      tx -= nx * d;
+      ty -= ny * d;
+      tz -= nz * d;
+      let l = Math.hypot(tx, ty, tz);
+      if (!(l > 1e-8)) {
+        if (Math.abs(nx) < 0.9) {
+          tx = -nz;
+          ty = 0;
+          tz = nx;
+        } else {
+          tx = 0;
+          ty = -nz;
+          tz = ny;
+        }
+        l = Math.hypot(tx, ty, tz) || 1;
+      }
+      tx /= l;
+      ty /= l;
+      tz /= l;
+      const bx = bit[i * 3], by = bit[i * 3 + 1], bz = bit[i * 3 + 2];
+      const h = (ny * tz - nz * ty) * bx + (nz * tx - nx * tz) * by + (nx * ty - ny * tx) * bz < 0 ? -1 : 1;
+      out[i * 4] = tx;
+      out[i * 4 + 1] = ty;
+      out[i * 4 + 2] = tz;
+      out[i * 4 + 3] = h;
+    }
+    this.tangents = out;
+    return this.needsUpdate();
+  }
   /** 4x4 行列を頂点へ適用（位置は m、法線は逆転置 3x3 で変換し正規化）。 */
   applyMatrix(m) {
     if (!m || m.length !== 16) throw new TypeError("Geometry.applyMatrix: 4x4 \u884C\u5217\u304C\u5FC5\u8981\u3067\u3059\u3002");
@@ -812,6 +879,14 @@ var Geometry = class _Geometry {
       n[i + 1] = b / l;
       n[i + 2] = c / l;
     }
+    const ta = this.tangents;
+    if (ta) for (let i = 0; i < ta.length; i += 4) {
+      const x = ta[i], y = ta[i + 1], z = ta[i + 2];
+      const a = nm[0] * x + nm[3] * y + nm[6] * z, b = nm[1] * x + nm[4] * y + nm[7] * z, c = nm[2] * x + nm[5] * y + nm[8] * z, l = Math.hypot(a, b, c) || 1;
+      ta[i] = a / l;
+      ta[i + 1] = b / l;
+      ta[i + 2] = c / l;
+    }
     return this.needsUpdate();
   }
   /**
@@ -819,9 +894,9 @@ var Geometry = class _Geometry {
    * 位置・法線・UV・色・モーフをキーに含めるため、見た目は変わらない。元は変更しない。
    */
   weldVertices({ precision = 6 } = {}) {
-    const p = this.positions, n = this.normals, u = this.uvs, c = this.colors, mo = this.morph, sz = Math.pow(10, precision);
+    const p = this.positions, n = this.normals, u = this.uvs, c = this.colors, mo = this.morph, ta = this.tangents, sz = Math.pow(10, precision);
     const map = /* @__PURE__ */ new Map(), remap = new Uint32Array(this.vertexCount);
-    const P = [], N = [], U2 = [], C = [], MO = [];
+    const P = [], N = [], U6 = [], C = [], MO = [], TA = [];
     const rnd = (v) => Math.round(v * sz) | 0;
     for (let i = 0; i < this.vertexCount; i++) {
       const key = [rnd(p[i * 3]), rnd(p[i * 3 + 1]), rnd(p[i * 3 + 2])];
@@ -829,6 +904,7 @@ var Geometry = class _Geometry {
       if (u) key.push(rnd(u[i * 2]), rnd(u[i * 2 + 1]));
       if (c) key.push(rnd(c[i * 3]), rnd(c[i * 3 + 1]), rnd(c[i * 3 + 2]));
       if (mo) key.push(rnd(mo[i]));
+      if (ta) key.push(rnd(ta[i * 4]), rnd(ta[i * 4 + 1]), rnd(ta[i * 4 + 2]), rnd(ta[i * 4 + 3]));
       const k = key.join(",");
       let id = map.get(k);
       if (id === void 0) {
@@ -836,9 +912,10 @@ var Geometry = class _Geometry {
         map.set(k, id);
         P.push(p[i * 3], p[i * 3 + 1], p[i * 3 + 2]);
         if (n) N.push(n[i * 3], n[i * 3 + 1], n[i * 3 + 2]);
-        if (u) U2.push(u[i * 2], u[i * 2 + 1]);
+        if (u) U6.push(u[i * 2], u[i * 2 + 1]);
         if (c) C.push(c[i * 3], c[i * 3 + 1], c[i * 3 + 2]);
         if (mo) MO.push(mo[i]);
+        if (ta) TA.push(ta[i * 4], ta[i * 4 + 1], ta[i * 4 + 2], ta[i * 4 + 3]);
       }
       remap[i] = id;
     }
@@ -847,7 +924,7 @@ var Geometry = class _Geometry {
       indices = new Uint32Array(this.indices.length);
       for (let i = 0; i < indices.length; i++) indices[i] = remap[this.indices[i]];
     } else indices = Uint32Array.from(remap);
-    return new _Geometry({ name: this.name ? this.name + "-welded" : "", mode: this.mode, positions: P, normals: n ? N : null, uvs: u ? U2 : null, colors: c ? C : null, morph: mo ? MO : null, indices });
+    return new _Geometry({ name: this.name ? this.name + "-welded" : "", mode: this.mode, positions: P, normals: n ? N : null, uvs: u ? U6 : null, colors: c ? C : null, morph: mo ? MO : null, tangents: ta ? TA : null, indices });
   }
   /** インデックスを展開した非インデックス Geometry（属性は三角形/線ごとに複製）。 */
   toNonIndexed() {
@@ -859,7 +936,7 @@ var Geometry = class _Geometry {
       for (let i = 0; i < cnt; i++) for (let k = 0; k < per; k++) o[i * per + k] = arr2[ind[i] * per + k];
       return o;
     };
-    return new _Geometry({ name: this.name ? this.name + "-nonindexed" : "", mode: this.mode, positions: mapAttr(this.positions, 3), normals: mapAttr(this.normals, 3), uvs: mapAttr(this.uvs, 2), colors: mapAttr(this.colors, 3), morph: mapAttr(this.morph, 1) });
+    return new _Geometry({ name: this.name ? this.name + "-nonindexed" : "", mode: this.mode, positions: mapAttr(this.positions, 3), normals: mapAttr(this.normals, 3), uvs: mapAttr(this.uvs, 2), colors: mapAttr(this.colors, 3), morph: mapAttr(this.morph, 1), tangents: mapAttr(this.tangents, 4) });
   }
   /** 面の表裏を反転する（インデックス順を逆にし、既定では法線も反転）。 */
   flipWinding({ normals = true } = {}) {
@@ -879,7 +956,7 @@ var Geometry = class _Geometry {
     this._gpu.clear();
   }
   get byteSize() {
-    return this.positions.byteLength + (this.normals ? this.normals.byteLength : 0) + (this.uvs ? this.uvs.byteLength : 0) + (this.colors ? this.colors.byteLength : 0) + (this.indices ? this.indices.byteLength : 0) + (this.morph ? this.morph.byteLength : 0);
+    return this.positions.byteLength + (this.normals ? this.normals.byteLength : 0) + (this.uvs ? this.uvs.byteLength : 0) + (this.colors ? this.colors.byteLength : 0) + (this.indices ? this.indices.byteLength : 0) + (this.morph ? this.morph.byteLength : 0) + (this.tangents ? this.tangents.byteLength : 0);
   }
   static fromParams(p) {
     switch (p && p.type) {
@@ -904,7 +981,7 @@ var Geometry = class _Geometry {
       case "ring":
         return _Geometry.ring(p.innerRadius, p.outerRadius, p.segments);
       default:
-        throw new MassiveEngineError("\u672A\u77E5\u306E\u30D7\u30EA\u30DF\u30C6\u30A3\u30D6: " + (p && p.type), "E_SCENE_FORMAT");
+        throw new MassiveEngineError2("\u672A\u77E5\u306E\u30D7\u30EA\u30DF\u30C6\u30A3\u30D6: " + (p && p.type), "E_SCENE_FORMAT");
     }
   }
   static box(width = 1, height = 1, depth = 1) {
@@ -1156,6 +1233,12 @@ var Material = class _Material {
     this.unlit = !!o.unlit;
     this.specular = o.specular === void 0 ? 0.15 : o.specular;
     this.shininess = o.shininess === void 0 ? 32 : o.shininess;
+    const num01 = (v, d) => typeof v === "number" && Number.isFinite(v) ? Math.max(0, Math.min(1, v)) : d;
+    this.pbr = !!o.pbr;
+    this.metallic = num01(o.metallic, 0);
+    this.roughness = num01(o.roughness, 0.5);
+    this.normalMap = o.normalMap || null;
+    this.normalScale = typeof o.normalScale === "number" && Number.isFinite(o.normalScale) ? o.normalScale : 1;
     this.doubleSided = !!o.doubleSided;
     this.depthTest = o.depthTest !== false;
     this.depthWrite = o.depthWrite === void 0 ? !this.transparent : !!o.depthWrite;
@@ -1181,6 +1264,24 @@ var _tmpMin = new Float64Array(3);
 var _tmpMax = new Float64Array(3);
 var _inv = mat4.create();
 var _v = vec3.create();
+var _typedSet = Float64Array.prototype.set;
+function installVec3Set(v, node) {
+  Object.defineProperty(v, "set", {
+    configurable: true,
+    writable: true,
+    value: function(x, y, z) {
+      if (arguments.length === 3 && typeof x === "number" && typeof y === "number" && typeof z === "number") {
+        this[0] = x;
+        this[1] = y;
+        this[2] = z;
+        node.markDirty();
+        return this;
+      }
+      return _typedSet.apply(this, arguments);
+    }
+  });
+  return v;
+}
 var Node = class _Node {
   constructor(name = "") {
     this.id = uid();
@@ -1188,7 +1289,7 @@ var Node = class _Node {
     this.type = "Node";
     this.parent = null;
     this.children = [];
-    this.position = vec3.create();
+    this.position = installVec3Set(vec3.create(), this);
     this.quaternion = quat.create();
     this.scale = new Float64Array([1, 1, 1]);
     this.visible = true;
@@ -1205,8 +1306,8 @@ var Node = class _Node {
   add(...nodes) {
     for (const n of nodes) {
       if (!(n instanceof _Node)) throw new TypeError("Node.add: Node \u304C\u5FC5\u8981\u3067\u3059\u3002");
-      if (n === this) throw new MassiveEngineError("Node.add: \u81EA\u5206\u81EA\u8EAB\u306F\u8FFD\u52A0\u3067\u304D\u307E\u305B\u3093\u3002", "E_SCENE");
-      for (let p = this; p; p = p.parent) if (p === n) throw new MassiveEngineError("Node.add: \u5FAA\u74B0\u3059\u308B\u89AA\u5B50\u95A2\u4FC2\u306B\u306A\u308A\u307E\u3059\u3002", "E_SCENE");
+      if (n === this) throw new MassiveEngineError2("Node.add: \u81EA\u5206\u81EA\u8EAB\u306F\u8FFD\u52A0\u3067\u304D\u307E\u305B\u3093\u3002", "E_SCENE");
+      for (let p = this; p; p = p.parent) if (p === n) throw new MassiveEngineError2("Node.add: \u5FAA\u74B0\u3059\u308B\u89AA\u5B50\u95A2\u4FC2\u306B\u306A\u308A\u307E\u3059\u3002", "E_SCENE");
       if (n.parent) n.parent._removeChild(n);
       n.parent = this;
       this.children.push(n);
@@ -1398,6 +1499,7 @@ var Scene = class extends Node {
         case "AmbientLight":
         case "DirectionalLight":
         case "PointLight":
+        case "SpotLight":
           out.lights.push(n);
           break;
       }
@@ -1423,14 +1525,19 @@ var Mesh = class extends Node {
     this._bv = 0;
     this._bgv = 0;
     this._bgid = 0;
+    this.skinnedBounds = null;
+    this._skinnedBoundsVersion = 0;
+    this._bsv = -1;
     if (o.static) this.static = true;
   }
   updateWorldBounds() {
-    if (this._bv !== this._worldVersion || this._bgv !== this.geometry.version || this._bgid !== this.geometry.id) {
-      mat4.transformAABB(this.wmin, this.wmax, this.geometry.bounds.min, this.geometry.bounds.max, this._world);
+    if (this._bv !== this._worldVersion || this._bgv !== this.geometry.version || this._bgid !== this.geometry.id || this._bsv !== this._skinnedBoundsVersion) {
+      const b = this.skinnedBounds || this.geometry.bounds;
+      mat4.transformAABB(this.wmin, this.wmax, b.min, b.max, this._world);
       this._bv = this._worldVersion;
       this._bgv = this.geometry.version;
       this._bgid = this.geometry.id;
+      this._bsv = this._skinnedBoundsVersion;
     }
   }
   disposeResources({ textures = true } = {}) {
@@ -1697,6 +1804,22 @@ var PointLight = class extends Light {
     super(color, intensity);
     this.type = "PointLight";
     this.range = range;
+    this.castShadow = false;
+    this.shadow = { bias: 15e-4, normalBias: 1 };
+  }
+};
+var SpotLight = class extends Light {
+  constructor(color, intensity = 1, range = 20, o = {}) {
+    super(color, intensity);
+    this.type = "SpotLight";
+    this.range = range;
+    const angle = o.angle === void 0 ? 35 : o.angle, penumbra = o.penumbra === void 0 ? 0.3 : o.penumbra;
+    if (![range, angle, penumbra].every(Number.isFinite) || !(range > 0)) throw new RangeError("SpotLight: range \u306F\u6B63\u306E\u6709\u9650\u5024\u3001angle / penumbra \u306F\u6709\u9650\u5024\u304C\u5FC5\u8981\u3067\u3059\u3002");
+    this.angle = Math.max(1, Math.min(80, angle));
+    this.penumbra = Math.max(0, Math.min(1, penumbra));
+    this.direction = Float64Array.from(o.direction || [0, -1, 0]);
+    this.castShadow = !!o.castShadow;
+    this.shadow = Object.assign({ bias: 8e-4, normalBias: 1 }, o.shadow);
   }
 };
 var Camera = class extends Node {
@@ -1923,7 +2046,7 @@ var Config = class {
   }
   set(key, value) {
     if (typeof key !== "string" || !key) throw new TypeError("Config: key \u306F\u7A7A\u3067\u306A\u3044\u6587\u5B57\u5217\u304C\u5FC5\u8981\u3067\u3059\u3002");
-    if (this._frozen) throw new MassiveEngineError("Config \u306F freeze() \u6E08\u307F\u306E\u305F\u3081\u5909\u66F4\u3067\u304D\u307E\u305B\u3093: " + key, "E_CONFIG_FROZEN");
+    if (this._frozen) throw new MassiveEngineError2("Config \u306F freeze() \u6E08\u307F\u306E\u305F\u3081\u5909\u66F4\u3067\u304D\u307E\u305B\u3093: " + key, "E_CONFIG_FROZEN");
     const old = this.get(key), had = this.has(key);
     if (had && Object.is(old, value)) return this;
     this._values.set(key, value);
@@ -2004,7 +2127,7 @@ var Config = class {
         if (r !== true && r !== void 0) errors.push(key + ": " + (typeof r === "string" ? r : "\u30AB\u30B9\u30BF\u30E0\u691C\u8A3C\u306B\u5931\u6557"));
       }
     }
-    if (errors.length) throw new MassiveEngineError("\u8A2D\u5B9A\u304C\u4E0D\u6B63\u3067\u3059: " + errors.join("; "), "E_CONFIG_INVALID");
+    if (errors.length) throw new MassiveEngineError2("\u8A2D\u5B9A\u304C\u4E0D\u6B63\u3067\u3059: " + errors.join("; "), "E_CONFIG_INVALID");
     return this;
   }
 };
@@ -2102,9 +2225,9 @@ var ModuleManager = class extends Emitter {
     if (factory === null || factory === void 0 || typeof factory !== "function" && typeof factory !== "object") throw new TypeError("ModuleManager.register: factory \u306F\u95A2\u6570\u304B\u30AA\u30D6\u30B8\u30A7\u30AF\u30C8\u304C\u5FC5\u8981\u3067\u3059\u3002");
     const existing = this._mods.get(name);
     if (existing) {
-      if (!replace) throw new MassiveEngineError("\u540C\u540D\u306E\u30E2\u30B8\u30E5\u30FC\u30EB\u304C\u767B\u9332\u6E08\u307F\u3067\u3059: " + name, "E_MODULE_EXISTS");
+      if (!replace) throw new MassiveEngineError2("\u540C\u540D\u306E\u30E2\u30B8\u30E5\u30FC\u30EB\u304C\u767B\u9332\u6E08\u307F\u3067\u3059: " + name, "E_MODULE_EXISTS");
       const swappable = existing.state === MODULE_STATE.REGISTERED || !existing.def.lifecycle && existing.state === MODULE_STATE.READY && existing.instance === factory;
-      if (!swappable) throw new MassiveEngineError("\u521D\u671F\u5316\u6E08\u307F\u306E\u30E2\u30B8\u30E5\u30FC\u30EB\u306F\u7F6E\u304D\u63DB\u3048\u3067\u304D\u307E\u305B\u3093: " + name, "E_MODULE_STATE");
+      if (!swappable) throw new MassiveEngineError2("\u521D\u671F\u5316\u6E08\u307F\u306E\u30E2\u30B8\u30E5\u30FC\u30EB\u306F\u7F6E\u304D\u63DB\u3048\u3067\u304D\u307E\u305B\u3093: " + name, "E_MODULE_STATE");
     }
     const def = Object.freeze({ name, factory, dependencies: Object.freeze([...dependencies]), optionalDependencies: Object.freeze([...optionalDependencies]), version, description, plugin, lifecycle });
     this._defs.set(name, def);
@@ -2116,7 +2239,7 @@ var ModuleManager = class extends Emitter {
   unregister(name) {
     const m = this._mods.get(name);
     if (!m) return false;
-    if (m.state !== MODULE_STATE.REGISTERED && !(m.state === MODULE_STATE.READY && !m.def.lifecycle)) throw new MassiveEngineError("\u521D\u671F\u5316\u6E08\u307F\u306E\u30E2\u30B8\u30E5\u30FC\u30EB\u306F\u89E3\u9664\u3067\u304D\u307E\u305B\u3093: " + name, "E_MODULE_STATE");
+    if (m.state !== MODULE_STATE.REGISTERED && !(m.state === MODULE_STATE.READY && !m.def.lifecycle)) throw new MassiveEngineError2("\u521D\u671F\u5316\u6E08\u307F\u306E\u30E2\u30B8\u30E5\u30FC\u30EB\u306F\u89E3\u9664\u3067\u304D\u307E\u305B\u3093: " + name, "E_MODULE_STATE");
     this._mods.delete(name);
     this._defs.delete(name);
     return true;
@@ -2136,10 +2259,10 @@ var ModuleManager = class extends Emitter {
   /** 必ず取得。未登録/未初期化/失敗は例外。 */
   require(name) {
     const m = this._mods.get(name);
-    if (!m) throw new MassiveEngineError("\u672A\u767B\u9332\u306E\u30E2\u30B8\u30E5\u30FC\u30EB: " + name, "E_MODULE_MISSING");
-    if (m.state === MODULE_STATE.FAILED) throw new MassiveEngineError("\u30E2\u30B8\u30E5\u30FC\u30EB " + name + " \u306F\u521D\u671F\u5316\u306B\u5931\u6557\u3057\u3066\u3044\u307E\u3059\u3002", "E_MODULE_DEPENDENCY", m.error);
+    if (!m) throw new MassiveEngineError2("\u672A\u767B\u9332\u306E\u30E2\u30B8\u30E5\u30FC\u30EB: " + name, "E_MODULE_MISSING");
+    if (m.state === MODULE_STATE.FAILED) throw new MassiveEngineError2("\u30E2\u30B8\u30E5\u30FC\u30EB " + name + " \u306F\u521D\u671F\u5316\u306B\u5931\u6557\u3057\u3066\u3044\u307E\u3059\u3002", "E_MODULE_DEPENDENCY", m.error);
     const v = this.get(name);
-    if (v === void 0) throw new MassiveEngineError("\u30E2\u30B8\u30E5\u30FC\u30EB " + name + " \u306F\u672A\u521D\u671F\u5316\u3067\u3059\u3002initialize() \u3092\u5148\u306B\u547C\u3093\u3067\u304F\u3060\u3055\u3044\u3002", "E_MODULE_NOT_READY");
+    if (v === void 0) throw new MassiveEngineError2("\u30E2\u30B8\u30E5\u30FC\u30EB " + name + " \u306F\u672A\u521D\u671F\u5316\u3067\u3059\u3002initialize() \u3092\u5148\u306B\u547C\u3093\u3067\u304F\u3060\u3055\u3044\u3002", "E_MODULE_NOT_READY");
     return v;
   }
   /** 登録済みモジュールの情報一覧。 */
@@ -2151,8 +2274,8 @@ var ModuleManager = class extends Emitter {
     const out = [], seen = /* @__PURE__ */ new Map();
     const visit = (n) => {
       if (seen.get(n) === 1) return;
-      if (seen.get(n) === 0) throw new MassiveEngineError("\u30E2\u30B8\u30E5\u30FC\u30EB\u4F9D\u5B58\u304C\u5FAA\u74B0\u3057\u3066\u3044\u307E\u3059: " + [...out, n].join(" \u2192 "), "E_MODULE_CYCLE");
-      if (!this._mods.has(n)) throw new MassiveEngineError("\u672A\u767B\u9332\u306E\u30E2\u30B8\u30E5\u30FC\u30EB: " + n, "E_MODULE_MISSING");
+      if (seen.get(n) === 0) throw new MassiveEngineError2("\u30E2\u30B8\u30E5\u30FC\u30EB\u4F9D\u5B58\u304C\u5FAA\u74B0\u3057\u3066\u3044\u307E\u3059: " + [...out, n].join(" \u2192 "), "E_MODULE_CYCLE");
+      if (!this._mods.has(n)) throw new MassiveEngineError2("\u672A\u767B\u9332\u306E\u30E2\u30B8\u30E5\u30FC\u30EB: " + n, "E_MODULE_MISSING");
       seen.set(n, 0);
       for (const d of this._mods.get(n).def.dependencies) visit(d);
       seen.set(n, 1);
@@ -2169,16 +2292,16 @@ var ModuleManager = class extends Emitter {
   }
   async _initOne(name) {
     const m = this._mods.get(name);
-    if (!m) throw new MassiveEngineError("\u672A\u767B\u9332\u306E\u30E2\u30B8\u30E5\u30FC\u30EB: " + name, "E_MODULE_MISSING");
+    if (!m) throw new MassiveEngineError2("\u672A\u767B\u9332\u306E\u30E2\u30B8\u30E5\u30FC\u30EB: " + name, "E_MODULE_MISSING");
     if (m.state === MODULE_STATE.READY || m.state === MODULE_STATE.STARTED || m.state === MODULE_STATE.STOPPED) return m.instance;
-    if (m.state === MODULE_STATE.INITIALIZING) throw new MassiveEngineError("\u30E2\u30B8\u30E5\u30FC\u30EB\u4F9D\u5B58\u304C\u5FAA\u74B0\u3057\u3066\u3044\u307E\u3059: " + name, "E_MODULE_CYCLE");
-    if (m.state === MODULE_STATE.FAILED) throw new MassiveEngineError("\u30E2\u30B8\u30E5\u30FC\u30EB " + name + " \u306F\u521D\u671F\u5316\u306B\u5931\u6557\u3057\u3066\u3044\u307E\u3059\u3002", "E_MODULE_DEPENDENCY", m.error);
-    if (m.state === MODULE_STATE.DISPOSED) throw new MassiveEngineError("\u30E2\u30B8\u30E5\u30FC\u30EB " + name + " \u306F\u7834\u68C4\u6E08\u307F\u3067\u3059\u3002", "E_MODULE_STATE");
+    if (m.state === MODULE_STATE.INITIALIZING) throw new MassiveEngineError2("\u30E2\u30B8\u30E5\u30FC\u30EB\u4F9D\u5B58\u304C\u5FAA\u74B0\u3057\u3066\u3044\u307E\u3059: " + name, "E_MODULE_CYCLE");
+    if (m.state === MODULE_STATE.FAILED) throw new MassiveEngineError2("\u30E2\u30B8\u30E5\u30FC\u30EB " + name + " \u306F\u521D\u671F\u5316\u306B\u5931\u6557\u3057\u3066\u3044\u307E\u3059\u3002", "E_MODULE_DEPENDENCY", m.error);
+    if (m.state === MODULE_STATE.DISPOSED) throw new MassiveEngineError2("\u30E2\u30B8\u30E5\u30FC\u30EB " + name + " \u306F\u7834\u68C4\u6E08\u307F\u3067\u3059\u3002", "E_MODULE_STATE");
     m.state = MODULE_STATE.INITIALIZING;
     const deps = {};
     try {
       for (const d of m.def.dependencies) {
-        if (!this._mods.has(d)) throw new MassiveEngineError("\u30E2\u30B8\u30E5\u30FC\u30EB " + name + " \u304C\u5FC5\u8981\u3068\u3059\u308B " + d + " \u304C\u672A\u767B\u9332\u3067\u3059\u3002", "E_MODULE_MISSING");
+        if (!this._mods.has(d)) throw new MassiveEngineError2("\u30E2\u30B8\u30E5\u30FC\u30EB " + name + " \u304C\u5FC5\u8981\u3068\u3059\u308B " + d + " \u304C\u672A\u767B\u9332\u3067\u3059\u3002", "E_MODULE_MISSING");
         deps[d] = await this._initOne(d);
       }
       for (const d of m.def.optionalDependencies) {
@@ -2190,8 +2313,8 @@ var ModuleManager = class extends Emitter {
       }
     } catch (err) {
       this._fail(m, err);
-      if (err instanceof MassiveEngineError && err.code === "E_MODULE_DEPENDENCY") throw err;
-      throw new MassiveEngineError("\u30E2\u30B8\u30E5\u30FC\u30EB " + name + " \u306E\u4F9D\u5B58\u89E3\u6C7A\u306B\u5931\u6557: " + (err && err.message ? err.message : err), "E_MODULE_DEPENDENCY", err);
+      if (err instanceof MassiveEngineError2 && err.code === "E_MODULE_DEPENDENCY") throw err;
+      throw new MassiveEngineError2("\u30E2\u30B8\u30E5\u30FC\u30EB " + name + " \u306E\u4F9D\u5B58\u89E3\u6C7A\u306B\u5931\u6557: " + (err && err.message ? err.message : err), "E_MODULE_DEPENDENCY", err);
     }
     const ctx = Object.assign({}, this.context, { modules: this, moduleName: name, dependencies: deps });
     try {
@@ -2204,7 +2327,7 @@ var ModuleManager = class extends Emitter {
       return inst;
     } catch (err) {
       this._fail(m, err);
-      throw new MassiveEngineError("\u30E2\u30B8\u30E5\u30FC\u30EB " + name + " \u306E\u521D\u671F\u5316\u306B\u5931\u6557: " + (err && err.message ? err.message : err), "E_MODULE_INIT", err);
+      throw new MassiveEngineError2("\u30E2\u30B8\u30E5\u30FC\u30EB " + name + " \u306E\u521D\u671F\u5316\u306B\u5931\u6557: " + (err && err.message ? err.message : err), "E_MODULE_INIT", err);
     }
   }
   /**
@@ -2223,7 +2346,7 @@ var ModuleManager = class extends Emitter {
       }
     }
     if (errors.length) {
-      const err = new MassiveEngineError(errors.length + " \u500B\u306E\u30E2\u30B8\u30E5\u30FC\u30EB\u306E\u521D\u671F\u5316\u306B\u5931\u6557\u3057\u307E\u3057\u305F: " + errors.map((e) => e.message).join(" | "), "E_MODULE_INIT", errors[0]);
+      const err = new MassiveEngineError2(errors.length + " \u500B\u306E\u30E2\u30B8\u30E5\u30FC\u30EB\u306E\u521D\u671F\u5316\u306B\u5931\u6557\u3057\u307E\u3057\u305F: " + errors.map((e) => e.message).join(" | "), "E_MODULE_INIT", errors[0]);
       err.errors = errors;
       throw err;
     }
@@ -2273,6 +2396,9 @@ var ModuleManager = class extends Emitter {
     this.clearListeners();
     return this;
   }
+  /** モジュール用のコンテキストを組み立てる。
+   * @param {string} n モジュール名
+   * @returns {Record<string, any>} */
   _ctx(n) {
     return Object.assign({}, this.context, { modules: this, moduleName: n });
   }
@@ -2299,7 +2425,7 @@ var ModuleManager = class extends Emitter {
 // src/render/interface.js
 var RENDERER_INTERFACE = Object.freeze({
   required: Object.freeze(["initialize", "dispose", "beginFrame", "endFrame", "render", "resize", "createBuffer", "createTexture", "createShader", "createRenderTarget"]),
-  optional: Object.freeze(["createProgram", "readPixels", "uploadGeometry"]),
+  optional: Object.freeze(["createProgram", "readPixels", "uploadGeometry", "createComputePipeline", "createComputeBindGroup", "dispatchCompute", "createStorageBuffer", "readStorageBuffer"]),
   properties: Object.freeze(["capabilities", "statistics"])
 });
 var RendererBackend = class {
@@ -2323,7 +2449,7 @@ var RendererBackend = class {
   }
   /** 冪等。2 回目は何もしない。 */
   initialize(context = {}) {
-    if (this._backendDisposed) throw new MassiveEngineError("\u63CF\u753B\u30D0\u30C3\u30AF\u30A8\u30F3\u30C9\u306F\u7834\u68C4\u6E08\u307F\u3067\u3059\u3002", "E_DISPOSED");
+    if (this._backendDisposed) throw new MassiveEngineError2("\u63CF\u753B\u30D0\u30C3\u30AF\u30A8\u30F3\u30C9\u306F\u7834\u68C4\u6E08\u307F\u3067\u3059\u3002", "E_DISPOSED");
     if (this._backendInitialized) return this;
     this._backendInitialized = true;
     this.context = context;
@@ -2335,8 +2461,8 @@ var RendererBackend = class {
     this._frameOpen = false;
   }
   beginFrame(frame = {}) {
-    if (this._backendDisposed) throw new MassiveEngineError("\u63CF\u753B\u30D0\u30C3\u30AF\u30A8\u30F3\u30C9\u306F\u7834\u68C4\u6E08\u307F\u3067\u3059\u3002", "E_DISPOSED");
-    if (this._frameOpen) throw new MassiveEngineError("beginFrame() \u304C\u4E8C\u91CD\u306B\u547C\u3070\u308C\u307E\u3057\u305F\u3002endFrame() \u3092\u5148\u306B\u547C\u3093\u3067\u304F\u3060\u3055\u3044\u3002", "E_BACKEND_STATE");
+    if (this._backendDisposed) throw new MassiveEngineError2("\u63CF\u753B\u30D0\u30C3\u30AF\u30A8\u30F3\u30C9\u306F\u7834\u68C4\u6E08\u307F\u3067\u3059\u3002", "E_DISPOSED");
+    if (this._frameOpen) throw new MassiveEngineError2("beginFrame() \u304C\u4E8C\u91CD\u306B\u547C\u3070\u308C\u307E\u3057\u305F\u3002endFrame() \u3092\u5148\u306B\u547C\u3093\u3067\u304F\u3060\u3055\u3044\u3002", "E_BACKEND_STATE");
     this._frameOpen = true;
     this._frameInfo = frame;
     return this;
@@ -2347,22 +2473,41 @@ var RendererBackend = class {
     return this;
   }
   render() {
-    throw new MassiveEngineError("render() \u306F\u3053\u306E\u30D0\u30C3\u30AF\u30A8\u30F3\u30C9\u3067\u5B9F\u88C5\u3055\u308C\u3066\u3044\u307E\u305B\u3093\u3002", "E_BACKEND_UNSUPPORTED");
+    throw new MassiveEngineError2("render() \u306F\u3053\u306E\u30D0\u30C3\u30AF\u30A8\u30F3\u30C9\u3067\u5B9F\u88C5\u3055\u308C\u3066\u3044\u307E\u305B\u3093\u3002", "E_BACKEND_UNSUPPORTED");
   }
   resize() {
-    throw new MassiveEngineError("resize() \u306F\u3053\u306E\u30D0\u30C3\u30AF\u30A8\u30F3\u30C9\u3067\u5B9F\u88C5\u3055\u308C\u3066\u3044\u307E\u305B\u3093\u3002", "E_BACKEND_UNSUPPORTED");
+    throw new MassiveEngineError2("resize() \u306F\u3053\u306E\u30D0\u30C3\u30AF\u30A8\u30F3\u30C9\u3067\u5B9F\u88C5\u3055\u308C\u3066\u3044\u307E\u305B\u3093\u3002", "E_BACKEND_UNSUPPORTED");
   }
   createBuffer() {
-    throw new MassiveEngineError("createBuffer() \u306F\u3053\u306E\u30D0\u30C3\u30AF\u30A8\u30F3\u30C9\u3067\u5B9F\u88C5\u3055\u308C\u3066\u3044\u307E\u305B\u3093\u3002", "E_BACKEND_UNSUPPORTED");
+    throw new MassiveEngineError2("createBuffer() \u306F\u3053\u306E\u30D0\u30C3\u30AF\u30A8\u30F3\u30C9\u3067\u5B9F\u88C5\u3055\u308C\u3066\u3044\u307E\u305B\u3093\u3002", "E_BACKEND_UNSUPPORTED");
   }
   createTexture() {
-    throw new MassiveEngineError("createTexture() \u306F\u3053\u306E\u30D0\u30C3\u30AF\u30A8\u30F3\u30C9\u3067\u5B9F\u88C5\u3055\u308C\u3066\u3044\u307E\u305B\u3093\u3002", "E_BACKEND_UNSUPPORTED");
+    throw new MassiveEngineError2("createTexture() \u306F\u3053\u306E\u30D0\u30C3\u30AF\u30A8\u30F3\u30C9\u3067\u5B9F\u88C5\u3055\u308C\u3066\u3044\u307E\u305B\u3093\u3002", "E_BACKEND_UNSUPPORTED");
   }
   createShader() {
-    throw new MassiveEngineError("createShader() \u306F\u3053\u306E\u30D0\u30C3\u30AF\u30A8\u30F3\u30C9\u3067\u5B9F\u88C5\u3055\u308C\u3066\u3044\u307E\u305B\u3093\u3002", "E_BACKEND_UNSUPPORTED");
+    throw new MassiveEngineError2("createShader() \u306F\u3053\u306E\u30D0\u30C3\u30AF\u30A8\u30F3\u30C9\u3067\u5B9F\u88C5\u3055\u308C\u3066\u3044\u307E\u305B\u3093\u3002", "E_BACKEND_UNSUPPORTED");
   }
   createRenderTarget() {
-    throw new MassiveEngineError("createRenderTarget() \u306F\u3053\u306E\u30D0\u30C3\u30AF\u30A8\u30F3\u30C9\u3067\u5B9F\u88C5\u3055\u308C\u3066\u3044\u307E\u305B\u3093\u3002", "E_BACKEND_UNSUPPORTED");
+    throw new MassiveEngineError2("createRenderTarget() \u306F\u3053\u306E\u30D0\u30C3\u30AF\u30A8\u30F3\u30C9\u3067\u5B9F\u88C5\u3055\u308C\u3066\u3044\u307E\u305B\u3093\u3002", "E_BACKEND_UNSUPPORTED");
+  }
+  /* GPU Compute（P3-A）。対応バックエンドだけが実装する。CPU で代用して GPU Compute と偽らない。 */
+  get computeSupported() {
+    return false;
+  }
+  createComputePipeline() {
+    throw new MassiveEngineError2("GPU Compute \u306F\u3053\u306E\u30D0\u30C3\u30AF\u30A8\u30F3\u30C9\u3067\u5B9F\u88C5\u3055\u308C\u3066\u3044\u307E\u305B\u3093\u3002", "E_BACKEND_UNSUPPORTED");
+  }
+  createComputeBindGroup() {
+    throw new MassiveEngineError2("GPU Compute \u306F\u3053\u306E\u30D0\u30C3\u30AF\u30A8\u30F3\u30C9\u3067\u5B9F\u88C5\u3055\u308C\u3066\u3044\u307E\u305B\u3093\u3002", "E_BACKEND_UNSUPPORTED");
+  }
+  dispatchCompute() {
+    throw new MassiveEngineError2("GPU Compute \u306F\u3053\u306E\u30D0\u30C3\u30AF\u30A8\u30F3\u30C9\u3067\u5B9F\u88C5\u3055\u308C\u3066\u3044\u307E\u305B\u3093\u3002", "E_BACKEND_UNSUPPORTED");
+  }
+  createStorageBuffer() {
+    throw new MassiveEngineError2("GPU Compute \u306F\u3053\u306E\u30D0\u30C3\u30AF\u30A8\u30F3\u30C9\u3067\u5B9F\u88C5\u3055\u308C\u3066\u3044\u307E\u305B\u3093\u3002", "E_BACKEND_UNSUPPORTED");
+  }
+  readStorageBuffer() {
+    throw new MassiveEngineError2("GPU Compute \u306F\u3053\u306E\u30D0\u30C3\u30AF\u30A8\u30F3\u30C9\u3067\u5B9F\u88C5\u3055\u308C\u3066\u3044\u307E\u305B\u3093\u3002", "E_BACKEND_UNSUPPORTED");
   }
   /** バックエンド非依存の能力情報。 */
   get capabilities() {
@@ -2386,6 +2531,22 @@ function assertRendererBackend(obj, { name = "backend" } = {}) {
 // src/shaders.js
 var MAX_DIR = 2;
 var MAX_POINT = 8;
+var MAX_SPOT = 4;
+var MAX_SHADOW_POINT = 2;
+var MAX_SHADOW_SPOT = 2;
+var LOCAL_TILES = 4;
+var pcf = (coord) => `
+  float s = 0.0;
+  if (abs(u_shadowSoft - 1.0) < 0.001) {
+    for (int x = -1; x <= 1; x++) for (int y = -1; y <= 1; y++) { vec2 o = vec2(float(x), float(y)) * u_shadowTexel; s += ${coord}; }
+    s /= 9.0;
+  } else if (u_shadowSoft < 0.05) {
+    vec2 o = vec2(0.0); s = ${coord};
+  } else {
+    float wsum = 0.0;
+    for (int x = -3; x <= 3; x++) for (int y = -3; y <= 3; y++) { vec2 g = vec2(float(x), float(y)) / 3.0; float w = 1.0 - 0.3 * dot(g, g); vec2 o = g * u_shadowSoft * u_shadowTexel; s += w * ${coord}; wsum += w; }
+    s /= wsum;
+  }`;
 function vertexSource(f) {
   return `#version 300 es
 precision highp float;
@@ -2393,6 +2554,7 @@ layout(location=0) in vec3 a_position;
 layout(location=1) in vec3 a_normal;
 layout(location=2) in vec2 a_uv;
 layout(location=3) in vec3 a_color;
+${f.TANGENT ? "layout(location=10) in vec4 a_tangent;" : ""}
 ${f.INSTANCED ? `layout(location=4) in vec4 a_i0;
 layout(location=5) in vec4 a_i1;
 layout(location=6) in vec4 a_i2;
@@ -2405,7 +2567,7 @@ uniform mat3 u_normalMat;
 uniform float u_time;
 uniform float u_spin;
 ${f.SHADOW_RECV && !f.CSM ? "uniform mat4 u_shadowMat; uniform float u_normalBias; out vec4 v_shadow;" : ""}
-${f.DEPTH_ONLY ? "" : "out vec3 v_normal; out vec3 v_world; out vec2 v_uv; out vec3 v_color;"}
+${f.DEPTH_ONLY ? "" : "out vec3 v_normal; out vec3 v_world; out vec2 v_uv; out vec3 v_color;" + (f.TANGENT ? " out vec4 v_tangent;" : "")}
 void main(){
   vec3 lp = a_position;
 ${f.MORPH ? `  { vec4 w0 = u_model * vec4(lp, 1.0); float mt = smoothstep(u_morph.x, u_morph.y, length(w0.xz - u_morphCam.xz)); lp.y += a_morph * mt; }` : ""}
@@ -2424,7 +2586,8 @@ ${f.INSTANCED ? `  mat4 im = mat4(a_i0, a_i1, a_i2, a_i3);
 ${f.DEPTH_ONLY ? "" : `  v_world = wp.xyz;
   v_normal = wn;
   v_uv = a_uv;
-  v_color = ${f.INSTANCED ? f.VCOLOR ? "a_icolor.rgb * a_color" : "a_icolor.rgb" : f.VCOLOR ? "a_color" : "vec3(1.0)"};`}
+  v_color = ${f.INSTANCED ? f.VCOLOR ? "a_icolor.rgb * a_color" : "a_icolor.rgb" : f.VCOLOR ? "a_color" : "vec3(1.0)"};
+${f.TANGENT ? `  v_tangent = vec4(${f.INSTANCED ? "mat3(u_model) * (mat3(im) * a_tangent.xyz)" : "u_normalMat * a_tangent.xyz"}, a_tangent.w);` : ""}`}
 ${f.SHADOW_RECV && !f.CSM ? "  v_shadow = u_shadowMat * vec4(wp.xyz + normalize(wn) * u_normalBias, 1.0);" : ""}
 }`;
 }
@@ -2434,41 +2597,119 @@ precision highp float;
 out vec4 outColor;
 void main(){ outColor = vec4(1.0); }`;
   return `#version 300 es
+${f.TANGENT ? "#define USE_TANGENT" : ""}
 precision highp float;
 precision highp sampler2DShadow;
 in vec3 v_normal; in vec3 v_world; in vec2 v_uv; in vec3 v_color;
+${f.TANGENT ? "in vec4 v_tangent;" : ""}
 out vec4 outColor;
 uniform vec3 u_color; uniform float u_opacity; uniform vec3 u_emissive;
 uniform float u_specular; uniform float u_shininess; uniform float u_alphaTest;
+${f.SURFACE ? `uniform float u_timeF; uniform int u_surfType; uniform vec4 u_surfA; uniform vec4 u_surfB; uniform vec4 u_surfC;
+uniform vec3 u_surfColor; uniform vec3 u_surfColor2; uniform vec2 u_screenSize;
+uniform sampler2D u_sceneColor; uniform sampler2D u_reflectTex; uniform int u_hasSceneColor; uniform int u_hasReflect;
+uniform vec4 u_ripples[8];
+float surfHash(vec2 p){ return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+float surfNoise(vec2 p){ vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
+  return mix(mix(surfHash(i), surfHash(i + vec2(1,0)), f.x), mix(surfHash(i + vec2(0,1)), surfHash(i + vec2(1,1)), f.x), f.y); }` : ""}
 uniform vec3 u_ambient; uniform vec3 u_cam;
 ${f.FOG ? "uniform vec3 u_fogColor; uniform vec2 u_fogRange; uniform float u_fogDensity; uniform float u_fogHeightFalloff; uniform float u_fogBaseHeight;" : ""}
 ${f.FADE ? `uniform float u_fade; uniform float u_fadeOut;
 float bayer4(vec2 p){ ivec2 q = ivec2(mod(p, 4.0)); int i = q.x + q.y * 4; float m[16] = float[16](0.0,8.0,2.0,10.0, 12.0,4.0,14.0,6.0, 3.0,11.0,1.0,9.0, 15.0,7.0,13.0,5.0); return (m[i] + 0.5) / 16.0; }` : ""}
 uniform int u_numDir; uniform vec3 u_dirDir[${MAX_DIR}]; uniform vec3 u_dirColor[${MAX_DIR}];
 uniform int u_numPoint; uniform vec3 u_pointPos[${MAX_POINT}]; uniform vec4 u_pointColor[${MAX_POINT}];
+${f.SPOT ? `uniform int u_numSpot; uniform vec4 u_spotPos[${MAX_SPOT}]; uniform vec4 u_spotDir[${MAX_SPOT}]; uniform vec4 u_spotColor[${MAX_SPOT}]; uniform vec4 u_spotParam[${MAX_SPOT}];` : ""}
+${f.LSHADOW ? `precision highp sampler2DShadow;
+uniform sampler2DShadow u_localMap; uniform mat4 u_localMats[${MAX_SHADOW_POINT * 6 + MAX_SHADOW_SPOT}]; uniform float u_pointShadow[${MAX_POINT}]; uniform float u_localSoft; uniform float u_localDark; uniform float u_localTile;
+float localShadow(int tile, vec3 P, float bias){
+  vec4 sp = u_localMats[tile] * vec4(P, 1.0); if (sp.w <= 0.0) return 1.0;
+  vec3 sc = sp.xyz / sp.w; if (sc.z > 1.0) return 1.0;
+  float n = float(${LOCAL_TILES}); vec2 origin = vec2(float(tile % ${LOCAL_TILES}), float(tile / ${LOCAL_TILES})) / n;
+  float px = 1.0 / (u_localTile * n); vec2 lo = origin + px * 0.5, hi = origin + 1.0 / n - px * 0.5;
+  vec2 uv = origin + sc.xy / n; float s = 0.0;
+  for (int x = -2; x <= 2; x++) for (int y = -2; y <= 2; y++) s += texture(u_localMap, vec3(clamp(uv + vec2(float(x), float(y)) * 0.5 * u_localSoft * px, lo, hi), sc.z - bias));
+  return mix(1.0, s / 25.0, u_localDark);
+}
+int cubeFace(vec3 d){ vec3 a = abs(d); if (a.x >= a.y && a.x >= a.z) return d.x > 0.0 ? 0 : 1; if (a.y >= a.z) return d.y > 0.0 ? 2 : 3; return d.z > 0.0 ? 4 : 5; }` : ""}
+${f.SUNDISC ? "uniform vec3 u_sunDir; uniform vec3 u_sunTint; uniform vec4 u_sunParam;" : ""}
 ${f.MAP ? "uniform sampler2D u_map;" : ""}
+${f.NORMALMAP ? "uniform sampler2D u_normalMap; uniform float u_normalScale;" : ""}
+${f.PBR ? "uniform float u_metallic; uniform float u_roughness; const float PI = 3.14159265359;" : ""}
 ${f.SHADOW_RECV && f.CSM ? `precision highp sampler2DArrayShadow;
-uniform sampler2DArrayShadow u_shadowMap; uniform mat4 u_shadowMats[4]; uniform vec4 u_cascadeSplits; uniform vec4 u_cascadeScale; uniform int u_numCascades; uniform float u_shadowTexel; uniform float u_shadowBias; uniform float u_normalBias;
+uniform sampler2DArrayShadow u_shadowMap; uniform mat4 u_shadowMats[4]; uniform vec4 u_cascadeSplits; uniform vec4 u_cascadeScale; uniform vec4 u_cascadeDepth; uniform int u_numCascades; uniform float u_shadowTexel; uniform float u_shadowBias; uniform float u_normalBias; uniform float u_shadowSoft; uniform float u_shadowDark;
+float cascadeShadow(vec3 N, int ci){
+  float sc0 = u_cascadeScale[ci];
+  vec4 sp = u_shadowMats[ci] * vec4(v_world + N * u_normalBias * sc0 * max(1.0, u_shadowSoft), 1.0); vec3 sc = sp.xyz / sp.w;
+  if (sc.x < 0.0 || sc.x > 1.0 || sc.y < 0.0 || sc.y > 1.0 || sc.z > 1.0) return 1.0;
+${pcf("texture(u_shadowMap, vec4(sc.xy + o, float(ci), sc.z - u_shadowBias * u_cascadeDepth[ci]))")}
+  return s;
+}
 float shadowFactor(vec3 N){
   float dist = length(v_world - u_cam); int ci = u_numCascades - 1;
   for (int i = 0; i < 4; i++) { if (i >= u_numCascades - 1) break; if (dist < u_cascadeSplits[i]) { ci = i; break; } }
   float far = u_cascadeSplits[u_numCascades - 1]; if (dist >= far) return 1.0;
-  float sc0 = u_cascadeScale[ci];
-  vec4 sp = u_shadowMats[ci] * vec4(v_world + N * u_normalBias * sc0, 1.0); vec3 sc = sp.xyz / sp.w;
-  if (sc.x < 0.0 || sc.x > 1.0 || sc.y < 0.0 || sc.y > 1.0 || sc.z > 1.0) return 1.0;
-  float s = 0.0;
-  for (int x = -1; x <= 1; x++) for (int y = -1; y <= 1; y++)
-    s += texture(u_shadowMap, vec4(sc.xy + vec2(float(x), float(y)) * u_shadowTexel, float(ci), sc.z - u_shadowBias * sc0));
-  s /= 9.0; return mix(s, 1.0, smoothstep(far * 0.88, far, dist));
+  float v = cascadeShadow(N, ci);
+  if (ci < u_numCascades - 1) { float edge = u_cascadeSplits[ci]; float b = smoothstep(edge * 0.85, edge, dist); if (b > 0.0) v = mix(v, cascadeShadow(N, ci + 1), b); }
+  v = mix(v, 1.0, smoothstep(far * 0.88, far, dist));
+  return mix(1.0, v, u_shadowDark);
 }` : ""}
-${f.SHADOW_RECV && !f.CSM ? `uniform sampler2DShadow u_shadowMap; uniform float u_shadowTexel; uniform float u_shadowBias; in vec4 v_shadow;
+${f.SHADOW_RECV && !f.CSM ? `uniform sampler2DShadow u_shadowMap; uniform float u_shadowTexel; uniform float u_shadowBias; uniform float u_shadowSoft; uniform float u_shadowDark; in vec4 v_shadow;
 float shadowFactor(){
   vec3 sc = v_shadow.xyz / v_shadow.w;
   if (sc.x < 0.0 || sc.x > 1.0 || sc.y < 0.0 || sc.y > 1.0 || sc.z > 1.0) return 1.0;
-  float s = 0.0;
-  for (int x = -1; x <= 1; x++) for (int y = -1; y <= 1; y++)
-    s += texture(u_shadowMap, vec3(sc.xy + vec2(float(x), float(y)) * u_shadowTexel, sc.z - u_shadowBias));
-  return s / 9.0;
+${pcf("texture(u_shadowMap, vec3(sc.xy + o, sc.z - u_shadowBias))")}
+  return mix(1.0, s, u_shadowDark);
+}` : ""}
+${f.NORMALMAP ? `
+// \u63A5\u7DDA\u7A7A\u9593\u3078\u5909\u63DB\uFF08TANGENT \u5C5E\u6027\u304C\u3042\u308C\u3070\u305D\u308C\u3001\u7121\u3051\u308C\u3070\u753B\u9762\u5FAE\u5206\u304B\u3089 cotangent frame\uFF09
+vec3 perturbNormal(vec3 N) {
+  vec3 nm = texture(u_normalMap, v_uv).xyz * 2.0 - 1.0;
+  nm.xy *= u_normalScale;
+  if (length(nm) < 1e-4) return N;
+  vec3 T, B;
+#ifdef USE_TANGENT
+  T = normalize(v_tangent.xyz - N * dot(N, v_tangent.xyz));
+  B = cross(N, T) * v_tangent.w;
+#else
+  vec3 dp1 = dFdx(v_world), dp2 = dFdy(v_world);
+  vec2 duv1 = dFdx(v_uv), duv2 = dFdy(v_uv);
+  vec3 dp2perp = cross(dp2, N), dp1perp = cross(N, dp1);
+  T = dp2perp * duv1.x + dp1perp * duv2.x;
+  B = dp2perp * duv1.y + dp1perp * duv2.y;
+  float invmax = inversesqrt(max(dot(T, T), dot(B, B)) + 1e-12);
+  T *= invmax; B *= invmax;
+#endif
+  return normalize(mat3(T, B, N) * normalize(nm));
+}` : ""}
+${f.PBR ? `
+float D_GGX(float NoH, float a) { float a2 = a * a; float d = (NoH * a2 - NoH) * NoH + 1.0; return a2 / (PI * d * d + 1e-7); }
+float V_SmithGGXCorrelated(float NoV, float NoL, float a) { float a2 = a * a; float lv = NoL * sqrt(NoV * NoV * (1.0 - a2) + a2); float ll = NoV * sqrt(NoL * NoL * (1.0 - a2) + a2); return 0.5 / max(lv + ll, 1e-5); }
+vec3 F_Schlick(vec3 f0, float u) { return f0 + (vec3(1.0) - f0) * pow(1.0 - u, 5.0); }
+vec3 pbrLight(vec3 N, vec3 V, vec3 L, vec3 radiance, vec3 f0, vec3 diffCol, float a) {
+  vec3 H = normalize(V + L);
+  float NoL = max(dot(N, L), 0.0), NoV = max(dot(N, V), 1e-4), NoH = max(dot(N, H), 0.0), VoH = max(dot(V, H), 0.0);
+  vec3 F = F_Schlick(f0, VoH);
+  vec3 spec = D_GGX(NoH, a) * V_SmithGGXCorrelated(NoV, NoL, a) * F;
+  vec3 diff = diffCol / PI * (vec3(1.0) - F);
+  return (diff + spec) * radiance * NoL;
+}` : ""}
+${f.IBL ? `
+uniform sampler2D u_envMap; uniform vec3 u_envSh[9]; uniform float u_envIntensity; uniform float u_envMipCount;
+vec3 shEval(vec3 n) {
+  return u_envSh[0] * 0.282095
+    + u_envSh[1] * (0.488603 * n.y) + u_envSh[2] * (0.488603 * n.z) + u_envSh[3] * (0.488603 * n.x)
+    + u_envSh[4] * (1.092548 * n.x * n.y) + u_envSh[5] * (1.092548 * n.y * n.z) + u_envSh[6] * (0.315392 * (3.0 * n.z * n.z - 1.0))
+    + u_envSh[7] * (1.092548 * n.x * n.z) + u_envSh[8] * (0.546274 * (n.x * n.x - n.y * n.y));
+}
+vec2 envUV(vec3 d) { return vec2(atan(d.z, d.x) / 6.2831853 + 0.5, 1.0 - acos(clamp(d.y, -1.0, 1.0)) / 3.1415927); }
+vec3 envSample(vec3 d, float lod) { vec4 t = textureLod(u_envMap, envUV(d), lod); return t.rgb * (255.0 / 256.0) * exp2(t.a * 255.0 - 128.0); }
+vec3 envBRDF(vec3 f0, float rough, float NoV) {
+  const vec4 c0 = vec4(-1.0, -0.0275, -0.572, 0.022);
+  const vec4 c1 = vec4(1.0, 0.0425, 1.04, -0.04);
+  vec4 r = rough * c0 + c1;
+  float a004 = min(r.x * r.x, exp2(-9.28 * NoV)) * r.x + r.y;
+  vec2 AB = vec2(-1.04, 1.04) * a004 + r.zw;
+  return f0 * AB.x + AB.y;
 }` : ""}
 void main(){
   vec4 base = vec4(u_color * v_color, 1.0);
@@ -2476,30 +2717,358 @@ ${f.MAP ? "  base *= texture(u_map, v_uv);" : ""}
 ${f.FADE ? "  { float th = bayer4(gl_FragCoord.xy); if (u_fadeOut > 0.5 ? (th < u_fade) : (th >= u_fade)) discard; }" : ""}
   float alpha = u_opacity * base.a;
 ${f.ALPHATEST ? "  if (alpha < u_alphaTest) discard;" : ""}
+${f.SUNDISC ? `  { vec3 vd = normalize(v_world - u_cam); float ang = acos(clamp(dot(vd, u_sunDir), -1.0, 1.0)); float above = smoothstep(-0.008, 0.008, vd.y) * u_sunParam.w;
+    float disc = 1.0 - smoothstep(u_sunParam.x * 0.92, u_sunParam.x * 1.08, ang);
+    float halo = exp(-ang * ang / 0.0045) * 0.55 + exp(-ang * ang / 0.09) * 0.22;
+    base.rgb += u_sunTint * above * (disc * u_sunParam.z + halo * u_sunParam.y); }` : ""}
 ${f.UNLIT ? "  outColor = vec4(base.rgb + u_emissive, alpha);" : `  vec3 N = normalize(v_normal);
   if (!gl_FrontFacing) N = -N;
+${f.NORMALMAP ? "  N = perturbNormal(N);" : ""}
   vec3 V = normalize(u_cam - v_world);
+${f.PBR ? `  float a = max(0.04, u_roughness * u_roughness);
+  vec3 F0 = mix(vec3(0.04), base.rgb, u_metallic);
+  vec3 diffCol = base.rgb * (1.0 - u_metallic);
+  vec3 Lo = vec3(0.0);` : ""}
   vec3 light = u_ambient; vec3 spec = vec3(0.0);
   for (int i = 0; i < ${MAX_DIR}; i++) {
     if (i >= u_numDir) break;
     vec3 L = u_dirDir[i]; float nl = max(dot(N, L), 0.0);
     float sh = 1.0;
 ${f.SHADOW_RECV ? `    if (i == 0) sh = shadowFactor(${f.CSM ? "N" : ""});` : ""}
-    light += u_dirColor[i] * nl * sh;
-    if (nl > 0.0) spec += u_dirColor[i] * sh * pow(max(dot(N, normalize(L + V)), 0.0), u_shininess);
+${f.PBR ? "    Lo += pbrLight(N, V, L, u_dirColor[i] * sh, F0, diffCol, a);" : `    light += u_dirColor[i] * nl * sh;
+    if (nl > 0.0) spec += u_dirColor[i] * sh * pow(max(dot(N, normalize(L + V)), 0.0), u_shininess);`}
   }
   for (int i = 0; i < ${MAX_POINT}; i++) {
     if (i >= u_numPoint) break;
     vec3 d = u_pointPos[i] - v_world; float dist = length(d); vec3 L = d / max(dist, 1e-4);
     float w = clamp(1.0 - (dist * dist) / (u_pointColor[i].w * u_pointColor[i].w), 0.0, 1.0);
     float att = w * w; float nl = max(dot(N, L), 0.0);
-    light += u_pointColor[i].rgb * nl * att;
-    if (nl > 0.0) spec += u_pointColor[i].rgb * att * pow(max(dot(N, normalize(L + V)), 0.0), u_shininess);
+${f.LSHADOW ? `    if (u_pointShadow[i] >= 0.0 && att > 0.0) { vec3 P = v_world + N * (dist * 3.0 / u_localTile); att *= localShadow(int(u_pointShadow[i]) + cubeFace(P - u_pointPos[i]), P, 0.0006); }` : ""}
+${f.PBR ? "    Lo += pbrLight(N, V, L, u_pointColor[i].rgb * att, F0, diffCol, a);" : `    light += u_pointColor[i].rgb * nl * att;
+    if (nl > 0.0) spec += u_pointColor[i].rgb * att * pow(max(dot(N, normalize(L + V)), 0.0), u_shininess);`}
   }
-  outColor = vec4(base.rgb * light + spec * u_specular + u_emissive, alpha);`}
+${f.SPOT ? `  for (int i = 0; i < ${MAX_SPOT}; i++) {
+    if (i >= u_numSpot) break;
+    vec3 d = u_spotPos[i].xyz - v_world; float dist = length(d); vec3 L = d / max(dist, 1e-4);
+    float w = clamp(1.0 - (dist * dist) / (u_spotColor[i].w * u_spotColor[i].w), 0.0, 1.0);
+    float att = w * w * smoothstep(u_spotDir[i].w, u_spotParam[i].x, dot(-L, u_spotDir[i].xyz)); float nl = max(dot(N, L), 0.0);
+${f.LSHADOW ? `    if (u_spotParam[i].y >= 0.0 && att > 0.0) att *= localShadow(int(u_spotParam[i].y), v_world + N * (dist * 2.0 / u_localTile), u_spotParam[i].z);` : ""}
+${f.PBR ? "    Lo += pbrLight(N, V, L, u_spotColor[i].rgb * att, F0, diffCol, a);" : `    light += u_spotColor[i].rgb * nl * att;
+    if (nl > 0.0) spec += u_spotColor[i].rgb * att * pow(max(dot(N, normalize(L + V)), 0.0), u_shininess);`}
+  }` : ""}
+${f.IBL ? "  { vec3 irr = max(shEval(N), vec3(0.0)) * u_envIntensity; Lo += diffCol / PI * irr; vec3 R = reflect(-V, N); vec3 pre = envSample(R, u_roughness * (u_envMipCount - 1.0)) * u_envIntensity; Lo += pre * envBRDF(F0, u_roughness, max(dot(N, V), 1e-4)); }" : ""}
+${f.PBR ? f.IBL ? "  outColor = vec4(Lo + base.rgb * u_ambient + u_emissive, alpha);" : `  { vec3 R = reflect(-V, N);
+    vec3 sunD = u_numDir > 0 ? normalize(u_dirDir[0]) : normalize(vec3(0.4, 0.8, 0.3));
+    vec3 sunC = u_numDir > 0 ? u_dirColor[0] : vec3(0.0);
+    float horizon = clamp(R.y * 0.5 + 0.5, 0.0, 1.0);
+    vec3 skyEnv = mix(u_ambient * 0.55, u_ambient * 1.9 + sunC * 0.35, pow(horizon, 1.6));
+    skyEnv += sunC * pow(max(dot(R, sunD), 0.0), 24.0) * 0.9;
+    skyEnv = mix(skyEnv, u_ambient * 1.1, clamp(u_roughness, 0.0, 1.0) * 0.75);
+    float envF = pow(1.0 - max(dot(N, V), 0.0), 5.0);
+    vec3 envCol = skyEnv * (F0 + (vec3(1.0) - F0) * envF) * (0.35 + 0.65 * u_metallic + 0.25 * (1.0 - u_roughness));
+    outColor = vec4(Lo + envCol + base.rgb * u_ambient * (1.0 - u_metallic * 0.7) + u_emissive, alpha); }` : "  outColor = vec4(base.rgb * light + spec * u_specular + u_emissive, alpha);"}`}
+${f.SURFACE ? `  {
+    vec3 Vv = normalize(u_cam - v_world);
+    vec3 Nn = normalize(v_normal); if (!gl_FrontFacing) Nn = -Nn;
+    vec2 suv = gl_FragCoord.xy / max(u_screenSize, vec2(1.0));
+    vec3 sunDir = u_numDir > 0 ? normalize(u_dirDir[0]) : normalize(vec3(0.4, 0.8, 0.3));
+    vec3 sunCol = u_numDir > 0 ? u_dirColor[0] : vec3(1.0, 0.9, 0.75);
+    if (u_surfType == 1) {
+      // \u6C34: u_surfA=(\u53CD\u5C04,\u5C48\u6298,\u6CD5\u7DDA\u5F37\u3055,\u6CD5\u7DDA\u7D30\u304B\u3055) B=(\u6D41\u308C\u901F\u3055,\u5411\u304Drad,\u6DF1\u3055\u8DDD\u96E2,\u6CE1\u5E45) C=(\u6CE1\u5F37\u3055,\u30B3\u30FC\u30B9\u30C6\u30A3\u30AF\u30B9\u4EE3\u66FF,\u592A\u967D\u304D\u3089\u3081\u304D,\u30B5\u30A4\u30BA)
+      vec2 flow = vec2(cos(u_surfB.y), sin(u_surfB.y)) * u_timeF * u_surfB.x;
+      vec2 p1 = v_world.xz * (0.55 * u_surfA.w) + flow;
+      vec2 p2 = v_world.xz * (1.7 * u_surfA.w) - flow * 1.6;
+      float e = 0.35;
+      float h0 = surfNoise(p1) + 0.55 * surfNoise(p2);
+      float hx = surfNoise(p1 + vec2(e,0)) + 0.55 * surfNoise(p2 + vec2(e,0));
+      float hz = surfNoise(p1 + vec2(0,e)) + 0.55 * surfNoise(p2 + vec2(0,e));
+      vec2 grad = vec2(hx - h0, hz - h0) / e;
+      for (int i = 0; i < 8; i++) {
+        vec4 rp = u_ripples[i]; if (rp.w <= 0.0) continue;
+        vec2 dv = v_world.xz - rp.xy; float d = length(dv); float radius = rp.w * (0.25 + rp.z);
+        float ring = exp(-pow((d - radius) * 3.0, 2.0)) * (1.0 - rp.z);
+        grad += (d > 0.001 ? dv / d : vec2(0.0)) * ring * sin((d - radius) * 18.0 - rp.z * 12.0) * 0.6;
+      }
+      { vec2 p3 = v_world.xz * (4.6 * u_surfA.w) + flow * 2.7; float e3 = 0.18;
+        grad += vec2(surfNoise(p3 + vec2(e3,0)) - surfNoise(p3), surfNoise(p3 + vec2(0,e3)) - surfNoise(p3)) / e3 * 0.45; }
+      vec3 Nw = normalize(vec3(-grad.x * u_surfA.z * 0.85, 1.0, -grad.y * u_surfA.z * 0.85));
+      float fres = 0.02 + 0.98 * pow(1.0 - max(dot(Nw, Vv), 0.0), 5.0);
+      vec3 R = reflect(-Vv, Nw);
+      vec3 skyRef = mix(u_surfColor2 * 0.45, u_surfColor2 * 1.25, clamp(R.y * 0.5 + 0.5, 0.0, 1.0));
+      vec3 refl = skyRef;
+      if (u_hasReflect == 1) refl = texture(u_reflectTex, clamp(suv + grad * 0.02 * u_surfA.z, 0.001, 0.999)).rgb * 1.12;
+      float shore = min(min(v_uv.x, 1.0 - v_uv.x), min(v_uv.y, 1.0 - v_uv.y)) * u_surfC.w;
+      float depthT = 1.0 - exp(-shore / max(u_surfB.z, 0.05));
+      vec3 body = mix(mix(u_surfColor2, u_surfColor, 0.55), u_surfColor * 0.72, depthT);
+      vec3 refr = body;
+      if (u_hasSceneColor == 1) {
+        vec3 sceneCol = texture(u_sceneColor, clamp(suv + grad * 0.03 * u_surfA.y, 0.001, 0.999)).rgb;
+        float ca = pow(clamp(0.5 + (sin(v_world.x * 2.1 + u_timeF * 1.3) + sin(v_world.z * 1.7 - u_timeF * 1.1) + sin((v_world.x + v_world.z) * 1.3 + u_timeF * 0.7)) / 6.0, 0.0, 1.0), 3.0);
+        refr = mix(sceneCol, body, 0.35 + 0.45 * depthT) + ca * u_surfC.y * 0.35;
+      }
+      float spec = pow(max(dot(R, sunDir), 0.0), 180.0) * 3.2 + pow(max(dot(R, sunDir), 0.0), 24.0) * 0.55;
+      vec3 col = mix(refr, refl, clamp(0.18 + fres * 1.7, 0.0, 1.0) * u_surfA.x);
+      col += sunCol * spec * u_surfC.z * u_surfA.x;
+      float foamBand = u_surfB.w > 0.001 ? clamp(1.0 - shore / u_surfB.w, 0.0, 1.0) : 0.0;
+      float foamTex = smoothstep(0.35, 0.85, surfNoise(v_world.xz * 3.0 + u_timeF * 0.35) + foamBand * 0.55);
+      col = mix(col, vec3(0.97), foamBand * foamTex * u_surfC.x);
+      outColor = vec4(col, clamp(alpha + fres * 0.25, 0.0, 1.0));
+    } else if (u_surfType == 2) {
+      // \u30AC\u30E9\u30B9: A=(\u5C48\u6298\u7387,\u539A\u307F,\u3059\u308A,\u6C34\u6EF4) B=(\u53CD\u5C04,\u5C48\u6298,\u8272\u6FC3\u3055,0)
+      vec2 dp = v_world.xy * 14.0 + v_world.zx * 9.0;
+      float drop = smoothstep(0.72, 0.95, surfNoise(dp)) * u_surfA.w;
+      vec2 grad = vec2(surfNoise(dp + vec2(0.4,0)) - surfNoise(dp), surfNoise(dp + vec2(0,0.4)) - surfNoise(dp)) * (0.25 + drop * 2.2);
+      vec2 off = (grad * 2.6 + vec2(0.35, 0.12)) * (u_surfA.x - 1.0) * max(u_surfA.y, 0.06) * u_surfB.y * 0.55;
+      vec3 refr = u_surfColor;
+      if (u_hasSceneColor == 1) {
+        vec2 buv = clamp(suv + off, 0.001, 0.999);
+        float br = u_surfA.z * 0.012;
+        vec3 acc = texture(u_sceneColor, buv).rgb * 0.25;
+        acc += texture(u_sceneColor, buv + vec2(br, 0.0)).rgb * 0.125;
+        acc += texture(u_sceneColor, buv - vec2(br, 0.0)).rgb * 0.125;
+        acc += texture(u_sceneColor, buv + vec2(0.0, br)).rgb * 0.125;
+        acc += texture(u_sceneColor, buv - vec2(0.0, br)).rgb * 0.125;
+        acc += texture(u_sceneColor, buv + vec2(br, br)).rgb * 0.0625;
+        acc += texture(u_sceneColor, buv - vec2(br, br)).rgb * 0.0625;
+        acc += texture(u_sceneColor, buv + vec2(br, -br)).rgb * 0.0625;
+        acc += texture(u_sceneColor, buv - vec2(br, -br)).rgb * 0.0625;
+        refr = acc;
+      }
+      float k = u_surfB.z * min(4.0, u_surfA.y * 8.0);
+      vec3 tintF = exp(-(vec3(1.0) - u_surfColor) * k);
+      float fres = 0.04 + 0.96 * pow(1.0 - max(dot(Nn, Vv), 0.0), 5.0);
+      vec3 R = reflect(-Vv, normalize(Nn + vec3(grad.x, grad.y, 0.0) * 0.35));
+      vec3 refl = mix(u_surfColor2 * 0.7, u_surfColor2, clamp(R.y * 0.5 + 0.5, 0.0, 1.0));
+      if (u_hasReflect == 1) refl = texture(u_reflectTex, clamp(suv + grad * 0.01, 0.001, 0.999)).rgb;
+      float spec = pow(max(dot(R, sunDir), 0.0), 300.0) * 1.8;
+      float edge = pow(1.0 - abs(dot(Nn, Vv)), 2.0);
+      float sheen = smoothstep(0.75, 1.0, sin((v_world.x + v_world.y) * 1.4)) * 0.10;
+      vec3 col = mix(refr * tintF, refl, clamp(0.10 + fres * 1.6, 0.0, 1.0) * u_surfB.x) + sunCol * spec * u_surfB.x + edge * vec3(0.55, 0.75, 0.85) * 0.55 + sheen;
+      col += drop * 0.18;
+      outColor = vec4(col, clamp(alpha + 0.18 + fres * 0.5 + drop * 0.2, 0.0, 1.0));
+    } else if (u_surfType == 3) {
+      // \u93E1: A=(\u5F37\u3055,0,0,0)
+      vec3 refl = u_surfColor2;
+      if (u_hasReflect == 1) refl = texture(u_reflectTex, clamp(suv, 0.001, 0.999)).rgb;
+      else { vec3 R = reflect(-Vv, Nn); refl = mix(u_surfColor2 * 0.65, u_surfColor2, clamp(R.y * 0.5 + 0.5, 0.0, 1.0)); }
+      float mfres = 0.03 + 0.97 * pow(1.0 - max(dot(Nn, Vv), 0.0), 5.0);
+      vec3 mcol = refl * u_surfColor * 1.18 + mfres * vec3(0.10, 0.13, 0.16);
+      outColor = vec4(mix(u_surfColor, mcol, u_surfA.x), alpha);
+    }
+  }` : ""}
 ${f.FOG ? "  { float dist=length(v_world-u_cam); float linearFog=clamp((u_fogRange.y-dist)/max(0.001,u_fogRange.y-u_fogRange.x),0.0,1.0); float avgHeight=(v_world.y+u_cam.y)*0.5; float heightDensity=u_fogDensity*exp(clamp(-u_fogHeightFalloff*(avgHeight-u_fogBaseHeight),-20.0,20.0)); float expFog=exp(-heightDensity*dist); float fog=min(linearFog,expFog); outColor.rgb=mix(u_fogColor,outColor.rgb,fog); }" : ""}
 }`;
 }
+
+// src/transparent.js
+var clamp01 = (v) => Math.max(0, Math.min(1, Number.isFinite(v) ? v : 0));
+var clampRange = (v, lo, hi, d) => Number.isFinite(v) ? Math.max(lo, Math.min(hi, v)) : d;
+function fresnelSchlick(cosTheta, f0 = 0.02) {
+  const c = clamp01(cosTheta), f = clamp01(f0);
+  return f + (1 - f) * Math.pow(1 - c, 5);
+}
+function reflectionMatrix(point, normal) {
+  const l = Math.hypot(normal[0], normal[1], normal[2]) || 1;
+  const n = [normal[0] / l, normal[1] / l, normal[2] / l];
+  const d = n[0] * point[0] + n[1] * point[1] + n[2] * point[2];
+  const m = new Float64Array(16);
+  for (let c = 0; c < 3; c++) for (let r = 0; r < 3; r++) m[c * 4 + r] = (r === c ? 1 : 0) - 2 * n[r] * n[c];
+  m[12] = 2 * d * n[0];
+  m[13] = 2 * d * n[1];
+  m[14] = 2 * d * n[2];
+  m[15] = 1;
+  return m;
+}
+function reflectPoint(point, planePoint, normal) {
+  const l = Math.hypot(normal[0], normal[1], normal[2]) || 1;
+  const n = [normal[0] / l, normal[1] / l, normal[2] / l];
+  const d = (point[0] - planePoint[0]) * n[0] + (point[1] - planePoint[1]) * n[1] + (point[2] - planePoint[2]) * n[2];
+  return [point[0] - 2 * d * n[0], point[1] - 2 * d * n[1], point[2] - 2 * d * n[2]];
+}
+function reflectDirection(dir, normal) {
+  const l = Math.hypot(normal[0], normal[1], normal[2]) || 1;
+  const n = [normal[0] / l, normal[1] / l, normal[2] / l];
+  const d = dir[0] * n[0] + dir[1] * n[1] + dir[2] * n[2];
+  return [dir[0] - 2 * d * n[0], dir[1] - 2 * d * n[1], dir[2] - 2 * d * n[2]];
+}
+function sortTransparent(objects, cam) {
+  for (const o of objects) {
+    let cx, cy, cz;
+    if (o.wmin && o.wmax && Number.isFinite(o.wmin[0])) {
+      cx = (o.wmin[0] + o.wmax[0]) / 2;
+      cy = (o.wmin[1] + o.wmax[1]) / 2;
+      cz = (o.wmin[2] + o.wmax[2]) / 2;
+    } else {
+      const w = o._world || [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1];
+      cx = w[12];
+      cy = w[13];
+      cz = w[14];
+    }
+    o._sortKey = Math.hypot(cx - cam[0], cy - cam[1], cz - cam[2]);
+  }
+  return objects.sort((a, b) => (a.renderOrder || 0) - (b.renderOrder || 0) || b._sortKey - a._sortKey);
+}
+var TRANSPARENT_MODES = Object.freeze({ status: "IMPLEMENTED", sorting: "renderOrder then bounds-center distance (far to near)", depthWrite: "surface materials default depthWrite=false" });
+
+// src/camera-finish.js
+var ANTIALIAS_MODES = Object.freeze(["fxaa", "msaa", "both"]);
+var COLOR_GRADE_PRESET_NAMES = Object.freeze(["custom", "natural", "warm", "cool", "vivid", "mono"]);
+var COLOR_GRADE_PRESETS = Object.freeze({
+  natural: Object.freeze({ saturation: 1.05, contrast: 1.03, temperature: 0.05, tint: 0 }),
+  warm: Object.freeze({ saturation: 1.08, contrast: 1.02, temperature: 0.35, tint: 0.05 }),
+  cool: Object.freeze({ saturation: 0.95, contrast: 1.04, temperature: -0.35, tint: -0.05 }),
+  vivid: Object.freeze({ saturation: 1.35, contrast: 1.12, temperature: 0.1, tint: 0 }),
+  mono: Object.freeze({ saturation: 0, contrast: 1.08, temperature: 0, tint: 0 })
+});
+var DEFAULT_ANTIALIAS_SETTINGS = Object.freeze({ enabled: false, mode: "fxaa", samples: 4, strength: 1 });
+var DEFAULT_DEPTH_OF_FIELD_SETTINGS = Object.freeze({ enabled: false, focusDistance: 10, focusRange: 6, aperture: 2.8, focalLength: 35, maxBlur: 12 });
+var DEFAULT_MOTION_BLUR_SETTINGS = Object.freeze({ enabled: false, strength: 0.5, shutter: 0.5, samples: 12 });
+var DEFAULT_VIGNETTE_SETTINGS = Object.freeze({ enabled: false, strength: 0.35, radius: 0.75, softness: 0.45 });
+var DEFAULT_COLOR_GRADE_SETTINGS = Object.freeze({ enabled: false, preset: "custom", saturation: 1, contrast: 1, temperature: 0, tint: 0 });
+var DEFAULT_BLOOM_FINISH_SETTINGS = Object.freeze({ softKnee: 0, radius: 1 });
+var CAMERA_FINISH_DEFAULTS = Object.freeze({
+  antialias: DEFAULT_ANTIALIAS_SETTINGS,
+  depthOfField: DEFAULT_DEPTH_OF_FIELD_SETTINGS,
+  motionBlur: DEFAULT_MOTION_BLUR_SETTINGS,
+  vignette: DEFAULT_VIGNETTE_SETTINGS,
+  colorGrade: DEFAULT_COLOR_GRADE_SETTINGS
+});
+var bool = (v, d) => v === void 0 ? d : !!v;
+var intRange = (v, lo, hi, d) => Math.round(clampRange(v, lo, hi, d));
+function normalizeAntialiasSettings(o = {}) {
+  const d = DEFAULT_ANTIALIAS_SETTINGS;
+  return {
+    enabled: bool(o.enabled, d.enabled),
+    mode: ANTIALIAS_MODES.includes(o.mode) ? o.mode : d.mode,
+    samples: intRange(o.samples, 2, 8, d.samples),
+    strength: clampRange(o.strength, 0, 1, d.strength)
+  };
+}
+function normalizeDepthOfFieldSettings(o = {}) {
+  const d = DEFAULT_DEPTH_OF_FIELD_SETTINGS;
+  return {
+    enabled: bool(o.enabled, d.enabled),
+    focusDistance: clampRange(o.focusDistance, 0.1, 500, d.focusDistance),
+    focusRange: clampRange(o.focusRange, 0.1, 200, d.focusRange),
+    aperture: clampRange(o.aperture, 0.7, 22, d.aperture),
+    focalLength: clampRange(o.focalLength, 8, 200, d.focalLength),
+    maxBlur: clampRange(o.maxBlur, 0, 32, d.maxBlur)
+  };
+}
+function normalizeMotionBlurSettings(o = {}) {
+  const d = DEFAULT_MOTION_BLUR_SETTINGS;
+  return {
+    enabled: bool(o.enabled, d.enabled),
+    strength: clampRange(o.strength, 0, 2, d.strength),
+    shutter: clampRange(o.shutter, 0, 1, d.shutter),
+    samples: intRange(o.samples, 4, 24, d.samples)
+  };
+}
+function normalizeVignetteSettings(o = {}) {
+  const d = DEFAULT_VIGNETTE_SETTINGS;
+  return {
+    enabled: bool(o.enabled, d.enabled),
+    strength: clampRange(o.strength, 0, 1, d.strength),
+    radius: clampRange(o.radius, 0, 1.5, d.radius),
+    softness: clampRange(o.softness, 0.01, 1, d.softness)
+  };
+}
+function normalizeColorGradeSettings(o = {}) {
+  const d = DEFAULT_COLOR_GRADE_SETTINGS;
+  return {
+    enabled: bool(o.enabled, d.enabled),
+    preset: COLOR_GRADE_PRESET_NAMES.includes(o.preset) ? o.preset : d.preset,
+    saturation: clampRange(o.saturation, 0, 2, d.saturation),
+    contrast: clampRange(o.contrast, 0, 2, d.contrast),
+    temperature: clampRange(o.temperature, -1, 1, d.temperature),
+    tint: clampRange(o.tint, -1, 1, d.tint)
+  };
+}
+function normalizeBloomFinishSettings(o = {}) {
+  const d = DEFAULT_BLOOM_FINISH_SETTINGS;
+  return {
+    softKnee: clampRange(o.softKnee, 0, 1, d.softKnee),
+    radius: clampRange(o.radius, 0.25, 4, d.radius)
+  };
+}
+function normalizeCameraFinishSettings(o = {}) {
+  return {
+    antialias: normalizeAntialiasSettings(o.antialias || {}),
+    depthOfField: normalizeDepthOfFieldSettings(o.depthOfField || {}),
+    motionBlur: normalizeMotionBlurSettings(o.motionBlur || {}),
+    vignette: normalizeVignetteSettings(o.vignette || {}),
+    colorGrade: normalizeColorGradeSettings(o.colorGrade || {})
+  };
+}
+function resolveColorGrade(settings = {}) {
+  const s = normalizeColorGradeSettings(settings);
+  if (s.preset !== "custom") return { ...COLOR_GRADE_PRESETS[s.preset] };
+  return { saturation: s.saturation, contrast: s.contrast, temperature: s.temperature, tint: s.tint };
+}
+function circleOfConfusionPx(depth, settings = {}) {
+  const s = normalizeDepthOfFieldSettings(settings);
+  if (!Number.isFinite(depth) || depth <= 0) return s.maxBlur;
+  const excess = Math.max(0, Math.abs(depth - s.focusDistance) - s.focusRange / 2);
+  if (excess === 0) return 0;
+  const strength = 2.8 / s.aperture * (s.focalLength / 35);
+  const rel = excess / Math.max(depth, s.focusDistance);
+  return s.maxBlur * Math.min(1, rel * 2 * strength);
+}
+var clamp012 = (v) => Math.max(0, Math.min(1, v));
+function colorGradeRGB(rgb, settings = {}) {
+  const g = resolveColorGrade(settings);
+  const gains = [
+    (1 + 0.15 * g.temperature) * (1 + 0.08 * g.tint),
+    (1 + 0.03 * g.temperature) * (1 - 0.1 * g.tint),
+    (1 - 0.15 * g.temperature) * (1 + 0.08 * g.tint)
+  ];
+  const c = [rgb[0] * gains[0], rgb[1] * gains[1], rgb[2] * gains[2]].map((v) => (v - 0.5) * g.contrast + 0.5);
+  const l = c[0] * 0.2126 + c[1] * 0.7152 + c[2] * 0.0722;
+  return c.map((v) => clamp012(l + (v - l) * g.saturation));
+}
+function vignetteFactor(uv, settings = {}, aspect = 1) {
+  const s = normalizeVignetteSettings(settings);
+  const a = Number.isFinite(aspect) && aspect > 0 ? aspect : 1;
+  const px = (uv[0] - 0.5) * 2 * a, py = (uv[1] - 0.5) * 2;
+  const dist = Math.hypot(px, py) / Math.hypot(a, 1) * Math.SQRT2;
+  const t = clamp012((dist - s.radius) / Math.max(s.softness, 1e-4));
+  return 1 - s.strength * (t * t * (3 - 2 * t));
+}
+function transformVec4(m, x, y, z, w) {
+  return [
+    m[0] * x + m[4] * y + m[8] * z + m[12] * w,
+    m[1] * x + m[5] * y + m[9] * z + m[13] * w,
+    m[2] * x + m[6] * y + m[10] * z + m[14] * w,
+    m[3] * x + m[7] * y + m[11] * z + m[15] * w
+  ];
+}
+function motionBlurVelocity(uv, depth, prevViewProjection, inverseViewProjection, settings) {
+  if (!prevViewProjection || !inverseViewProjection) return [0, 0];
+  const ndc = [uv[0] * 2 - 1, uv[1] * 2 - 1, clamp012(Number.isFinite(depth) ? depth : 1) * 2 - 1];
+  const world = transformVec4(inverseViewProjection, ndc[0], ndc[1], ndc[2], 1);
+  if (!world[3]) return [0, 0];
+  const prev = transformVec4(prevViewProjection, world[0] / world[3], world[1] / world[3], world[2] / world[3], 1);
+  if (!prev[3]) return [0, 0];
+  let vx = uv[0] - (prev[0] / prev[3] * 0.5 + 0.5);
+  let vy = uv[1] - (prev[1] / prev[3] * 0.5 + 0.5);
+  if (settings) {
+    const s = normalizeMotionBlurSettings(settings);
+    vx *= s.strength * s.shutter;
+    vy *= s.strength * s.shutter;
+  }
+  return [vx, vy];
+}
+var CAMERA_FINISH_STATUS = Object.freeze({
+  fxaa: "PARTIAL (luminance-edge blur on HDR values before tonemap; approximation, not full FXAA 3.11)",
+  msaa: "PARTIAL (multisample render target resolve; sample count capped by MAX_SAMPLES and context antialias option)",
+  depthOfField: "PARTIAL (depth-texture gather; foreground bleed is incomplete, no bokeh shape)",
+  motionBlur: "PARTIAL (camera motion only via previous view-projection; no per-object velocity buffer)",
+  vignette: "IMPLEMENTED",
+  colorGrade: "IMPLEMENTED (applied after tonemap)",
+  bloomSoftKneeRadius: "IMPLEMENTED (softKnee 0 / radius 1 reproduce previous bloom)",
+  objectVelocityBuffer: "NOT IMPLEMENTED",
+  realGpuRendering: "NOT VERIFIED"
+});
 
 // src/renderer.js
 var WRAP = (g) => ({ repeat: g.REPEAT, clamp: g.CLAMP_TO_EDGE, mirror: g.MIRRORED_REPEAT });
@@ -2518,7 +3087,7 @@ var WebGL2Renderer = class extends RendererBackend {
     this.canvas = canvas;
     this.opts = opts;
     const gl = canvas.getContext("webgl2", { antialias: opts.antialias !== false, alpha: false, powerPreference: opts.powerPreference || "high-performance", stencil: false, preserveDrawingBuffer: !!opts.preserveDrawingBuffer });
-    if (!gl) throw new MassiveEngineError("WebGL 2 \u3092\u5229\u7528\u3067\u304D\u307E\u305B\u3093\uFF08\u30D6\u30E9\u30A6\u30B6/\u7AEF\u672B\u304C\u975E\u5BFE\u5FDC\u3001\u307E\u305F\u306F\u30AD\u30E3\u30F3\u30D0\u30B9\u304C\u5225\u30B3\u30F3\u30C6\u30AD\u30B9\u30C8\u3067\u4F7F\u7528\u6E08\u307F\uFF09\u3002", "E_WEBGL2_UNAVAILABLE");
+    if (!gl) throw new MassiveEngineError2("WebGL 2 \u3092\u5229\u7528\u3067\u304D\u307E\u305B\u3093\uFF08\u30D6\u30E9\u30A6\u30B6/\u7AEF\u672B\u304C\u975E\u5BFE\u5FDC\u3001\u307E\u305F\u306F\u30AD\u30E3\u30F3\u30D0\u30B9\u304C\u5225\u30B3\u30F3\u30C6\u30AD\u30B9\u30C8\u3067\u4F7F\u7528\u6E08\u307F\uFF09\u3002", "E_WEBGL2_UNAVAILABLE");
     this.gl = gl;
     this.disposed = false;
     this.lost = false;
@@ -2536,7 +3105,7 @@ var WebGL2Renderer = class extends RendererBackend {
     const gl = this.gl;
     this.programs = /* @__PURE__ */ new Map();
     this._bytes = { geo: 0, tex: 0, inst: 0, shadow: 0 };
-    this._st = { prog: null, vao: null, depthTest: null, depthWrite: null, blend: null, additive: false, cull: null, tex0: null, tex1: null };
+    this._st = { prog: null, vao: null, depthTest: null, depthWrite: null, blend: null, additive: false, cull: null, tex0: null, tex1: null, tex2: null, tex3: null, tex4: null };
     gl.enable(gl.DEPTH_TEST);
     gl.depthFunc(gl.LEQUAL);
     gl.enable(gl.CULL_FACE);
@@ -2562,9 +3131,45 @@ var WebGL2Renderer = class extends RendererBackend {
     this._ambient = new Float32Array(3);
     this._nDir = 0;
     this._nPt = 0;
+    this._hdrExt = gl.getExtension("EXT_color_buffer_half_float") || gl.getExtension("EXT_color_buffer_float");
+    this.hdrSupported = !!this._hdrExt;
+    this.hdrFallbackReason = this.hdrSupported ? null : "EXT_color_buffer_half_float / EXT_color_buffer_float \u304C\u7121\u3044\u305F\u3081 RGBA16F \u3078\u63CF\u753B\u3067\u304D\u307E\u305B\u3093";
+    this.stats.hdr = "off";
+    this.stats.hdrReason = null;
     this._postTarget = null;
     this._postProgram = null;
     this._postVao = null;
+    this._postRevision = -1;
+    this._bloomA = null;
+    this._bloomB = null;
+    this._brightProgram = null;
+    this._blurProgram = null;
+    this._msaa = null;
+    this._aoA = null;
+    this._aoB = null;
+    this._aoProgram = null;
+    this._aoBlurProgram = null;
+    this._spotP = new Float32Array(MAX_SPOT * 4);
+    this._spotD = new Float32Array(MAX_SPOT * 4);
+    this._spotC = new Float32Array(MAX_SPOT * 4);
+    this._spotX = new Float32Array(MAX_SPOT * 4);
+    this._nSpot = 0;
+    this._pointShadow = new Float32Array(MAX_POINT).fill(-1);
+    this._localMats = new Float32Array((MAX_SHADOW_POINT * 6 + MAX_SHADOW_SPOT) * 16);
+    this._local = null;
+    this._localOn = false;
+    this._shadowSoft = 1;
+    this._shadowDark = 1;
+    this._lightWarnKey = "";
+    this.stats.lightWarnings = [];
+    this.stats.localShadows = 0;
+    this.stats.msaa = 0;
+    this.stats.ao = "off";
+    this.stats.antialias = "off";
+    this.stats.dof = "off";
+    this.stats.motionBlur = "off";
+    this._prevViewProjection = null;
+    this._invViewProjection = mat4.create();
   }
   /** コンテキスト消失時: すべてのGPUハンドルを無効化（CPU側データは保持）。 */
   handleContextLost() {
@@ -2596,7 +3201,7 @@ var WebGL2Renderer = class extends RendererBackend {
       if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) {
         const log = gl.getShaderInfoLog(s) || "";
         gl.deleteShader(s);
-        throw new MassiveEngineError("\u30B7\u30A7\u30FC\u30C0\u306E\u30B3\u30F3\u30D1\u30A4\u30EB\u306B\u5931\u6557 [" + key + "]: " + log, "E_SHADER");
+        throw new MassiveEngineError2("\u30B7\u30A7\u30FC\u30C0\u306E\u30B3\u30F3\u30D1\u30A4\u30EB\u306B\u5931\u6557 [" + key + "]: " + log, "E_SHADER");
       }
       return s;
     };
@@ -2610,7 +3215,7 @@ var WebGL2Renderer = class extends RendererBackend {
     if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) {
       const log = gl.getProgramInfoLog(prog) || "";
       gl.deleteProgram(prog);
-      throw new MassiveEngineError("\u30D7\u30ED\u30B0\u30E9\u30E0\u306E\u30EA\u30F3\u30AF\u306B\u5931\u6557 [" + key + "]: " + log, "E_SHADER");
+      throw new MassiveEngineError2("\u30D7\u30ED\u30B0\u30E9\u30E0\u306E\u30EA\u30F3\u30AF\u306B\u5931\u6557 [" + key + "]: " + log, "E_SHADER");
     }
     p = { program: prog, locs: {}, pass: -1, key, flags: f };
     this.programs.set(key, p);
@@ -2637,80 +3242,474 @@ var WebGL2Renderer = class extends RendererBackend {
       this._st.vao = v;
     }
   }
-  _ensurePostTarget(w, h) {
+  _ensurePostTarget(w, h, float = false) {
     const gl = this.gl;
     let t = this._postTarget;
-    if (t && t.w === w && t.h === h) return t;
+    if (t && t.w === w && t.h === h && t.float === float) return t;
+    this._freePostTarget();
+    const make = (isFloat) => {
+      const nt2 = { w, h, float: isFloat, fbo: gl.createFramebuffer(), tex: gl.createTexture(), depth: gl.createTexture() };
+      gl.activeTexture(gl.TEXTURE5);
+      gl.bindTexture(gl.TEXTURE_2D, nt2.tex);
+      if (isFloat) gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA16F, w, h, 0, gl.RGBA, gl.HALF_FLOAT, null);
+      else gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, w, h, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+      gl.bindTexture(gl.TEXTURE_2D, nt2.depth);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.DEPTH_COMPONENT24, w, h, 0, gl.DEPTH_COMPONENT, gl.UNSIGNED_INT, null);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, nt2.fbo);
+      gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, nt2.tex, 0);
+      gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.TEXTURE_2D, nt2.depth, 0);
+      const ok = gl.checkFramebufferStatus(gl.FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE;
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+      gl.bindTexture(gl.TEXTURE_2D, null);
+      this._invalidateTexState();
+      if (!ok) {
+        gl.deleteFramebuffer(nt2.fbo);
+        gl.deleteTexture(nt2.tex);
+        gl.deleteTexture(nt2.depth);
+        return null;
+      }
+      return nt2;
+    };
+    let nt = float ? make(true) : null;
+    if (float && !nt) {
+      this.hdrSupported = false;
+      if (!this.hdrFallbackReason) this.hdrFallbackReason = "RGBA16F framebuffer is not renderable (no EXT_color_buffer_float / half_float)";
+      nt = make(false);
+    }
+    if (!nt) nt = make(false);
+    if (!nt) throw new MassiveEngineError2("Post-process framebuffer is incomplete.", "E_POSTPROCESS_FBO");
+    this._postTarget = nt;
+    return nt;
+  }
+  _freePostTarget() {
+    const gl = this.gl, t = this._postTarget;
     if (t) {
       gl.deleteFramebuffer(t.fbo);
       gl.deleteTexture(t.tex);
-      gl.deleteRenderbuffer(t.depth);
+      gl.deleteTexture(t.depth);
+      this._postTarget = null;
     }
-    t = { w, h, fbo: gl.createFramebuffer(), tex: gl.createTexture(), depth: gl.createRenderbuffer() };
-    gl.bindTexture(gl.TEXTURE_2D, t.tex);
-    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, w, h, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
-    gl.bindRenderbuffer(gl.RENDERBUFFER, t.depth);
-    gl.renderbufferStorage(gl.RENDERBUFFER, gl.DEPTH_COMPONENT16, w, h);
-    gl.bindFramebuffer(gl.FRAMEBUFFER, t.fbo);
-    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, t.tex, 0);
-    gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.RENDERBUFFER, t.depth);
-    const ok = gl.checkFramebufferStatus(gl.FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE;
+    const m = this._msaa;
+    if (m) {
+      gl.deleteFramebuffer(m.fbo);
+      gl.deleteRenderbuffer(m.color);
+      gl.deleteRenderbuffer(m.depth);
+      this._msaa = null;
+    }
+  }
+  /**
+   * マルチサンプル描画先。HDR 経路の既定は従来どおり RGBA16F / 4サンプル。
+   * 段階5: antialias の MSAA 指定時は samples と format（RGBA16F / RGBA8）を受け取る。
+   * 作れない環境では null（MSAAなし。偽装しない）。
+   */
+  _ensureMsaa(w, h, wantSamples = 4, float = true) {
+    const gl = this.gl;
+    if (this.opts.antialias === false) return null;
+    const samples = Math.min(Math.max(2, Math.round(wantSamples) || 4), gl.getParameter(gl.MAX_SAMPLES) || 0);
+    if (this._msaa && this._msaa.w === w && this._msaa.h === h && this._msaa.samples === samples && this._msaa.float === float) return this._msaa.ok ? this._msaa : null;
+    const old = this._msaa;
+    if (old) {
+      gl.deleteFramebuffer(old.fbo);
+      gl.deleteRenderbuffer(old.color);
+      gl.deleteRenderbuffer(old.depth);
+    }
+    const m = this._msaa = { w, h, samples, float, ok: false, fbo: gl.createFramebuffer(), color: gl.createRenderbuffer(), depth: gl.createRenderbuffer() };
+    if (samples < 2) return null;
+    gl.bindRenderbuffer(gl.RENDERBUFFER, m.color);
+    gl.renderbufferStorageMultisample(gl.RENDERBUFFER, samples, float ? gl.RGBA16F : gl.RGBA8, w, h);
+    gl.bindRenderbuffer(gl.RENDERBUFFER, m.depth);
+    gl.renderbufferStorageMultisample(gl.RENDERBUFFER, samples, gl.DEPTH_COMPONENT24, w, h);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, m.fbo);
+    gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.RENDERBUFFER, m.color);
+    gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.RENDERBUFFER, m.depth);
+    m.ok = gl.checkFramebufferStatus(gl.FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE;
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
     gl.bindRenderbuffer(gl.RENDERBUFFER, null);
+    return m.ok ? m : null;
+  }
+  /** 深度だけから求める画面空間 AO（半解像度 + 深度を考慮したぼかし）。 */
+  _renderAO(depthTex, w, h, ao, camera) {
+    const gl = this.gl, w2 = Math.max(1, w >> 1), h2 = Math.max(1, h >> 1);
+    const A = this._ensureFxTarget("_aoA", w2, h2, false), B = this._ensureFxTarget("_aoB", w2, h2, false);
+    const common = `uniform sampler2D uDepth; uniform vec2 uResolution; uniform vec4 uCam;
+float viewZ(float d){ float n = uCam.x, f = uCam.y; return 2.0 * n * f / (f + n - (d * 2.0 - 1.0) * (f - n)); }
+vec3 viewPos(vec2 uv){ vec2 sz = vec2(textureSize(uDepth, 0)); uv = (floor(uv * sz) + 0.5) / sz; float z = viewZ(texture(uDepth, uv).r); return vec3((uv * 2.0 - 1.0) * vec2(uCam.z * uCam.w, uCam.z) * z, -z); }`;
+    const main = this._fullscreenProgram("_aoProgram", `#version 300 es
+precision highp float; precision highp sampler2D;
+${common}
+uniform float uRadius; uniform float uStrength; out vec4 outColor;
+void main(){ vec2 uv = gl_FragCoord.xy / uResolution; float d = texture(uDepth, uv).r; if (d >= 0.99999) { outColor = vec4(1.0); return; }
+  uv = (floor(uv * vec2(textureSize(uDepth, 0))) + 0.5) / vec2(textureSize(uDepth, 0)); vec3 P = viewPos(uv); vec2 t = 1.0 / vec2(textureSize(uDepth, 0));
+  vec3 r = viewPos(uv + vec2(t.x, 0.0)) - P, l = P - viewPos(uv - vec2(t.x, 0.0)), u = viewPos(uv + vec2(0.0, t.y)) - P, b = P - viewPos(uv - vec2(0.0, t.y));
+  vec3 N = normalize(cross(abs(r.z) < abs(l.z) ? r : l, abs(u.z) < abs(b.z) ? u : b));
+  float screenR = min(0.25, uRadius / (2.0 * uCam.z * -P.z));
+  float ang = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715)))) * 6.2831853, occ = 0.0;
+  for (int i = 0; i < 16; i++) { float k = (float(i) + 0.5) / 16.0, a = ang + float(i) * 2.399963;
+    vec2 o = vec2(cos(a) / uCam.w, sin(a)) * screenR * sqrt(k); vec3 v = viewPos(uv + o) - P; float len = length(v);
+    occ += max(dot(N, v / max(len, 1e-4)) - 0.12, 0.0) * (1.0 - smoothstep(uRadius * 0.6, uRadius * 1.6, len)); }
+  float fade = 1.0 - smoothstep(60.0, 140.0, -P.z);
+  outColor = vec4(vec3(clamp(1.0 - occ / 16.0 * 2.2 * uStrength * fade, 0.0, 1.0)), 1.0); }`);
+    const blur = this._fullscreenProgram("_aoBlurProgram", `#version 300 es
+precision highp float; precision highp sampler2D;
+${common}
+uniform sampler2D uSource; out vec4 outColor;
+void main(){ vec2 uv = gl_FragCoord.xy / uResolution; float z = viewZ(texture(uDepth, uv).r), s = 0.0, ws = 0.0;
+  for (int x = -2; x <= 1; x++) for (int y = -2; y <= 1; y++) { vec2 q = uv + (vec2(float(x), float(y)) + 0.5) / uResolution; float w = 1.0 / (1.0 + 30.0 * abs(viewZ(texture(uDepth, q).r) - z) / z); s += texture(uSource, q).r * w; ws += w; }
+  outColor = vec4(vec3(s / ws), 1.0); }`);
+    const cam = [camera.near, camera.far, Math.tan(camera.fov * Math.PI / 360), camera.aspect || 1];
+    gl.disable(gl.DEPTH_TEST);
+    gl.depthMask(false);
+    gl.disable(gl.BLEND);
+    gl.bindVertexArray(this._postVao);
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D, depthTex);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, A.fbo);
+    gl.viewport(0, 0, w2, h2);
+    gl.useProgram(main.p);
+    gl.uniform1i(main.u("uDepth"), 0);
+    gl.uniform2f(main.u("uResolution"), w2, h2);
+    gl.uniform4fv(main.u("uCam"), cam);
+    gl.uniform1f(main.u("uRadius"), ao.radius);
+    gl.uniform1f(main.u("uStrength"), ao.strength);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, B.fbo);
+    gl.useProgram(blur.p);
+    gl.uniform1i(blur.u("uDepth"), 0);
+    gl.uniform1i(blur.u("uSource"), 1);
+    gl.uniform2f(blur.u("uResolution"), w2, h2);
+    gl.uniform4fv(blur.u("uCam"), cam);
+    gl.activeTexture(gl.TEXTURE1);
+    gl.bindTexture(gl.TEXTURE_2D, A.tex);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
     gl.bindTexture(gl.TEXTURE_2D, null);
-    if (!ok) {
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D, null);
+    this._invalidateTexState();
+    return B.tex;
+  }
+  /** 追加のフルスクリーン用ターゲット（Bloom など）。 */
+  _ensureFxTarget(name, w, h, float = false) {
+    const gl = this.gl;
+    let t = this[name];
+    if (t && t.w === w && t.h === h && t.float === float) return t;
+    if (t) {
       gl.deleteFramebuffer(t.fbo);
       gl.deleteTexture(t.tex);
-      gl.deleteRenderbuffer(t.depth);
-      this._postTarget = null;
-      throw new MassiveEngineError("Post-process framebuffer is incomplete.", "E_POSTPROCESS_FBO");
     }
-    this._postTarget = t;
+    t = { w, h, float, fbo: gl.createFramebuffer(), tex: gl.createTexture() };
+    gl.activeTexture(gl.TEXTURE5);
+    gl.bindTexture(gl.TEXTURE_2D, t.tex);
+    if (float) gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA16F, w, h, 0, gl.RGBA, gl.HALF_FLOAT, null);
+    else gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, w, h, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, t.fbo);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, t.tex, 0);
+    const ok = gl.checkFramebufferStatus(gl.FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE;
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    gl.bindTexture(gl.TEXTURE_2D, null);
+    if (!ok) throw new MassiveEngineError2("Bloom framebuffer is incomplete.", "E_POSTPROCESS_FBO");
+    this[name] = t;
     return t;
   }
-  _postPass(pipeline, w, h) {
-    const gl = this.gl, t = this._postTarget;
-    const vs = `#version 300 es
+  _fullscreenProgram(key, fragSrc) {
+    if (this[key]) return this[key];
+    const gl = this.gl, vs = `#version 300 es
 void main(){vec2 p=vec2((gl_VertexID<<1)&2,gl_VertexID&2);gl_Position=vec4(p*2.0-1.0,0,1);}`;
-    const custom = [...pipeline.customShaders].filter(([, s]) => s.enabled), decl = [], body = [], bindings = [];
+    const compile = (type, src) => {
+      const s = gl.createShader(type);
+      gl.shaderSource(s, src);
+      gl.compileShader(s);
+      if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new MassiveEngineError2(gl.getShaderInfoLog(s) || "post shader compile failed", "E_SHADER");
+      return s;
+    };
+    const a = compile(gl.VERTEX_SHADER, vs), b = compile(gl.FRAGMENT_SHADER, fragSrc), p = gl.createProgram();
+    gl.attachShader(p, a);
+    gl.attachShader(p, b);
+    gl.linkProgram(p);
+    gl.deleteShader(a);
+    gl.deleteShader(b);
+    if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw new MassiveEngineError2(gl.getProgramInfoLog(p) || "post shader link failed", "E_SHADER");
+    this[key] = { p, locs: {}, u(n) {
+      if (!(n in this.locs)) this.locs[n] = gl.getUniformLocation(this.p, n);
+      return this.locs[n];
+    } };
+    return this[key];
+  }
+  /** 明部抽出 → ガウスぼかし（反復）→ 合成用テクスチャを返す。 */
+  _renderBloom(srcTex, w, h, bloom, hdr) {
+    const gl = this.gl, w2 = Math.max(1, w >> 1), h2 = Math.max(1, h >> 1);
+    const A = this._ensureFxTarget("_bloomA", w2, h2, hdr), B = this._ensureFxTarget("_bloomB", w2, h2, hdr);
+    const bright = this._fullscreenProgram("_brightProgram", `#version 300 es
+precision highp float;
+uniform sampler2D uSource; uniform vec2 uResolution; uniform float uThreshold; uniform float uIntensity; uniform float uSoftKnee;
+out vec4 outColor;
+void main(){ vec2 uv = gl_FragCoord.xy / uResolution; vec3 c = texture(uSource, uv).rgb; float l = max(c.r, max(c.g, c.b));
+  // \u6BB5\u968E5 softKnee: \u95BE\u5024\u306E\u524D\u5F8C softKnee*threshold \u306E\u5E45\u3067\u306A\u3081\u3089\u304B\u306B\u7ACB\u3061\u4E0A\u3052\u308B\u30020 \u306E\u3068\u304D\u5F93\u6765\u5F0F\u3068\u540C\u4E00\u3002
+  float knee = uSoftKnee * uThreshold;
+  float soft = clamp(l - uThreshold + knee, 0.0, 2.0 * knee);
+  float w = knee > 0.0 ? (soft * soft) / (4.0 * knee + 1e-4) : max(l - uThreshold, 0.0);
+  float k = max(w, max(l - uThreshold, 0.0)) / max(l, 1e-4);
+  outColor = vec4(c * k * uIntensity, 1.0); }`);
+    const blur = this._fullscreenProgram("_blurProgram", `#version 300 es
+precision highp float;
+uniform sampler2D uSource; uniform vec2 uResolution; uniform vec2 uDir;
+out vec4 outColor;
+void main(){ vec2 uv = gl_FragCoord.xy / uResolution; vec2 t = uDir / uResolution;
+  vec3 s = texture(uSource, uv).rgb * 0.227027;
+  s += texture(uSource, uv + t * 1.3846).rgb * 0.316216;
+  s += texture(uSource, uv - t * 1.3846).rgb * 0.316216;
+  s += texture(uSource, uv + t * 3.2308).rgb * 0.070270;
+  s += texture(uSource, uv - t * 3.2308).rgb * 0.070270;
+  outColor = vec4(s, 1.0); }`);
+    gl.disable(gl.DEPTH_TEST);
+    gl.depthMask(false);
+    gl.disable(gl.BLEND);
+    gl.bindVertexArray(this._postVao);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, A.fbo);
+    gl.viewport(0, 0, w2, h2);
+    gl.useProgram(bright.p);
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D, srcTex);
+    gl.uniform1i(bright.u("uSource"), 0);
+    gl.uniform2f(bright.u("uResolution"), w2, h2);
+    gl.uniform1f(bright.u("uThreshold"), bloom.threshold);
+    gl.uniform1f(bright.u("uIntensity"), 1);
+    gl.uniform1f(bright.u("uSoftKnee"), normalizeBloomFinishSettings(bloom).softKnee);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+    const bloomRadius = normalizeBloomFinishSettings(bloom).radius;
+    gl.useProgram(blur.p);
+    gl.uniform1i(blur.u("uSource"), 0);
+    gl.uniform2f(blur.u("uResolution"), w2, h2);
+    for (let i = 0; i < bloom.iterations; i++) {
+      gl.bindFramebuffer(gl.FRAMEBUFFER, B.fbo);
+      gl.viewport(0, 0, w2, h2);
+      gl.activeTexture(gl.TEXTURE0);
+      gl.bindTexture(gl.TEXTURE_2D, A.tex);
+      gl.uniform2f(blur.u("uDir"), (1 + i * 0.75) * bloomRadius, 0);
+      gl.drawArrays(gl.TRIANGLES, 0, 3);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, A.fbo);
+      gl.viewport(0, 0, w2, h2);
+      gl.activeTexture(gl.TEXTURE0);
+      gl.bindTexture(gl.TEXTURE_2D, B.tex);
+      gl.uniform2f(blur.u("uDir"), 0, (1 + i * 0.75) * bloomRadius);
+      gl.drawArrays(gl.TRIANGLES, 0, 3);
+    }
+    this._invalidateTexState();
+    return A.tex;
+  }
+  _postPass(pipeline, w, h, { hdr = false } = {}) {
+    const gl = this.gl, t = this._postTarget;
+    this._postVao = this._postVao || gl.createVertexArray();
+    const pipe = pipeline || { effects: /* @__PURE__ */ new Map(), customShaders: /* @__PURE__ */ new Map(), revision: 0 };
+    const effect = (n) => pipe.effects.get(n) || {};
+    const bloom = effect("bloom"), tone = effect("toneMapping");
+    let bloomTex = null, aoTex = null;
+    const ao = effect("ao");
+    const aa = normalizeAntialiasSettings(effect("antialias"));
+    const dof = normalizeDepthOfFieldSettings(effect("depthOfField"));
+    const motion = normalizeMotionBlurSettings(effect("motionBlur"));
+    const vignette = normalizeVignetteSettings(effect("vignette"));
+    const grade = normalizeColorGradeSettings(effect("colorGrade"));
+    const gradeValues = resolveColorGrade(grade);
+    const perspective = !!(this._camera && this._camera.fov);
+    const fxaaOn = aa.enabled && (aa.mode === "fxaa" || aa.mode === "both") && aa.strength > 0;
+    const dofOn = dof.enabled && dof.maxBlur > 0 && perspective;
+    const motionOn = motion.enabled && motion.strength > 0 && motion.shutter > 0 && perspective && !!this._prevViewProjection;
+    this.stats.antialias = !aa.enabled ? "off" : aa.mode === "fxaa" ? "fxaa" : aa.mode === "msaa" ? this.stats.msaa ? "msaa" + this.stats.msaa : "msaa unavailable" : "fxaa+msaa" + (this.stats.msaa || " unavailable");
+    this.stats.dof = !dof.enabled ? "off" : perspective ? "on" : "unsupported (perspective camera only)";
+    this.stats.motionBlur = !motion.enabled ? "off" : !perspective ? "unsupported (perspective camera only)" : this._prevViewProjection ? "on (camera only)" : "warming up (first frame)";
+    this.stats.ao = "off";
+    if (ao.enabled && this._camera) {
+      if (this._camera.fov) {
+        aoTex = this._renderAO(t.depth, w, h, ao, this._camera);
+        this.stats.ao = "on";
+      } else this.stats.ao = "unsupported (perspective camera only)";
+    }
+    if (bloom.enabled) bloomTex = this._renderBloom(t.tex, w, h, bloom, hdr);
+    const custom = [...pipe.customShaders].filter(([, s]) => s.enabled), decl = [], body = [], bindings = [];
     for (const [name, s] of custom) {
-      if (!/^[A-Za-z_]\w*$/.test(name)) throw new MassiveEngineError("Invalid custom shader name: " + name, "E_SHADER");
+      if (!/^[A-Za-z_]\w*$/.test(name)) throw new MassiveEngineError2("Invalid custom shader name: " + name, "E_SHADER");
       body.push(`{ vec4 color=c; ${s.fragmentBody}
  c=color; }`);
       for (const [u, v] of Object.entries(s.uniforms)) {
-        if (!/^[A-Za-z_]\w*$/.test(u)) throw new MassiveEngineError("Invalid uniform name: " + u, "E_SHADER");
+        if (!/^[A-Za-z_]\w*$/.test(u)) throw new MassiveEngineError2("Invalid uniform name: " + u, "E_SHADER");
         const len = Array.isArray(v) || ArrayBuffer.isView(v) ? v.length : 0, type = len >= 2 && len <= 4 ? "vec" + len : "float";
         decl.push(`uniform ${type} u_${name}_${u};`);
         bindings.push([`u_${name}_${u}`, v, type]);
       }
     }
     let fs = `#version 300 es
-precision highp float;uniform sampler2D uSource;uniform vec2 uResolution;uniform vec2 uOutputResolution;uniform int uPosterize;uniform float uLevels;uniform int uDither;uniform float uDitherStrength;uniform int uPixelate;uniform float uPixelSize;uniform int uOutline;uniform float uEdge;uniform vec3 uOutlineColor;out vec4 outColor;float lum(vec3 c){return dot(c,vec3(.2126,.7152,.0722));}void main(){vec2 uv=gl_FragCoord.xy/uOutputResolution;if(uPixelate==1){vec2 px=max(vec2(1.0),uResolution/uPixelSize);uv=(floor(uv*px)+.5)/px;}vec4 c=texture(uSource,uv);if(uPosterize==1)c.rgb=floor(c.rgb*uLevels+.5)/uLevels;if(uDither==1){float b[16]=float[16](0.,8.,2.,10.,12.,4.,14.,6.,3.,11.,1.,9.,15.,7.,13.,5.);ivec2 q=ivec2(gl_FragCoord.xy)&ivec2(3);float d=(b[q.y*4+q.x]/16.-.5)*uDitherStrength;c.rgb+=d;}if(uOutline==1){vec2 t=1.0/uResolution;float e=abs(lum(texture(uSource,uv+vec2(t.x,0.)).rgb)-lum(texture(uSource,uv-vec2(t.x,0.)).rgb))+abs(lum(texture(uSource,uv+vec2(0.,t.y)).rgb)-lum(texture(uSource,uv-vec2(0.,t.y)).rgb));if(e>uEdge)c.rgb=uOutlineColor;}${body.join("\n")}outColor=vec4(clamp(c.rgb,0.,1.),c.a);}`;
-    fs = fs.replace("out vec4 outColor;", `${decl.join("\n")}
-out vec4 outColor;`);
-    if (!this._postProgram || this._postRevision !== pipeline.revision) {
+precision highp float;
+uniform sampler2D uSource;
+uniform sampler2D uBloom;
+uniform sampler2D uDepth;
+uniform vec2 uResolution;
+uniform vec2 uOutputResolution;
+uniform int uPosterize; uniform float uLevels;
+uniform int uDither; uniform float uDitherStrength;
+uniform int uPixelate; uniform float uPixelSize;
+uniform int uOutline; uniform float uEdge; uniform vec3 uOutlineColor;
+uniform int uToneMap; uniform float uExposure; uniform int uToneMode;
+uniform float uBloomIntensity;
+uniform sampler2D uAO; uniform int uUseAO;
+// \u6BB5\u968E5: \u30AB\u30E1\u30E9\u4ED5\u4E0A\u3052\uFF08\u3059\u3079\u3066 OFF \u306E\u3068\u304D\u4E0B\u306E\u5206\u5C90\u306F\u4E00\u5207\u901A\u3089\u305A\u5F93\u6765\u7D4C\u8DEF\uFF09
+uniform int uFxaa; uniform float uFxaaStrength;
+uniform int uDof; uniform vec4 uDofParams; uniform vec2 uDofLens; uniform vec2 uCamNearFar;
+uniform int uMotion; uniform vec2 uMotionParams; uniform int uMotionSamples;
+uniform mat4 uPrevViewProj; uniform mat4 uInvViewProj;
+uniform int uGrade; uniform vec4 uGradeParams;
+uniform int uVignette; uniform vec3 uVignetteParams;
+${decl.join("\n")}
+out vec4 outColor;
+float lum(vec3 c){return dot(c,vec3(.2126,.7152,.0722));}
+vec3 toneMap(vec3 x, int mode){
+  x = max(x, vec3(0.0));
+  if (mode == 1) return x / (1.0 + x);
+  if (mode == 2) { vec3 t = x / (x + 2.2); return t * (t * 1.4 + 0.1) / (t * 1.4 + 0.25); }
+  vec3 q = x * 0.6; return clamp((q * (2.51 * q + 0.03)) / (q * (2.43 * q + 0.59) + 0.14), 0.0, 1.0);
+}
+float viewDepth(vec2 uv){
+  float d = texture(uDepth, uv).r;
+  float n = uCamNearFar.x, f = uCamNearFar.y;
+  return 2.0 * n * f / (f + n - (d * 2.0 - 1.0) * (f - n));
+}
+// camera-finish.js circleOfConfusionPx \u3068\u540C\u3058\u5F0F\uFF08px\uFF09
+float cocPx(float depth){
+  float excess = max(0.0, abs(depth - uDofParams.x) - uDofParams.y * 0.5);
+  float strength = (2.8 / uDofParams.z) * (uDofLens.x / 35.0);
+  float rel = excess / max(depth, uDofParams.x);
+  return uDofLens.y * min(1.0, rel * 2.0 * strength);
+}
+vec2 motionVelocity(vec2 uv){
+  float d = texture(uDepth, uv).r;
+  vec4 world = uInvViewProj * vec4(uv * 2.0 - 1.0, d * 2.0 - 1.0, 1.0);
+  if (world.w == 0.0) return vec2(0.0);
+  vec4 prev = uPrevViewProj * vec4(world.xyz / world.w, 1.0);
+  if (prev.w == 0.0) return vec2(0.0);
+  return uv - (prev.xy / prev.w * 0.5 + 0.5);
+}
+void main(){
+  vec2 uv = gl_FragCoord.xy / uOutputResolution;
+  if (uPixelate == 1) { vec2 px = max(vec2(1.0), uResolution / uPixelSize); uv = (floor(uv * px) + .5) / px; }
+  vec2 texel = 1.0 / uResolution;
+  vec4 c = texture(uSource, uv);
+  // \u6BB5\u968E5 \u30B5\u30F3\u30D7\u30EA\u30F3\u30B0\u6BB5: DOF / \u30E2\u30FC\u30B7\u30E7\u30F3\u30D6\u30E9\u30FC / FXAA\uFF08\u9806\u306B\u4E0A\u66F8\u304D\u3067\u5408\u6210\uFF09
+  if (uDof == 1) {
+    float centerDepth = viewDepth(uv);
+    float coc = cocPx(centerDepth);
+    if (coc > 0.5) {
+      vec3 sum = c.rgb; float wsum = 1.0;
+      for (int i = 0; i < 16; i++) {
+        float a = float(i) * 2.399963;
+        float r = coc * sqrt((float(i) + 0.5) / 16.0);
+        vec2 suv = uv + vec2(cos(a), sin(a)) * r * texel;
+        float sDepth = viewDepth(suv);
+        float sCoc = cocPx(sDepth);
+        // \u6DF1\u5EA6\u8003\u616E: \u81EA\u5206\u3088\u308A\u624B\u524D\u3067\u307C\u3051\u3066\u3044\u306A\u3044\u30B5\u30F3\u30D7\u30EB\u306F\u6DF7\u305C\u306A\u3044\uFF08\u524D\u666F\u306E\u306B\u3058\u307F\u306F\u8FD1\u4F3C\uFF09
+        float wgt = clamp(sCoc / max(r, 1.0), 0.0, 1.0);
+        if (sDepth < centerDepth && sCoc < coc * 0.5) wgt *= 0.25;
+        sum += texture(uSource, suv).rgb * wgt; wsum += wgt;
+      }
+      c.rgb = sum / wsum;
+    }
+  }
+  if (uMotion == 1) {
+    vec2 vel = motionVelocity(uv) * uMotionParams.x * uMotionParams.y;
+    float vlen = length(vel * uResolution);
+    if (vlen > 0.5) {
+      vel *= min(1.0, 64.0 / vlen);
+      vec3 sum = vec3(0.0);
+      for (int i = 0; i < 24; i++) {
+        if (i >= uMotionSamples) break;
+        float t = uMotionSamples > 1 ? float(i) / float(uMotionSamples - 1) - 0.5 : 0.0;
+        sum += texture(uSource, uv - vel * t).rgb;
+      }
+      c.rgb = sum / float(uMotionSamples);
+    }
+  }
+  if (uFxaa == 1) {
+    // \u8F1D\u5EA6\u30A8\u30C3\u30B8\u306E\u65B9\u5411\u306B\u6CBF\u3063\u3066\u307C\u304B\u3059\u8FD1\u4F3C\uFF08HDR \u8F1D\u5EA6\u3067\u5224\u5B9A\u3002\u5B8C\u5168\u306A FXAA 3.11 \u3067\u306F\u306A\u3044\uFF09
+    float lC = lum(c.rgb);
+    float lL = lum(texture(uSource, uv - vec2(texel.x, 0.0)).rgb);
+    float lR = lum(texture(uSource, uv + vec2(texel.x, 0.0)).rgb);
+    float lU = lum(texture(uSource, uv + vec2(0.0, texel.y)).rgb);
+    float lD = lum(texture(uSource, uv - vec2(0.0, texel.y)).rgb);
+    float lMin = min(lC, min(min(lL, lR), min(lU, lD)));
+    float lMax = max(lC, max(max(lL, lR), max(lU, lD)));
+    float range = lMax - lMin;
+    if (range > max(0.0312, lMax * 0.125)) {
+      vec2 dir = vec2(-(lU - lD), lR - lL);
+      float dirLen = max(abs(dir.x), abs(dir.y));
+      if (dirLen > 1e-6) {
+        dir = clamp(dir / dirLen, vec2(-2.0), vec2(2.0)) * texel;
+        vec3 avg = (texture(uSource, uv + dir * (1.0 / 3.0 - 0.5)).rgb
+                  + texture(uSource, uv + dir * (2.0 / 3.0 - 0.5)).rgb) * 0.5;
+        vec3 avg2 = avg * 0.5 + (texture(uSource, uv + dir * -0.5).rgb
+                  + texture(uSource, uv + dir * 0.5).rgb) * 0.25;
+        float lAvg = lum(avg2);
+        vec3 fxaa = (lAvg < lMin || lAvg > lMax) ? avg : avg2;
+        c.rgb = mix(c.rgb, fxaa, uFxaaStrength);
+      }
+    }
+  }
+  if (uUseAO == 1) c.rgb *= texture(uAO, uv).r;
+  if (uBloomIntensity > 0.0) c.rgb += texture(uBloom, uv).rgb * uBloomIntensity;
+  if (uToneMap == 1) c.rgb = toneMap(c.rgb * uExposure, uToneMode);
+  if (uGrade == 1) {
+    // camera-finish.js colorGradeRGB \u3068\u540C\u3058\u5F0F\u30FB\u540C\u3058\u9806\u5E8F\uFF08\u30C8\u30FC\u30F3\u30DE\u30C3\u30D7\u5F8C\uFF09
+    vec3 gains = vec3(
+      (1.0 + 0.15 * uGradeParams.z) * (1.0 + 0.08 * uGradeParams.w),
+      (1.0 + 0.03 * uGradeParams.z) * (1.0 - 0.10 * uGradeParams.w),
+      (1.0 - 0.15 * uGradeParams.z) * (1.0 + 0.08 * uGradeParams.w));
+    c.rgb = (c.rgb * gains - 0.5) * uGradeParams.y + 0.5;
+    float gl2 = lum(c.rgb);
+    c.rgb = clamp(gl2 + (c.rgb - gl2) * uGradeParams.x, 0.0, 1.0);
+  }
+  if (uVignette == 1) {
+    float aspect = uOutputResolution.x / max(uOutputResolution.y, 1.0);
+    vec2 p = (uv - 0.5) * 2.0; p.x *= aspect;
+    float dist = length(p) / length(vec2(aspect, 1.0)) * 1.41421356;
+    float vt = clamp((dist - uVignetteParams.y) / max(uVignetteParams.z, 1e-4), 0.0, 1.0);
+    c.rgb *= 1.0 - uVignetteParams.x * (vt * vt * (3.0 - 2.0 * vt));
+  }
+  if (uPosterize == 1) c.rgb = floor(c.rgb * uLevels + .5) / uLevels;
+  if (uDither == 1) { float b[16] = float[16](0.,8.,2.,10.,12.,4.,14.,6.,3.,11.,1.,9.,15.,7.,13.,5.); ivec2 q = ivec2(gl_FragCoord.xy) & ivec2(3); float d = (b[q.y * 4 + q.x] / 16. - .5) * uDitherStrength; c.rgb += d; }
+  if (uOutline == 1) { vec2 tt = 1.0 / uResolution; float ee = abs(lum(texture(uSource, uv + vec2(tt.x, 0.)).rgb) - lum(texture(uSource, uv - vec2(tt.x, 0.)).rgb)) + abs(lum(texture(uSource, uv + vec2(0., tt.y)).rgb) - lum(texture(uSource, uv - vec2(0., tt.y)).rgb)); if (ee > uEdge) c.rgb = uOutlineColor; }
+  ${body.join("\n")}
+  outColor = vec4(clamp(c.rgb, 0., 1.), c.a);
+}`;
+    if (!this._postProgram || this._postRevision !== pipe.revision) {
       if (this._postProgram) gl.deleteProgram(this._postProgram);
       const compile = (type, src) => {
         const s = gl.createShader(type);
         gl.shaderSource(s, src);
         gl.compileShader(s);
-        if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new MassiveEngineError(gl.getShaderInfoLog(s) || "post shader compile failed", "E_SHADER");
+        if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new MassiveEngineError2(gl.getShaderInfoLog(s) || "post shader compile failed", "E_SHADER");
         return s;
       };
-      const a = compile(gl.VERTEX_SHADER, vs), b = compile(gl.FRAGMENT_SHADER, fs), p = gl.createProgram();
+      const a = compile(gl.VERTEX_SHADER, `#version 300 es
+void main(){vec2 p=vec2((gl_VertexID<<1)&2,gl_VertexID&2);gl_Position=vec4(p*2.0-1.0,0,1);}`), b = compile(gl.FRAGMENT_SHADER, fs), p = gl.createProgram();
       gl.attachShader(p, a);
       gl.attachShader(p, b);
       gl.linkProgram(p);
       gl.deleteShader(a);
       gl.deleteShader(b);
-      if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw new MassiveEngineError(gl.getProgramInfoLog(p) || "post shader link failed", "E_SHADER");
+      if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw new MassiveEngineError2(gl.getProgramInfoLog(p) || "post shader link failed", "E_SHADER");
       this._postProgram = p;
-      this._postRevision = pipeline.revision;
-      this._postVao = this._postVao || gl.createVertexArray();
+      this._postRevision = pipe.revision;
     }
-    const get = (n) => gl.getUniformLocation(this._postProgram, n), effect = (n) => pipeline.effects.get(n) || {};
+    const get = (n) => gl.getUniformLocation(this._postProgram, n);
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
     gl.viewport(0, 0, this.canvas.width, this.canvas.height);
     gl.disable(gl.DEPTH_TEST);
@@ -2723,6 +3722,37 @@ out vec4 outColor;`);
     gl.uniform1i(get("uSource"), 0);
     gl.uniform2f(get("uResolution"), w, h);
     gl.uniform2f(get("uOutputResolution"), this.canvas.width, this.canvas.height);
+    gl.uniform1i(get("uBloom"), 3);
+    gl.activeTexture(gl.TEXTURE3);
+    gl.bindTexture(gl.TEXTURE_2D, bloomTex || t.tex);
+    gl.uniform1f(get("uBloomIntensity"), bloom.enabled ? bloom.intensity : 0);
+    gl.uniform1i(get("uToneMap"), tone.enabled ? 1 : 0);
+    gl.uniform1f(get("uExposure"), tone.exposure || 1);
+    gl.uniform1i(get("uToneMode"), tone.mode === "reinhard" ? 1 : tone.mode === "filmic" ? 2 : 0);
+    gl.uniform1i(get("uAO"), 6);
+    gl.activeTexture(gl.TEXTURE6);
+    gl.bindTexture(gl.TEXTURE_2D, aoTex);
+    gl.uniform1i(get("uUseAO"), aoTex ? 1 : 0);
+    gl.uniform1i(get("uDepth"), 1);
+    gl.activeTexture(gl.TEXTURE1);
+    gl.bindTexture(gl.TEXTURE_2D, t.depth);
+    gl.uniform1i(get("uFxaa"), fxaaOn ? 1 : 0);
+    gl.uniform1f(get("uFxaaStrength"), aa.strength);
+    gl.uniform1i(get("uDof"), dofOn ? 1 : 0);
+    gl.uniform4f(get("uDofParams"), dof.focusDistance, dof.focusRange, dof.aperture, 0);
+    gl.uniform2f(get("uDofLens"), dof.focalLength, dof.maxBlur);
+    gl.uniform2f(get("uCamNearFar"), this._camera ? this._camera.near : 0.1, this._camera ? this._camera.far : 2e3);
+    gl.uniform1i(get("uMotion"), motionOn ? 1 : 0);
+    gl.uniform2f(get("uMotionParams"), motion.strength, motion.shutter);
+    gl.uniform1i(get("uMotionSamples"), motion.samples);
+    if (motionOn) {
+      gl.uniformMatrix4fv(get("uPrevViewProj"), false, Float32Array.from(this._prevViewProjection));
+      gl.uniformMatrix4fv(get("uInvViewProj"), false, Float32Array.from(this._invViewProjection));
+    }
+    gl.uniform1i(get("uGrade"), grade.enabled ? 1 : 0);
+    gl.uniform4f(get("uGradeParams"), gradeValues.saturation, gradeValues.contrast, gradeValues.temperature, gradeValues.tint);
+    gl.uniform1i(get("uVignette"), vignette.enabled && vignette.strength > 0 ? 1 : 0);
+    gl.uniform3f(get("uVignetteParams"), vignette.strength, vignette.radius, vignette.softness);
     const po = effect("posterize"), di = effect("dithering"), pi = effect("pixelation"), ou = effect("outline");
     gl.uniform1i(get("uPosterize"), po.enabled ? 1 : 0);
     gl.uniform1f(get("uLevels"), po.levels || 6);
@@ -2739,6 +3769,15 @@ out vec4 outColor;`);
       else gl["uniform" + type.slice(-1) + "fv"](loc, v);
     }
     gl.drawArrays(gl.TRIANGLES, 0, 3);
+    gl.bindTexture(gl.TEXTURE_2D, null);
+    gl.activeTexture(gl.TEXTURE6);
+    gl.bindTexture(gl.TEXTURE_2D, null);
+    gl.activeTexture(gl.TEXTURE3);
+    gl.bindTexture(gl.TEXTURE_2D, null);
+    gl.activeTexture(gl.TEXTURE1);
+    gl.bindTexture(gl.TEXTURE_2D, null);
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D, null);
     gl.bindVertexArray(null);
     gl.depthMask(true);
     gl.enable(gl.DEPTH_TEST);
@@ -2746,7 +3785,7 @@ out vec4 outColor;`);
     this._st.vao = null;
     this._st.depthTest = true;
     this._st.depthWrite = true;
-    this._st.tex0 = null;
+    this._invalidateTexState();
     this.stats.drawCalls++;
     this.stats.triangles++;
   }
@@ -2779,6 +3818,7 @@ out vec4 outColor;`);
     attr(1, geo.normals, 3);
     attr(2, geo.uvs, 2);
     attr(3, geo.colors, 3);
+    attr(10, geo.tangents, 4);
     if (geo.morph) attr(9, geo.morph, 1);
     if (geo.indices) {
       g.index = this._buf(gl.ELEMENT_ARRAY_BUFFER, geo.indices);
@@ -2829,13 +3869,16 @@ out vec4 outColor;`);
   _whiteTex() {
     if (this._white) return this._white;
     const gl = this.gl, t = gl.createTexture();
-    gl.activeTexture(gl.TEXTURE2);
+    gl.activeTexture(gl.TEXTURE5);
     gl.bindTexture(gl.TEXTURE_2D, t);
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array([255, 255, 255, 255]));
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
-    this._st.tex0 = null;
+    this._invalidateTexState();
     return this._white = t;
+  }
+  _invalidateTexState() {
+    this._st.tex0 = this._st.tex1 = this._st.tex2 = this._st.tex3 = this._st.tex4 = null;
   }
   _tex(tex) {
     if (!tex.ready) return this._whiteTex();
@@ -2847,7 +3890,7 @@ out vec4 outColor;`);
       tex._gpu.set(this, g);
       this._resources.add(tex);
     }
-    gl.activeTexture(gl.TEXTURE2);
+    gl.activeTexture(gl.TEXTURE5);
     gl.bindTexture(gl.TEXTURE_2D, g.handle);
     gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, tex.flipY ? 1 : 0);
     const s = tex.source;
@@ -2864,6 +3907,7 @@ out vec4 outColor;`);
     g.bytes = tex.byteSize;
     g.version = tex.version;
     this.stats.textures = this._countRes("tex");
+    this._invalidateTexState();
     return g.handle;
   }
   _freeTexture(tex) {
@@ -2874,11 +3918,11 @@ out vec4 outColor;`);
       tex._gpu.delete(this);
       this._resources.delete(tex);
       this.stats.textures = this._countRes("tex");
-      this._st.tex0 = null;
+      this._invalidateTexState();
     }
   }
   _bindTex(unit, handle) {
-    const k = unit ? "tex1" : "tex0";
+    const k = "tex" + unit;
     if (this._st[k] !== handle) {
       const gl = this.gl;
       gl.activeTexture(gl.TEXTURE0 + unit);
@@ -3057,9 +4101,9 @@ out vec4 outColor;`);
     fx /= fl2;
     fy /= fl2;
     fz /= fl2;
-    const aspect = this.canvas.width / Math.max(1, this.canvas.height), diag = Math.hypot(1, aspect) * Math.tan(camera.fov * Math.PI / 360), D = sh.distance > 0 ? sh.distance : sh.extent * 1.5;
-    const splits = [], mats = new Float32Array(64), sp = new Float32Array(4), sc = new Float32Array(4);
-    for (let i = 0; i < nC; i++) splits.push(sh.cascadeSplits && sh.cascadeSplits[i] > 0 ? sh.cascadeSplits[i] : D * Math.pow((i + 1) / nC, 2));
+    const aspect = this.canvas.width / Math.max(1, this.canvas.height), diag = Math.hypot(1, aspect) * Math.tan(camera.fov * Math.PI / 360), D2 = sh.distance > 0 ? sh.distance : sh.extent * 1.5;
+    const splits = [], mats = new Float32Array(64), sp = new Float32Array(4), sc = new Float32Array(4), sd = new Float32Array(4);
+    for (let i = 0; i < nC; i++) splits.push(sh.cascadeSplits && sh.cascadeSplits[i] > 0 ? sh.cascadeSplits[i] : D2 * Math.pow((i + 1) / nC, 2));
     gl.bindFramebuffer(gl.FRAMEBUFFER, S.fbo);
     gl.viewport(0, 0, size, size);
     gl.colorMask(false, false, false, false);
@@ -3078,8 +4122,8 @@ out vec4 outColor;`);
       const n = i ? splits[i - 1] : camera.near, f = splits[i], mid = (n + f) / 2, r = Math.max(1, Math.ceil(Math.hypot((f - n) / 2, f * diag)));
       if (i === 0) r0 = r;
       const c = [cam[0] + fx * mid, cam[1] + fy * mid, cam[2] + fz * mid];
-      mat4.lookAt(_lv, [c[0] - L[0] * r * 2, c[1] - L[1] * r * 2, c[2] - L[2] * r * 2], c, Math.abs(L[1]) > 0.99 ? [1, 0, 0] : [0, 1, 0]);
-      mat4.ortho(_lp, -r, r, -r, r, 0.01, r * 4.5);
+      mat4.lookAt(_lv, [c[0] - L[0] * (r * 2 + D2), c[1] - L[1] * (r * 2 + D2), c[2] - L[2] * (r * 2 + D2)], c, Math.abs(L[1]) > 0.99 ? [1, 0, 0] : [0, 1, 0]);
+      mat4.ortho(_lp, -r, r, -r, r, 0.01, r * 4.5 + D2);
       mat4.multiply(_lvp, _lp, _lv);
       const cw = vec3.transformMat4(new Float64Array(3), c, _lvp), tx = cw[0] * 0.5 * size, ty = cw[1] * 0.5 * size;
       _lvp[12] += (Math.round(tx) - tx) / (0.5 * size);
@@ -3087,16 +4131,18 @@ out vec4 outColor;`);
       mat4.multiply(_sm, _bias, _lvp);
       mats.set(_sm, i * 16);
       sp[i] = f;
-      sc[i] = r / r0;
+      sc[i] = Math.min(r / r0, Math.max(1, r / sh.extent * 1.5));
+      sd[i] = sc[i] * (r * 4.5) / (r * 4.5 + D2);
       gl.framebufferTextureLayer(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, S.tex, 0, i);
       gl.clear(gl.DEPTH_BUFFER_BIT);
       this._pass++;
-      const sphere = [c[0], c[1], c[2], r * 1.75], sctx = Object.assign({}, base, { vpF: Float32Array.from(_lvp) });
+      const sphere = [c[0], c[1], c[2], r * 1.75 + D2], sctx = Object.assign({}, base, { vpF: Float32Array.from(_lvp) });
       for (const m of lists.meshes) {
         if (!m.castShadow || m.material.transparent || m.material.alphaTest > 0 || m.geometry.mode !== "triangles") continue;
         m.updateWorldBounds();
         const cx = (m.wmin[0] + m.wmax[0]) / 2, cy = (m.wmin[1] + m.wmax[1]) / 2, cz = (m.wmin[2] + m.wmax[2]) / 2, rr = Math.hypot(m.wmax[0] - m.wmin[0], m.wmax[1] - m.wmin[1], m.wmax[2] - m.wmin[2]) / 2;
-        if (Math.hypot(cx - sphere[0], cy - sphere[1], cz - sphere[2]) > rr + sphere[3]) continue;
+        const dx = cx - c[0], dy = cy - c[1], dz = cz - c[2], along = dx * L[0] + dy * L[1] + dz * L[2];
+        if (Math.hypot(dx - L[0] * along, dy - L[1] * along, dz - L[2] * along) > rr + r * 1.5 || along > rr + r * 2.5 || along < -(rr + r * 2 + D2)) continue;
         this._drawMesh(m, sctx, true);
       }
       for (const m of lists.instanced) {
@@ -3107,7 +4153,98 @@ out vec4 outColor;`);
     gl.disable(gl.POLYGON_OFFSET_FILL);
     gl.colorMask(true, true, true, true);
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-    Object.assign(base, { shadowOn: true, cascadeMatF: mats, cascadeSplits: sp, cascadeScale: sc, cascades: nC, shadowSize: size, shadowBias: sh.bias, normalBias: sh.normalBias });
+    Object.assign(base, { shadowOn: true, cascadeMatF: mats, cascadeSplits: sp, cascadeScale: sc, cascadeDepth: sd, cascades: nC, shadowSize: size, shadowBias: sh.bias, normalBias: sh.normalBias });
+  }
+  /* ---------- 点光源・スポットの影（1枚の深度アトラス） ---------- */
+  _ensureLocal(tile) {
+    const gl = this.gl;
+    if (this._local && this._local.tile === tile) return this._local;
+    this._freeLocal();
+    const size = tile * LOCAL_TILES;
+    const tex = gl.createTexture();
+    gl.activeTexture(gl.TEXTURE7);
+    gl.bindTexture(gl.TEXTURE_2D, tex);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.DEPTH_COMPONENT24, size, size, 0, gl.DEPTH_COMPONENT, gl.UNSIGNED_INT, null);
+    for (const [k, v] of [[gl.TEXTURE_MIN_FILTER, gl.LINEAR], [gl.TEXTURE_MAG_FILTER, gl.LINEAR], [gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE], [gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE], [gl.TEXTURE_COMPARE_MODE, gl.COMPARE_REF_TO_TEXTURE], [gl.TEXTURE_COMPARE_FUNC, gl.LEQUAL]]) gl.texParameteri(gl.TEXTURE_2D, k, v);
+    const fbo = gl.createFramebuffer();
+    gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.TEXTURE_2D, tex, 0);
+    gl.drawBuffers([gl.NONE]);
+    gl.readBuffer(gl.NONE);
+    const ok = gl.checkFramebufferStatus(gl.FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE;
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    if (!ok) {
+      gl.deleteTexture(tex);
+      gl.deleteFramebuffer(fbo);
+      return null;
+    }
+    return this._local = { tex, fbo, tile };
+  }
+  _freeLocal() {
+    const s = this._local;
+    if (!s) return;
+    if (!this.gl.isContextLost()) {
+      this.gl.deleteTexture(s.tex);
+      this.gl.deleteFramebuffer(s.fbo);
+    }
+    this._local = null;
+  }
+  /** points / spots: 影を持つライト（上限内に絞り込み済み）。{ light, index(シェーダ上の番号) } */
+  _renderLocalShadows(points, spots, lists, base, tile) {
+    const gl = this.gl, S = this._ensureLocal(tile);
+    if (!S) return false;
+    gl.activeTexture(gl.TEXTURE7);
+    gl.bindTexture(gl.TEXTURE_2D, null);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, S.fbo);
+    gl.colorMask(false, false, false, false);
+    gl.depthMask(true);
+    this._st.depthWrite = true;
+    gl.enable(gl.DEPTH_TEST);
+    this._st.depthTest = true;
+    gl.disable(gl.BLEND);
+    this._st.blend = false;
+    gl.enable(gl.CULL_FACE);
+    this._st.cull = true;
+    gl.viewport(0, 0, tile * LOCAL_TILES, tile * LOCAL_TILES);
+    gl.clear(gl.DEPTH_BUFFER_BIT);
+    gl.enable(gl.POLYGON_OFFSET_FILL);
+    gl.polygonOffset(1.5, 3);
+    const draw = (slot2, pos, dir, up, fovDeg, range) => {
+      mat4.lookAt(_lv, pos, [pos[0] + dir[0], pos[1] + dir[1], pos[2] + dir[2]], up);
+      mat4.perspective(_lp, fovDeg * Math.PI / 180, 1, 0.05, Math.max(0.1, range));
+      mat4.multiply(_lvp, _lp, _lv);
+      mat4.multiply(_sm, _bias, _lvp);
+      this._localMats.set(_sm, slot2 * 16);
+      gl.viewport(slot2 % LOCAL_TILES * tile, Math.floor(slot2 / LOCAL_TILES) * tile, tile, tile);
+      this._pass++;
+      const sctx = Object.assign({}, base, { vpF: Float32Array.from(_lvp) }), sphere = [pos[0], pos[1], pos[2], range];
+      for (const m of lists.meshes) {
+        if (!m.castShadow || m.material.transparent || m.material.alphaTest > 0 || m.geometry.mode !== "triangles") continue;
+        m.updateWorldBounds();
+        const cx = (m.wmin[0] + m.wmax[0]) / 2, cy = (m.wmin[1] + m.wmax[1]) / 2, cz = (m.wmin[2] + m.wmax[2]) / 2, rr = Math.hypot(m.wmax[0] - m.wmin[0], m.wmax[1] - m.wmin[1], m.wmax[2] - m.wmin[2]) / 2;
+        if (Math.hypot(cx - pos[0], cy - pos[1], cz - pos[2]) > rr + range) continue;
+        this._drawMesh(m, sctx, true);
+      }
+      for (const m of lists.instanced) if (m.castShadow && !m.material.transparent && m.geometry.mode === "triangles") this._drawInstanced(m, sctx, true, sphere);
+    };
+    const faces = [[[1, 0, 0], [0, 1, 0]], [[-1, 0, 0], [0, 1, 0]], [[0, 1, 0], [0, 0, 1]], [[0, -1, 0], [0, 0, 1]], [[0, 0, 1], [0, 1, 0]], [[0, 0, -1], [0, 1, 0]]];
+    let slot = 0;
+    for (const { light, index } of points) {
+      const pos = [light._world[12], light._world[13], light._world[14]];
+      this._pointShadow[index] = slot;
+      for (const [dir, up] of faces) draw(slot++, pos, dir, up, 93, light.range);
+    }
+    slot = MAX_SHADOW_POINT * 6;
+    for (const { light, index } of spots) {
+      const pos = [light._world[12], light._world[13], light._world[14]], d = light.direction, l = Math.hypot(d[0], d[1], d[2]) || 1, dir = [d[0] / l, d[1] / l, d[2] / l];
+      this._spotX[index * 4 + 1] = slot;
+      this._spotX[index * 4 + 2] = light.shadow.bias;
+      draw(slot++, pos, dir, Math.abs(dir[1]) > 0.99 ? [1, 0, 0] : [0, 1, 0], Math.min(165, light.angle * 2 + 4), light.range);
+    }
+    gl.disable(gl.POLYGON_OFFSET_FILL);
+    gl.colorMask(true, true, true, true);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    return true;
   }
   /* ---------- GPUタイマ ---------- */
   _timerBegin() {
@@ -3163,7 +4300,8 @@ out vec4 outColor;`);
     }
   }
   _flagsFor(mesh, geo, mat, instanced, shadowRecv) {
-    return { INSTANCED: instanced, MAP: !!mat.map, VCOLOR: !!(mat.vertexColors && geo.colors), UNLIT: mat.unlit || geo.mode === "lines", ALPHATEST: mat.alphaTest > 0, SHADOW_RECV: !!(shadowRecv && mesh.receiveShadow && !mat.unlit), CSM: !!(shadowRecv && mesh.receiveShadow && !mat.unlit && this._csmN > 1), MORPH: !!(geo.morph && mesh.morphRange), FADE: mesh.fade !== void 0 && mesh.fade !== null && !mat.transparent, FOG: !!(this._fog && !mesh.skipFog) };
+    const normalMap = !!(mat.normalMap && !mat.unlit);
+    return { INSTANCED: instanced, MAP: !!mat.map, VCOLOR: !!(mat.vertexColors && geo.colors), UNLIT: mat.unlit || geo.mode === "lines", ALPHATEST: mat.alphaTest > 0, SHADOW_RECV: !!(shadowRecv && mesh.receiveShadow && !mat.unlit), CSM: !!(shadowRecv && mesh.receiveShadow && !mat.unlit && this._csmN > 1), MORPH: !!(geo.morph && mesh.morphRange), FADE: mesh.fade !== void 0 && mesh.fade !== null && !mat.transparent, FOG: !!(this._fog && !mesh.skipFog), PBR: !!(mat.pbr && !mat.unlit), NORMALMAP: normalMap, TANGENT: !!(normalMap && geo.tangents), IBL: !!(this._env && mat.pbr && !mat.unlit), SURFACE: !!(mat.surface && !mat.unlit), SPOT: !!(this._nSpot && !mat.unlit && geo.mode !== "lines"), LSHADOW: !!(this._localOn && mesh.receiveShadow && !mat.unlit && geo.mode !== "lines"), SUNDISC: !!(mat.sunDisc && mat.sunDisc.enabled) };
   }
   _setFrame(p, ctx) {
     if (p.pass === this._pass) return;
@@ -3187,7 +4325,33 @@ out vec4 outColor;`);
     gl.uniform1i(L("u_numPoint"), this._nPt);
     gl.uniform3fv(L("u_pointPos"), this._ptP);
     gl.uniform4fv(L("u_pointColor"), this._ptC);
+    if (p.flags.IBL && this._env) {
+      gl.uniform1i(L("u_envMap"), 4);
+      this._bindTex(4, this._tex(this._env.texture));
+      gl.uniform3fv(L("u_envSh"), this._env.sh);
+      gl.uniform1f(L("u_envIntensity"), this._env.intensity);
+      gl.uniform1f(L("u_envMipCount"), this._env.mipCount);
+    }
+    if (p.flags.SPOT) {
+      gl.uniform1i(L("u_numSpot"), this._nSpot);
+      gl.uniform4fv(L("u_spotPos"), this._spotP);
+      gl.uniform4fv(L("u_spotDir"), this._spotD);
+      gl.uniform4fv(L("u_spotColor"), this._spotC);
+      gl.uniform4fv(L("u_spotParam"), this._spotX);
+    }
+    if (p.flags.LSHADOW) {
+      gl.uniformMatrix4fv(L("u_localMats"), false, this._localMats);
+      gl.uniform1fv(L("u_pointShadow"), this._pointShadow);
+      gl.uniform1f(L("u_localSoft"), Math.max(0, this._shadowSoft));
+      gl.uniform1f(L("u_localDark"), this._shadowDark);
+      gl.uniform1f(L("u_localTile"), this._local.tile);
+      gl.uniform1i(L("u_localMap"), 8);
+      gl.activeTexture(gl.TEXTURE8);
+      gl.bindTexture(gl.TEXTURE_2D, this._local.tex);
+    }
     if (p.flags.SHADOW_RECV) {
+      gl.uniform1f(L("u_shadowSoft"), this._shadowSoft);
+      gl.uniform1f(L("u_shadowDark"), this._shadowDark);
       gl.uniform1f(L("u_normalBias"), ctx.normalBias);
       gl.uniform1f(L("u_shadowTexel"), 1 / ctx.shadowSize);
       gl.uniform1f(L("u_shadowBias"), ctx.shadowBias);
@@ -3195,6 +4359,7 @@ out vec4 outColor;`);
         gl.uniformMatrix4fv(L("u_shadowMats"), false, ctx.cascadeMatF);
         gl.uniform4fv(L("u_cascadeSplits"), ctx.cascadeSplits);
         gl.uniform4fv(L("u_cascadeScale"), ctx.cascadeScale);
+        gl.uniform4fv(L("u_cascadeDepth"), ctx.cascadeDepth);
         gl.uniform1i(L("u_numCascades"), ctx.cascades);
         gl.uniform1i(L("u_shadowMap"), 1);
         gl.activeTexture(gl.TEXTURE1);
@@ -3216,10 +4381,111 @@ out vec4 outColor;`);
     gl.uniform1f(L("u_specular"), mat.specular);
     gl.uniform1f(L("u_shininess"), mat.shininess);
     gl.uniform1f(L("u_alphaTest"), mat.alphaTest);
+    if (p.flags.PBR) {
+      gl.uniform1f(L("u_metallic"), mat.metallic);
+      gl.uniform1f(L("u_roughness"), mat.roughness);
+    }
+    if (p.flags.NORMALMAP) {
+      gl.uniform1i(L("u_normalMap"), 2);
+      gl.uniform1f(L("u_normalScale"), mat.normalScale);
+      this._bindTex(2, this._tex(mat.normalMap));
+    }
+    if (p.flags.SUNDISC) {
+      const d = mat.sunDisc;
+      gl.uniform3fv(L("u_sunDir"), d.dir);
+      gl.uniform3fv(L("u_sunTint"), d.tint);
+      gl.uniform4f(L("u_sunParam"), d.sizeDeg * Math.PI / 360, d.glow, d.intensity, d.visibility);
+    }
     if (mat.map) {
       gl.uniform1i(L("u_map"), 0);
       this._bindTex(0, this._tex(mat.map));
     }
+    if (p.flags.SURFACE && mat.surface) this._setSurface(p, mat);
+  }
+  /* 段階3: 水・ガラス・鏡の uniform。設定は material.surface.settings（water/glass/mirror 系）。 */
+  _setSurface(p, mat) {
+    const gl = this.gl, L = (n) => this._loc(p, n), surf = mat.surface, st = surf.settings || {};
+    const type = surf.type === "water" ? 1 : surf.type === "glass" ? 2 : surf.type === "mirror" ? 3 : 0;
+    gl.uniform1i(L("u_surfType"), type);
+    gl.uniform1f(L("u_timeF"), this._surfaceTime || 0);
+    gl.uniform2f(L("u_screenSize"), this._surfaceW || this.canvas.width, this._surfaceH || this.canvas.height);
+    gl.uniform1i(L("u_sceneColor"), 6);
+    gl.uniform1i(L("u_reflectTex"), 7);
+    gl.uniform1i(L("u_hasSceneColor"), this._sceneColorTex ? 1 : 0);
+    const reflTex = type === 3 ? this._reflectTexMirror || this._reflectTex : type === 1 ? this._reflectTexWater || this._reflectTex : this._reflectTex;
+    gl.uniform1i(L("u_hasReflect"), reflTex ? 1 : 0);
+    if (this._sceneColorTex) {
+      gl.activeTexture(gl.TEXTURE6);
+      gl.bindTexture(gl.TEXTURE_2D, this._sceneColorTex);
+    }
+    if (reflTex) {
+      gl.activeTexture(gl.TEXTURE7);
+      gl.bindTexture(gl.TEXTURE_2D, reflTex);
+    }
+    const col = (c, d) => {
+      try {
+        return parseColor(c === void 0 ? d : c, [0, 0, 0]);
+      } catch {
+        return parseColor(d, [0, 0, 0]);
+      }
+    };
+    if (type === 1) {
+      gl.uniform4f(L("u_surfA"), st.reflectionStrength ?? 0.85, st.refractionStrength ?? 0.55, st.normalStrength ?? 1, st.normalScale ?? 1);
+      gl.uniform4f(L("u_surfB"), st.flowSpeed ?? 0.35, (st.flowDirectionDeg ?? 35) * Math.PI / 180, st.depthDistance ?? 6, st.foamWidth ?? 0.6);
+      gl.uniform4f(L("u_surfC"), st.foamStrength ?? 0.7, st.causticsStrength ?? 0.35, st.sunGlitter ?? 1, surf.size || 100);
+      gl.uniform3fv(L("u_surfColor"), col(st.deepColor, "#0b4a63"));
+      gl.uniform3fv(L("u_surfColor2"), col(st.skyColor, "#bfe3f2"));
+      const rip = surf.ripples && surf.ripples.length === 32 ? surf.ripples : new Float32Array(32);
+      gl.uniform4fv(L("u_ripples[0]"), rip);
+    } else if (type === 2) {
+      gl.uniform4f(L("u_surfA"), st.ior ?? 1.5, st.thickness ?? 0.08, st.frost ?? 0, st.droplet ?? 0);
+      gl.uniform4f(L("u_surfB"), st.reflectionStrength ?? 0.55, st.refractionStrength ?? 0.8, st.tintStrength ?? 0.35, 0);
+      gl.uniform4f(L("u_surfC"), 0, 0, 0, 0);
+      gl.uniform3fv(L("u_surfColor"), col(st.tintColor, "#cfeef5"));
+      gl.uniform3fv(L("u_surfColor2"), [0.75, 0.88, 0.95]);
+      gl.uniform4fv(L("u_ripples[0]"), new Float32Array(32));
+    } else if (type === 3) {
+      gl.uniform4f(L("u_surfA"), st.strength ?? 1, 0, 0, 0);
+      gl.uniform4f(L("u_surfB"), 0, 0, 0, 0);
+      gl.uniform4f(L("u_surfC"), 0, 0, 0, 0);
+      gl.uniform3fv(L("u_surfColor"), col(st.tintColor, "#ffffff"));
+      gl.uniform3fv(L("u_surfColor2"), [0.7, 0.82, 0.9]);
+      gl.uniform4fv(L("u_ripples[0]"), new Float32Array(32));
+    }
+  }
+  _ensureSurfaceTarget(key, w, h) {
+    const gl = this.gl;
+    let t = this[key];
+    if (t && t.w === w && t.h === h) return t;
+    if (t) {
+      gl.deleteFramebuffer(t.fbo);
+      gl.deleteTexture(t.tex);
+      gl.deleteRenderbuffer(t.depth);
+    }
+    const tex = gl.createTexture();
+    gl.activeTexture(gl.TEXTURE6);
+    gl.bindTexture(gl.TEXTURE_2D, tex);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, w, h, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    const depth = gl.createRenderbuffer();
+    gl.bindRenderbuffer(gl.RENDERBUFFER, depth);
+    gl.renderbufferStorage(gl.RENDERBUFFER, gl.DEPTH_COMPONENT24, w, h);
+    const fbo = gl.createFramebuffer();
+    gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0);
+    gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.RENDERBUFFER, depth);
+    const ok = gl.checkFramebufferStatus(gl.FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE;
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    if (!ok) {
+      gl.deleteFramebuffer(fbo);
+      gl.deleteTexture(tex);
+      gl.deleteRenderbuffer(depth);
+      return null;
+    }
+    return this[key] = { fbo, tex, depth, w, h };
   }
   _drawMesh(mesh, ctx, depth) {
     const gl = this.gl, geo = mesh.geometry, mat = mesh.material, g = this._geo(geo);
@@ -3308,7 +4574,7 @@ out vec4 outColor;`);
    */
   render(scene, camera, ctx = {}) {
     const gl = this.gl;
-    if (this.disposed) throw new MassiveEngineError("\u30EC\u30F3\u30C0\u30E9\u306F\u7834\u68C4\u6E08\u307F\u3067\u3059\u3002", "E_DISPOSED");
+    if (this.disposed) throw new MassiveEngineError2("\u30EC\u30F3\u30C0\u30E9\u306F\u7834\u68C4\u6E08\u307F\u3067\u3059\u3002", "E_DISPOSED");
     if (this.lost || gl.isContextLost()) return false;
     const st = this.stats;
     st.drawCalls = 0;
@@ -3324,6 +4590,7 @@ out vec4 outColor;`);
     st.vertices = 0;
     st.visibilityCulled = 0;
     this._fog = scene.fog && scene.fog.enabled ? scene.fog : null;
+    this._env = scene.environment || null;
     this._frame++;
     scene.updateMatrices();
     const W = this.canvas.width, H = this.canvas.height;
@@ -3333,7 +4600,7 @@ out vec4 outColor;`);
     this._timerBegin();
     const amb = this._ambient;
     amb[0] = amb[1] = amb[2] = 0;
-    const dirs = [], pts = [];
+    const dirs = [], pts = [], spots = [];
     let caster = null;
     for (const l of lists.lights) {
       if (l.type === "AmbientLight") {
@@ -3346,6 +4613,9 @@ out vec4 outColor;`);
       } else if (l.type === "PointLight") {
         l.updateWorldMatrix();
         pts.push(l);
+      } else if (l.type === "SpotLight") {
+        l.updateWorldMatrix();
+        spots.push(l);
       }
     }
     if (caster) {
@@ -3374,7 +4644,46 @@ out vec4 outColor;`);
       this._ptC[i * 4 + 2] = c[2] * l.intensity;
       this._ptC[i * 4 + 3] = Math.max(1e-3, l.range);
     }
+    const near = (l) => Math.hypot(l._world[12] - cam[0], l._world[13] - cam[1], l._world[14] - cam[2]);
+    if (spots.length > MAX_SPOT) spots.sort((a, b) => near(a) - near(b));
+    this._nSpot = Math.min(MAX_SPOT, spots.length);
+    for (let i = 0; i < this._nSpot; i++) {
+      const l = spots[i], k = i * 4, c = l.color, d = l.direction, dl = Math.hypot(d[0], d[1], d[2]) || 1, outer = l.angle * Math.PI / 180;
+      this._spotP.set([l._world[12], l._world[13], l._world[14], 0], k);
+      this._spotD.set([d[0] / dl, d[1] / dl, d[2] / dl, Math.cos(outer)], k);
+      this._spotC.set([c[0] * l.intensity, c[1] * l.intensity, c[2] * l.intensity, Math.max(1e-3, l.range)], k);
+      this._spotX.set([Math.max(Math.cos(outer * (1 - l.penumbra)), Math.cos(outer) + 1e-4), -1, 0, 0], k);
+    }
+    const ss = scene.shadowSettings || {};
+    this._shadowSoft = Number.isFinite(ss.softness) ? Math.max(0, Math.min(4, ss.softness)) : 1;
+    this._shadowDark = Number.isFinite(ss.darkness) ? Math.max(0, Math.min(1, ss.darkness)) : 1;
     const base = { time: ctx.time || 0, cam, lodBias: ctx.lodBias || 1, vpF: new Float32Array(16), shadowOn: false };
+    this._pointShadow.fill(-1);
+    this._localOn = false;
+    st.localShadows = 0;
+    const warnings = [];
+    const casters = (list, n, max, label) => {
+      const all = list.slice(0, n).map((light, index) => ({ light, index })).filter((x) => x.light.castShadow).sort((a, b) => near(a.light) - near(b.light));
+      if (all.length > max) warnings.push(`${label}\u306E\u5F71\u306F\u6700\u5927 ${max} \u706F\u3067\u3059\u3002${all.length - max} \u706F\u306F\u5F71\u306A\u3057\u3067\u7167\u3089\u3057\u3066\u3044\u307E\u3059\u3002`);
+      return all.slice(0, max);
+    };
+    if (pts.length > MAX_POINT) warnings.push(`\u70B9\u5149\u6E90\u306F\u6700\u5927 ${MAX_POINT} \u706F\u3067\u3059\u3002\u9060\u3044 ${pts.length - MAX_POINT} \u706F\u306F\u63CF\u753B\u3057\u3066\u3044\u307E\u305B\u3093\u3002`);
+    if (spots.length > MAX_SPOT) warnings.push(`\u30B9\u30DD\u30C3\u30C8\u30E9\u30A4\u30C8\u306F\u6700\u5927 ${MAX_SPOT} \u706F\u3067\u3059\u3002\u9060\u3044 ${spots.length - MAX_SPOT} \u706F\u306F\u63CF\u753B\u3057\u3066\u3044\u307E\u305B\u3093\u3002`);
+    if (ctx.shadows) {
+      const sp = casters(pts, this._nPt, MAX_SHADOW_POINT, "\u70B9\u5149\u6E90"), ss2 = casters(spots, this._nSpot, MAX_SHADOW_SPOT, "\u30B9\u30DD\u30C3\u30C8\u30E9\u30A4\u30C8");
+      if (sp.length || ss2.length) {
+        const tile = Math.max(256, Math.min(1024, (ctx.shadowMapSize || 2048) >> 2));
+        this._localOn = this._renderLocalShadows(sp, ss2, lists, base, tile);
+        if (this._localOn) st.localShadows = sp.length + ss2.length;
+        else warnings.push("\u70B9\u5149\u6E90/\u30B9\u30DD\u30C3\u30C8\u306E\u5F71\u30D0\u30C3\u30D5\u30A1\u3092\u4F5C\u6210\u3067\u304D\u307E\u305B\u3093\u3067\u3057\u305F\u3002\u5F71\u306A\u3057\u3067\u63CF\u753B\u3057\u307E\u3059\u3002");
+      }
+    }
+    st.lightWarnings = warnings;
+    const wk = warnings.join("|");
+    if (wk !== this._lightWarnKey) {
+      this._lightWarnKey = wk;
+      for (const w of warnings) console.warn("[MASSIVE] " + w);
+    }
     const wantShadow = !!(ctx.shadows && caster && !this._shadowFailed);
     this._csmN = 0;
     if (!wantShadow) this.stats.shadowCascades = 0;
@@ -3430,13 +4739,27 @@ out vec4 outColor;`);
     }
     st.shadows = base.shadowOn;
     const post = ctx.postProcessing && ctx.postProcessing.active ? ctx.postProcessing : null;
+    const wantHdr = !!ctx.hdr || !!(post && post.effects && (post.effects.get("toneMapping")?.enabled || post.effects.get("bloom")?.enabled));
+    let hdr = wantHdr && this.hdrSupported;
+    this._camera = camera;
+    const aaSettings = post && post.effects ? normalizeAntialiasSettings(post.effects.get("antialias") || {}) : null;
+    const wantMsaa = !!(aaSettings && aaSettings.enabled && (aaSettings.mode === "msaa" || aaSettings.mode === "both"));
+    this.stats.antialias = "off";
+    this.stats.dof = "off";
+    this.stats.motionBlur = "off";
+    const needPost = !!(post || hdr);
     let postW = W, postH = H;
-    if (post) {
-      const scale = post.resolutionScale || 1;
+    if (needPost) {
+      const scale = post ? post.resolutionScale || 1 : 1;
       postW = Math.max(1, Math.round(W * scale));
       postH = Math.max(1, Math.round(H * scale));
-      this._ensurePostTarget(postW, postH);
-      gl.bindFramebuffer(gl.FRAMEBUFFER, this._postTarget.fbo);
+      const t = this._ensurePostTarget(postW, postH, hdr);
+      if (hdr && !t.float) {
+        hdr = false;
+        this.stats.hdrReason = this.hdrFallbackReason || "RGBA16F target unavailable";
+      }
+      var msaa = wantMsaa ? this._ensureMsaa(postW, postH, aaSettings.samples, hdr) : hdr ? this._ensureMsaa(postW, postH) : null;
+      gl.bindFramebuffer(gl.FRAMEBUFFER, msaa ? msaa.fbo : t.fbo);
       gl.viewport(0, 0, postW, postH);
     } else gl.bindFramebuffer(gl.FRAMEBUFFER, null);
     gl.viewport(0, 0, postW, postH);
@@ -3471,21 +4794,115 @@ out vec4 outColor;`);
       st.visibleObjects++;
       (m.material.transparent ? transp : opaque).push(m);
     }
-    for (const o of transp) {
-      const w = o._world;
-      o._sortKey = Math.hypot(w[12] - cam[0], w[13] - cam[1], w[14] - cam[2]);
-    }
     opaque.sort((a, b) => (a.renderOrder || 0) - (b.renderOrder || 0) || a.material.id - b.material.id || a.geometry.id - b.geometry.id);
-    transp.sort((a, b) => (a.renderOrder || 0) - (b.renderOrder || 0) || b._sortKey - a._sortKey);
-    for (const o of opaque) {
-      this._renderState(o.material, false);
-      o.type === "Mesh" ? this._drawMesh(o, base, false) : this._drawInstanced(o, base, false);
+    sortTransparent(transp, cam);
+    const drawLists = (excludeSurface) => {
+      for (const o of opaque) {
+        if (excludeSurface && o.material.surface) continue;
+        this._renderState(o.material, false);
+        o.type === "Mesh" ? this._drawMesh(o, base, false) : this._drawInstanced(o, base, false);
+      }
+      for (const o of transp) {
+        if (excludeSurface && o.material.surface) continue;
+        this._renderState(o.material, true);
+        o.type === "Mesh" ? this._drawMesh(o, base, false) : this._drawInstanced(o, base, false);
+      }
+    };
+    const surfaceMeshes = [...opaque, ...transp].filter((o) => o.material.surface);
+    this._sceneColorTex = null;
+    this._reflectTex = null;
+    this._reflectTexWater = null;
+    this._reflectTexMirror = null;
+    this._surfaceTime = base.time;
+    this._surfaceW = postW;
+    this._surfaceH = postH;
+    this.stats.surfacePasses = 0;
+    if (surfaceMeshes.length && !ctx.disableSurfaces) {
+      const savedVp = base.vpF, savedShadow = base.shadowOn;
+      const needRefraction = surfaceMeshes.some((o) => o.material.surface.type === "water" && (o.material.surface.settings.refractionStrength ?? 0.55) > 0 || o.material.surface.type === "glass" && (o.material.surface.settings.refractionStrength ?? 0.8) > 0);
+      const reflMeshes = [];
+      const mirrorMesh = surfaceMeshes.find((o) => o.material.surface.type === "mirror" && (o.material.surface.settings.strength ?? 1) > 0);
+      const waterMesh = surfaceMeshes.find((o) => o.material.surface.type === "water" && (o.material.surface.settings.reflectionStrength ?? 0.85) > 0 && (o.material.surface.settings.reflectionResolution ?? 512) > 0);
+      if (mirrorMesh) reflMeshes.push(["_reflectTargetMirror", "_reflectTexMirror", mirrorMesh]);
+      if (waterMesh) reflMeshes.push(["_reflectTargetWater", "_reflectTexWater", waterMesh]);
+      const surfRes = Math.max(256, Math.min(2048, Math.max(...surfaceMeshes.map((o) => o.material.surface.settings.resolution || o.material.surface.settings.reflectionResolution || 512))));
+      const sw = Math.max(1, Math.round(surfRes * postW / Math.max(postW, postH))), sh2 = Math.max(1, Math.round(surfRes * postH / Math.max(postW, postH)));
+      const renderAux = (target, vpF, flip) => {
+        gl.bindFramebuffer(gl.FRAMEBUFFER, target.fbo);
+        gl.viewport(0, 0, target.w, target.h);
+        this._pass++;
+        base.vpF = vpF;
+        base.shadowOn = false;
+        gl.clearColor(bg[0], bg[1], bg[2], 1);
+        gl.depthMask(true);
+        this._st.depthWrite = true;
+        gl.enable(gl.DEPTH_TEST);
+        this._st.depthTest = true;
+        gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+        if (flip) gl.frontFace(gl.CW);
+        drawLists(true);
+        if (flip) gl.frontFace(gl.CCW);
+        this.stats.surfacePasses++;
+      };
+      if (needRefraction) {
+        const t = this._ensureSurfaceTarget("_sceneColorTarget", sw, sh2);
+        if (t) {
+          renderAux(t, savedVp, false);
+          this._sceneColorTex = t.tex;
+        }
+      }
+      for (const [targetKey, texKey, reflMesh] of reflMeshes) {
+        const w = reflMesh._world;
+        const axes = [[w[0], w[1], w[2]], [w[4], w[5], w[6]], [w[8], w[9], w[10]]];
+        const lens = axes.map((a) => Math.hypot(...a) || 1e-6);
+        const thin = lens.indexOf(Math.min(...lens));
+        let n = axes[thin].map((v) => v / lens[thin]);
+        const R = reflectionMatrix([w[12], w[13], w[14]], n);
+        const view = new Float64Array(16);
+        mat4.invert(view, camera._world);
+        const rv = new Float64Array(16);
+        mat4.multiply(rv, view, R);
+        const proj = new Float64Array(16);
+        mat4.invert(proj, view);
+        mat4.multiply(proj, camera.viewProjection, proj);
+        const rvp = new Float64Array(16);
+        mat4.multiply(rvp, proj, rv);
+        const t = this._ensureSurfaceTarget(targetKey, sw, sh2);
+        if (t) {
+          renderAux(t, Float32Array.from(rvp), true);
+          this[texKey] = t.tex;
+          this._reflectTex = t.tex;
+        }
+      }
+      base.vpF = savedVp;
+      base.shadowOn = savedShadow;
+      if (needPost) {
+        const t = this._ensurePostTarget(postW, postH, hdr);
+        gl.bindFramebuffer(gl.FRAMEBUFFER, msaa ? msaa.fbo : t.fbo);
+      } else gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+      gl.viewport(0, 0, postW, postH);
+      this._pass++;
+      gl.clearColor(bg[0], bg[1], bg[2], 1);
+      gl.depthMask(true);
+      this._st.depthWrite = true;
+      gl.enable(gl.DEPTH_TEST);
+      this._st.depthTest = true;
+      gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
     }
-    for (const o of transp) {
-      this._renderState(o.material, true);
-      o.type === "Mesh" ? this._drawMesh(o, base, false) : this._drawInstanced(o, base, false);
+    drawLists(false);
+    st.msaa = needPost && msaa ? msaa.samples : 0;
+    if (needPost && msaa) {
+      gl.bindFramebuffer(gl.READ_FRAMEBUFFER, msaa.fbo);
+      gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, this._postTarget.fbo);
+      gl.blitFramebuffer(0, 0, postW, postH, 0, 0, postW, postH, gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT, gl.NEAREST);
+      gl.bindFramebuffer(gl.READ_FRAMEBUFFER, null);
+      gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, null);
     }
-    if (post) this._postPass(post, postW, postH);
+    if (!mat4.invert(this._invViewProjection, camera.viewProjection)) mat4.identity(this._invViewProjection);
+    if (needPost) this._postPass(post, postW, postH, { hdr });
+    st.hdr = hdr ? "on" : wantHdr ? "unsupported" : "off";
+    if (!this._prevViewProjection) this._prevViewProjection = mat4.create();
+    mat4.copy(this._prevViewProjection, camera.viewProjection);
     this._bindVAO(null);
     this._timerEnd();
     st.textureBytes = this._bytes.tex;
@@ -3506,7 +4923,7 @@ out vec4 outColor;`);
   }
   /** キャンバスの実ピクセルサイズとビューポートを設定する（Engine.resize とは独立に使える）。 */
   resize(width, height, pixelRatio = 1) {
-    if (this.disposed) throw new MassiveEngineError("\u30EC\u30F3\u30C0\u30E9\u306F\u7834\u68C4\u6E08\u307F\u3067\u3059\u3002", "E_DISPOSED");
+    if (this.disposed) throw new MassiveEngineError2("\u30EC\u30F3\u30C0\u30E9\u306F\u7834\u68C4\u6E08\u307F\u3067\u3059\u3002", "E_DISPOSED");
     const w = Math.max(1, Math.round(width * pixelRatio)), h = Math.max(1, Math.round(height * pixelRatio));
     if (this.canvas.width !== w) this.canvas.width = w;
     if (this.canvas.height !== h) this.canvas.height = h;
@@ -3524,15 +4941,24 @@ out vec4 outColor;`);
         else this._freeInstanced(r);
       }
       this._freeShadow();
+      this._freeLocal();
       if (this._white) gl.deleteTexture(this._white);
-      if (this._postTarget) {
-        gl.deleteFramebuffer(this._postTarget.fbo);
-        gl.deleteTexture(this._postTarget.tex);
-        gl.deleteRenderbuffer(this._postTarget.depth);
-        this._postTarget = null;
-      }
+      this._freePostTarget();
       if (this._postProgram) gl.deleteProgram(this._postProgram);
       if (this._postVao) gl.deleteVertexArray(this._postVao);
+      for (const t of [this._sceneColorTarget, this._reflectTarget, this._reflectTargetWater, this._reflectTargetMirror]) if (t) {
+        gl.deleteFramebuffer(t.fbo);
+        gl.deleteTexture(t.tex);
+        gl.deleteRenderbuffer(t.depth);
+      }
+      for (const t of [this._bloomA, this._bloomB, this._aoA, this._aoB]) if (t) {
+        gl.deleteFramebuffer(t.fbo);
+        gl.deleteTexture(t.tex);
+      }
+      if (this._brightProgram) gl.deleteProgram(this._brightProgram.p);
+      if (this._blurProgram) gl.deleteProgram(this._blurProgram.p);
+      if (this._aoProgram) gl.deleteProgram(this._aoProgram.p);
+      if (this._aoBlurProgram) gl.deleteProgram(this._aoBlurProgram.p);
       for (const p of this.programs.values()) gl.deleteProgram(p.program);
       if (this._timer) for (const q of this._timer.pending) gl.deleteQuery(q);
     } else for (const r of this._resources) if (r._gpu) r._gpu.delete(this);
@@ -3698,9 +5124,12 @@ function detectWebGPUCapabilities(adapter, device, gpu, canvasFormat = null) {
     maxUniformBufferBindingSize: L.maxUniformBufferBindingSize || 0,
     minUniformBufferOffsetAlignment: L.minUniformBufferOffsetAlignment || 256,
     maxComputeWorkgroupSizeX: L.maxComputeWorkgroupSizeX || 0,
+    maxComputeWorkgroupSizeY: L.maxComputeWorkgroupSizeY || 0,
+    maxComputeWorkgroupSizeZ: L.maxComputeWorkgroupSizeZ || 0,
     maxComputeInvocationsPerWorkgroup: L.maxComputeInvocationsPerWorkgroup || 0,
     maxComputeWorkgroupStorageSize: L.maxComputeWorkgroupStorageSize || 0,
-    maxComputeWorkgroupsPerDimension: L.maxComputeWorkgroupsPerDimension || 0
+    maxComputeWorkgroupsPerDimension: L.maxComputeWorkgroupsPerDimension || 0,
+    minStorageBufferOffsetAlignment: L.minStorageBufferOffsetAlignment || 0
   };
   const featureSet = adapter.features || null;
   const has = (f) => !!(featureSet && typeof featureSet.has === "function" && featureSet.has(f));
@@ -3889,7 +5318,7 @@ var WebGL2Backend = class extends WebGL2Renderer {
     this.initialize({ canvas, options });
   }
   initialize(context = {}) {
-    if (this.disposed) throw new MassiveEngineError("\u63CF\u753B\u30D0\u30C3\u30AF\u30A8\u30F3\u30C9\u306F\u7834\u68C4\u6E08\u307F\u3067\u3059\u3002", "E_DISPOSED");
+    if (this.disposed) throw new MassiveEngineError2("\u63CF\u753B\u30D0\u30C3\u30AF\u30A8\u30F3\u30C9\u306F\u7834\u68C4\u6E08\u307F\u3067\u3059\u3002", "E_DISPOSED");
     return super.initialize(context);
   }
   get capabilities() {
@@ -3899,8 +5328,8 @@ var WebGL2Backend = class extends WebGL2Renderer {
     return Object.assign({}, this.stats, { backend: "webgl2", resources: this._registry.size, resourceBytes: this._registry.bytes, resourceStats: this._registry.stats() });
   }
   _checkAlive() {
-    if (this.disposed) throw new MassiveEngineError("\u63CF\u753B\u30D0\u30C3\u30AF\u30A8\u30F3\u30C9\u306F\u7834\u68C4\u6E08\u307F\u3067\u3059\u3002", "E_DISPOSED");
-    if (this.lost || this.gl.isContextLost && this.gl.isContextLost()) throw new MassiveEngineError("WebGL \u30B3\u30F3\u30C6\u30AD\u30B9\u30C8\u304C\u5931\u308F\u308C\u3066\u3044\u307E\u3059\u3002", "E_CONTEXT_LOST");
+    if (this.disposed) throw new MassiveEngineError2("\u63CF\u753B\u30D0\u30C3\u30AF\u30A8\u30F3\u30C9\u306F\u7834\u68C4\u6E08\u307F\u3067\u3059\u3002", "E_DISPOSED");
+    if (this.lost || this.gl.isContextLost && this.gl.isContextLost()) throw new MassiveEngineError2("WebGL \u30B3\u30F3\u30C6\u30AD\u30B9\u30C8\u304C\u5931\u308F\u308C\u3066\u3044\u307E\u3059\u3002", "E_CONTEXT_LOST");
   }
   /* ---------------- リソース生成 ---------------- */
   createBuffer({ data = null, target = "array", usage = "static", byteLength = 0 } = {}) {
@@ -3911,7 +5340,7 @@ var WebGL2Backend = class extends WebGL2Renderer {
     const binding = target === "index" ? gl.ELEMENT_ARRAY_BUFFER_BINDING : target === "uniform" ? gl.UNIFORM_BUFFER_BINDING : target === "pixel" ? gl.PIXEL_PACK_BUFFER_BINDING : gl.ARRAY_BUFFER_BINDING;
     const prev = gl.getParameter(binding);
     const handle = gl.createBuffer();
-    if (!handle) throw new MassiveEngineError("GPU \u30D0\u30C3\u30D5\u30A1\u3092\u4F5C\u6210\u3067\u304D\u307E\u305B\u3093\u3002", "E_GPU_RESOURCE");
+    if (!handle) throw new MassiveEngineError2("GPU \u30D0\u30C3\u30D5\u30A1\u3092\u4F5C\u6210\u3067\u304D\u307E\u305B\u3093\u3002", "E_GPU_RESOURCE");
     gl.bindBuffer(t, handle);
     if (data) gl.bufferData(t, data, u);
     else gl.bufferData(t, Math.max(0, byteLength | 0), u);
@@ -3924,7 +5353,7 @@ var WebGL2Backend = class extends WebGL2Renderer {
     const gl = this.gl, w = Math.max(1, width | 0), h = Math.max(1, height | 0);
     if (!["rgba", "depth"].includes(format)) throw new RangeError("createTexture: format \u306F 'rgba' | 'depth'\u3002");
     const prev = gl.getParameter(gl.TEXTURE_BINDING_2D), handle = gl.createTexture();
-    if (!handle) throw new MassiveEngineError("GPU \u30C6\u30AF\u30B9\u30C1\u30E3\u3092\u4F5C\u6210\u3067\u304D\u307E\u305B\u3093\u3002", "E_GPU_RESOURCE");
+    if (!handle) throw new MassiveEngineError2("GPU \u30C6\u30AF\u30B9\u30C1\u30E3\u3092\u4F5C\u6210\u3067\u304D\u307E\u305B\u3093\u3002", "E_GPU_RESOURCE");
     gl.bindTexture(gl.TEXTURE_2D, handle);
     gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, flipY ? 1 : 0);
     if (format === "depth") gl.texImage2D(gl.TEXTURE_2D, 0, gl.DEPTH_COMPONENT24, w, h, 0, gl.DEPTH_COMPONENT, gl.UNSIGNED_INT, null);
@@ -3942,13 +5371,13 @@ var WebGL2Backend = class extends WebGL2Renderer {
     this._checkAlive();
     if (typeof source !== "string" || !source) throw new TypeError("createShader: source \u6587\u5B57\u5217\u304C\u5FC5\u8981\u3067\u3059\u3002");
     const gl = this.gl, type = stage === "fragment" ? gl.FRAGMENT_SHADER : gl.VERTEX_SHADER, handle = gl.createShader(type);
-    if (!handle) throw new MassiveEngineError("\u30B7\u30A7\u30FC\u30C0\u3092\u4F5C\u6210\u3067\u304D\u307E\u305B\u3093\u3002", "E_SHADER");
+    if (!handle) throw new MassiveEngineError2("\u30B7\u30A7\u30FC\u30C0\u3092\u4F5C\u6210\u3067\u304D\u307E\u305B\u3093\u3002", "E_SHADER");
     gl.shaderSource(handle, source);
     gl.compileShader(handle);
     if (!gl.getShaderParameter(handle, gl.COMPILE_STATUS)) {
       const log = gl.getShaderInfoLog(handle) || "";
       gl.deleteShader(handle);
-      throw new MassiveEngineError("\u30B7\u30A7\u30FC\u30C0\u306E\u30B3\u30F3\u30D1\u30A4\u30EB\u306B\u5931\u6557 [" + stage + "]: " + log, "E_SHADER");
+      throw new MassiveEngineError2("\u30B7\u30A7\u30FC\u30C0\u306E\u30B3\u30F3\u30D1\u30A4\u30EB\u306B\u5931\u6557 [" + stage + "]: " + log, "E_SHADER");
     }
     return this._registry.add(new ShaderResource(handle, { backend: this, kind: "shader", stage, release: (res) => safeDelete(gl, () => gl.deleteShader(res.handle)) }));
   }
@@ -3966,7 +5395,7 @@ var WebGL2Backend = class extends WebGL2Renderer {
       if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) {
         const log = gl.getShaderInfoLog(s) || "";
         for (const x of temp) gl.deleteShader(x);
-        throw new MassiveEngineError("\u30B7\u30A7\u30FC\u30C0\u306E\u30B3\u30F3\u30D1\u30A4\u30EB\u306B\u5931\u6557 [" + stage + "]: " + log, "E_SHADER");
+        throw new MassiveEngineError2("\u30B7\u30A7\u30FC\u30C0\u306E\u30B3\u30F3\u30D1\u30A4\u30EB\u306B\u5931\u6557 [" + stage + "]: " + log, "E_SHADER");
       }
       return s;
     };
@@ -3979,7 +5408,7 @@ var WebGL2Backend = class extends WebGL2Renderer {
     if (!gl.getProgramParameter(handle, gl.LINK_STATUS)) {
       const log = gl.getProgramInfoLog(handle) || "";
       gl.deleteProgram(handle);
-      throw new MassiveEngineError("\u30D7\u30ED\u30B0\u30E9\u30E0\u306E\u30EA\u30F3\u30AF\u306B\u5931\u6557: " + log, "E_SHADER");
+      throw new MassiveEngineError2("\u30D7\u30ED\u30B0\u30E9\u30E0\u306E\u30EA\u30F3\u30AF\u306B\u5931\u6557: " + log, "E_SHADER");
     }
     return this._registry.add(new ShaderResource(handle, { backend: this, kind: "program", release: (res) => safeDelete(gl, () => gl.deleteProgram(res.handle)) }));
   }
@@ -4009,7 +5438,7 @@ var WebGL2Backend = class extends WebGL2Renderer {
       gl.deleteTexture(tex);
       gl.deleteFramebuffer(fbo);
       if (rb) gl.deleteRenderbuffer(rb);
-      throw new MassiveEngineError("RenderTarget \u306E\u30D5\u30EC\u30FC\u30E0\u30D0\u30C3\u30D5\u30A1\u304C\u4E0D\u5B8C\u5168\u3067\u3059\u3002", "E_RENDER_TARGET");
+      throw new MassiveEngineError2("RenderTarget \u306E\u30D5\u30EC\u30FC\u30E0\u30D0\u30C3\u30D5\u30A1\u304C\u4E0D\u5B8C\u5168\u3067\u3059\u3002", "E_RENDER_TARGET");
     }
     const res = new RenderTargetResource(fbo, {
       backend: this,
@@ -4026,6 +5455,29 @@ var WebGL2Backend = class extends WebGL2Renderer {
       })
     });
     return this._registry.add(res);
+  }
+  /* ---------------- GPU Compute（P3-A）: WebGL2 は非対応（偽装しない） ---------------- */
+  get computeSupported() {
+    return false;
+  }
+  _computeUnsupported() {
+    this._checkAlive();
+    throw new MassiveEngineError2("WebGL2 \u306F GPU Compute\uFF08\u30B9\u30C8\u30EC\u30FC\u30B8\u30D0\u30C3\u30D5\u30A1\u30FB\u30B3\u30F3\u30D4\u30E5\u30FC\u30C8\u30B7\u30A7\u30FC\u30C0\uFF09\u306B\u5BFE\u5FDC\u3057\u3066\u3044\u307E\u305B\u3093\u3002WebGPU \u30D0\u30C3\u30AF\u30A8\u30F3\u30C9\u3092\u4F7F\u7528\u3057\u3066\u304F\u3060\u3055\u3044\u3002", "E_BACKEND_UNSUPPORTED");
+  }
+  createComputePipeline() {
+    return this._computeUnsupported();
+  }
+  createComputeBindGroup() {
+    return this._computeUnsupported();
+  }
+  dispatchCompute() {
+    return this._computeUnsupported();
+  }
+  createStorageBuffer() {
+    return this._computeUnsupported();
+  }
+  readStorageBuffer() {
+    return this._computeUnsupported();
   }
   /** コンテキスト喪失: 既存描画リソースに加え、ユーザー生成リソースも「無効」として印を付ける。 */
   handleContextLost() {
@@ -4045,6 +5497,1787 @@ var WebGL2Backend = class extends WebGL2Renderer {
 };
 __publicField(WebGL2Backend, "backendName", "webgl2");
 __publicField(WebGL2Backend, "implemented", true);
+
+// src/render/compute.js
+var COMPUTE_DEFAULT_ENTRY_POINT = "main";
+var COMPUTE_DEFAULT_WORKGROUP_SIZE = Object.freeze([64, 1, 1]);
+function parseWorkgroupSize(code) {
+  if (typeof code !== "string") return null;
+  const m = /@workgroup_size\s*\(\s*(\d+)\s*(?:,\s*(\d+)\s*)?(?:,\s*(\d+)\s*)?\)/.exec(code);
+  if (!m) return null;
+  return [Number(m[1]), Number(m[2] || 1), Number(m[3] || 1)];
+}
+function normalizeWorkgroupSize(size, { name = "workgroupSize" } = {}) {
+  if (size === null || size === void 0) return null;
+  const v = typeof size === "number" ? [size, 1, 1] : Array.from(size);
+  if (v.length < 1 || v.length > 3) throw new RangeError(name + ": \u8981\u7D20\u6570\u306F 1\u301C3\uFF08x, y, z\uFF09\u3067\u3059\u3002");
+  const out = [v[0], v[1] === void 0 ? 1 : v[1], v[2] === void 0 ? 1 : v[2]];
+  for (let i = 0; i < 3; i++) if (!Number.isInteger(out[i]) || out[i] < 1) throw new RangeError(name + ": \u5404\u8981\u7D20\u306F 1 \u4EE5\u4E0A\u306E\u6574\u6570\u304C\u5FC5\u8981\u3067\u3059\u3002");
+  return out;
+}
+function hashString(str) {
+  let h = 2166136261;
+  for (let i = 0; i < str.length; i++) {
+    h ^= str.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return (h >>> 0).toString(16).padStart(8, "0");
+}
+function validateComputeDescriptor({ code, entryPoint = COMPUTE_DEFAULT_ENTRY_POINT } = {}) {
+  if (typeof code !== "string" || !code.trim()) throw new TypeError("createComputePipeline: WGSL \u306E code \u6587\u5B57\u5217\u304C\u5FC5\u8981\u3067\u3059\u3002");
+  if (typeof entryPoint !== "string" || !entryPoint.trim()) throw new TypeError("createComputePipeline: entryPoint \u306F\u7A7A\u3067\u306A\u3044\u6587\u5B57\u5217\u304C\u5FC5\u8981\u3067\u3059\u3002");
+  return true;
+}
+var ComputePipelineEntry = class {
+  constructor(backend, key, handle, info = {}) {
+    this.backend = backend;
+    this.key = key;
+    this.handle = handle;
+    this.layout = info.layout || null;
+    this.code = info.code || "";
+    this.entryPoint = info.entryPoint || COMPUTE_DEFAULT_ENTRY_POINT;
+    this.workgroupSize = info.workgroupSize || COMPUTE_DEFAULT_WORKGROUP_SIZE;
+    this.constants = info.constants || null;
+    this.refs = 1;
+    this.disposed = false;
+  }
+};
+var ComputePipeline = class {
+  constructor(backend, entry) {
+    this.backend = backend;
+    this._entry = entry;
+    this.entryPoint = entry.entryPoint;
+    this.workgroupSize = entry.workgroupSize.slice();
+    this.constants = entry.constants;
+    this.disposed = false;
+    this._bindGroups = /* @__PURE__ */ new Set();
+    this.stats = { dispatches: 0, invocations: 0 };
+  }
+  get handle() {
+    return this._entry.handle;
+  }
+  get key() {
+    return this._entry.key;
+  }
+  get valid() {
+    return !this.disposed && !this._entry.disposed && !this.backend.lost && !this.backend.disposed;
+  }
+  get bindGroupCount() {
+    return this._bindGroups.size;
+  }
+  /** ストレージバッファ等からバインドグループを作る。entries: [{ binding, resource, offset?, size? }] */
+  createBindGroup(entries, options = {}) {
+    if (this.disposed) throw new MassiveEngineError2("ComputePipeline \u306F\u7834\u68C4\u6E08\u307F\u3067\u3059\u3002", "E_DISPOSED");
+    return this.backend.createComputeBindGroup(this, entries, options);
+  }
+  /** dispatch({ x, y, z, bindGroups }) または dispatch(x, y, z, bindGroups)。 */
+  dispatch(options = {}, y = 1, z = 1, bindGroups = []) {
+    if (this.disposed) throw new MassiveEngineError2("ComputePipeline \u306F\u7834\u68C4\u6E08\u307F\u3067\u3059\u3002", "E_DISPOSED");
+    if (typeof options === "object" && options !== null) return this.backend.dispatchCompute(this, options);
+    return this.backend.dispatchCompute(this, { workgroups: [options, y, z], bindGroups });
+  }
+  /** 要素数から workgroup 数を計算して dispatch する（x 次元のみ。divisor は 1 要素あたりの処理数）。 */
+  dispatchFor(elementCount, { bindGroups = [], divisor = 1, y = 1, z = 1 } = {}) {
+    if (!Number.isInteger(elementCount) || elementCount < 0) throw new RangeError("dispatchFor: elementCount \u306F 0 \u4EE5\u4E0A\u306E\u6574\u6570\u304C\u5FC5\u8981\u3067\u3059\u3002");
+    if (!Number.isInteger(divisor) || divisor < 1) throw new RangeError("dispatchFor: divisor \u306F 1 \u4EE5\u4E0A\u306E\u6574\u6570\u304C\u5FC5\u8981\u3067\u3059\u3002");
+    const perGroup = this.workgroupSize[0] * this.workgroupSize[1] * this.workgroupSize[2] * divisor;
+    const x = Math.max(1, Math.ceil(elementCount / perGroup));
+    return this.dispatch({ workgroups: [x, y, z], bindGroups });
+  }
+  /** 冪等。同一パイプラインを共有する他ラッパーが残っている間は GPU パイプラインを保持する。 */
+  dispose() {
+    if (this.disposed) return false;
+    this.disposed = true;
+    for (const bg of Array.from(this._bindGroups)) bg.dispose();
+    this._bindGroups.clear();
+    this.backend._releaseComputePipeline(this._entry);
+    return true;
+  }
+};
+var ComputeBindGroup = class {
+  constructor(pipeline, handle, { group = 0, entries = [], label = "" } = {}) {
+    this.pipeline = pipeline;
+    this.handle = handle;
+    this.group = group;
+    this.entries = entries;
+    this.label = label;
+    this.disposed = false;
+  }
+  get valid() {
+    return !this.disposed && this.pipeline.valid;
+  }
+  dispose() {
+    if (this.disposed) return false;
+    this.disposed = true;
+    this.pipeline._bindGroups.delete(this);
+    return true;
+  }
+};
+var StorageBuffer = class {
+  constructor(backend, resource, { readOnly = false, label = "" } = {}) {
+    this.backend = backend;
+    this.resource = resource;
+    this.readOnly = !!readOnly;
+    this.label = label;
+  }
+  get id() {
+    return this.resource.id;
+  }
+  get handle() {
+    return this.resource.handle;
+  }
+  get size() {
+    return this.resource.bytes;
+  }
+  get bytes() {
+    return this.resource.bytes;
+  }
+  get disposed() {
+    return this.resource.disposed;
+  }
+  get valid() {
+    return this.resource.valid;
+  }
+  /** CPU → GPU アップロード（queue.writeBuffer）。offset は 4 の倍数。 */
+  write(data, { offset = 0 } = {}) {
+    if (this.readOnly) throw new MassiveEngineError2("read-only StorageBuffer \u306B\u306F\u66F8\u304D\u8FBC\u3081\u307E\u305B\u3093\uFF08readOnly:false \u3067\u4F5C\u6210\u3057\u3066\u304F\u3060\u3055\u3044\uFF09\u3002", "E_BUFFER_STATE");
+    if (this.resource.disposed) throw new MassiveEngineError2("StorageBuffer \u306F\u7834\u68C4\u6E08\u307F\u3067\u3059\u3002", "E_DISPOSED");
+    return this.backend.writeStorageBuffer(this, data, offset);
+  }
+  /** GPU → CPU 読み戻し（非同期）。返り値は Uint8Array。 */
+  read(options = {}) {
+    return this.backend.readStorageBuffer(this, options);
+  }
+  /** 読み戻しを型付き配列として返す（要素境界に合わない場合は RangeError）。 */
+  async readAs(Ctor, options = {}) {
+    const bytes = await this.read(options);
+    const bpe = Ctor.BYTES_PER_ELEMENT || 1;
+    if (bytes.byteOffset % bpe !== 0 || bytes.byteLength % bpe !== 0) throw new RangeError("readAs: \u8AAD\u307F\u623B\u3057\u7BC4\u56F2\u304C " + Ctor.name + " \u306E\u8981\u7D20\u5883\u754C\u306B\u5408\u3044\u307E\u305B\u3093\u3002");
+    return new Ctor(bytes.buffer, bytes.byteOffset, bytes.byteLength / bpe);
+  }
+  /** 別バッファへ GPU コピー。 */
+  copyTo(dst, options = {}) {
+    return this.backend.copyStorageBuffer(this, dst, options);
+  }
+  /** リサイズ（新しい GPU バッファを確保して内容をコピーし、旧バッファを破棄）。 */
+  resize(newSize) {
+    return this.backend.resizeStorageBuffer(this, newSize);
+  }
+  dispose() {
+    const released = this.resource.dispose();
+    if (released && this.backend && typeof this.backend._releaseStorageBuffer === "function") this.backend._releaseStorageBuffer(this);
+    return released;
+  }
+};
+
+// src/gpu-culling-shaders.js
+var CULL_WORKGROUP_SIZE = 64;
+function cullingShader(workgroupSize = CULL_WORKGROUP_SIZE) {
+  return `
+struct ObjectData {
+  sphere: vec4f,    // xyz=center, w=radius
+  aabbMin: vec4f,
+  aabbMax: vec4f,
+  payload: vec4f,   // x=payload id, y=distance, ...
+};
+struct Params {
+  planes: array<vec4f, 6>,
+  counts: vec4u,    // x=objectCount, y=mode (0 sphere / 1 aabb)
+  extra: vec4u,
+};
+struct Stats {
+  visible: atomic<u32>,
+  culled: atomic<u32>,
+  total: u32,
+  pad: u32,
+};
+struct DrawArgs {
+  vertexCount: u32,
+  instanceCount: atomic<u32>,
+  firstVertex: u32,
+  firstInstance: u32,
+};
+@group(0) @binding(0) var<uniform> params: Params;
+@group(0) @binding(1) var<storage, read> objects: array<ObjectData>;
+@group(0) @binding(2) var<storage, read_write> visibility: array<u32>;
+@group(0) @binding(3) var<storage, read_write> visibleIndices: array<u32>;
+@group(0) @binding(4) var<storage, read_write> stats: Stats;
+@group(0) @binding(5) var<storage, read_write> args: DrawArgs;
+
+@compute @workgroup_size(${workgroupSize})
+fn main(@builtin(global_invocation_id) gid: vec3u) {
+  let i = gid.x;
+  if (i >= params.counts.x) { return; }
+  let o = objects[i];
+  var vis = true;
+  if (params.counts.y == 0u) {
+    for (var k = 0u; k < 6u; k++) {
+      let pl = params.planes[k];
+      if (dot(pl.xyz, o.sphere.xyz) + pl.w < -o.sphere.w) { vis = false; }
+    }
+  } else {
+    for (var k = 0u; k < 6u; k++) {
+      let pl = params.planes[k];
+      let p = select(o.aabbMin.xyz, o.aabbMax.xyz, pl.xyz >= vec3f(0.0));
+      if (dot(pl.xyz, p) + pl.w < 0.0) { vis = false; }
+    }
+  }
+  if (vis) {
+    visibility[i] = 1u;
+    let idx = atomicAdd(&stats.visible, 1u);
+    visibleIndices[idx] = i;
+    atomicAdd(&args.instanceCount, 1u);
+  } else {
+    visibility[i] = 0u;
+    atomicAdd(&stats.culled, 1u);
+  }
+}
+`;
+}
+function instancedCullingShader(workgroupSize = CULL_WORKGROUP_SIZE) {
+  return `
+struct Params {
+  planes: array<vec4f, 6>,
+  sphere: vec4f,        // xyz=local center, w=local radius
+  counts: vec4u,        // x=instanceCount
+  world: mat4x4f,
+  viewProjection: mat4x4f,
+  hzbParams: vec4f,     // x=level0 width, y=level0 height, z=mipCount, w=hzb available
+  occlusion: vec4f,    // x=depthBias, y=worldMargin, z=screenLimit, w=flags (1=occlusion, 2=frustum)
+};
+struct Args {
+  vertexCount: u32,
+  instanceCount: atomic<u32>,
+  firstVertex: u32,
+  firstInstance: u32,
+};
+struct Stats {
+  visible: atomic<u32>,
+  culled: atomic<u32>,
+  occluded: atomic<u32>,
+  total: u32,
+};
+@group(0) @binding(0) var<uniform> params: Params;
+@group(0) @binding(1) var<storage, read> matrices: array<mat4x4f>;
+@group(0) @binding(2) var<storage, read> colors: array<vec4f>;
+@group(0) @binding(3) var<storage, read_write> outMatrices: array<mat4x4f>;
+@group(0) @binding(4) var<storage, read_write> outColors: array<vec4f>;
+@group(0) @binding(5) var<storage, read_write> args: Args;
+@group(0) @binding(6) var<storage, read_write> visibility: array<u32>;
+@group(0) @binding(7) var<storage, read_write> stats: Stats;
+@group(0) @binding(8) var hzb: texture_2d<f32>;
+
+/** \u30EF\u30FC\u30EB\u30C9\u7403\u3092\u753B\u9762\u77E9\u5F62\uFF0B\u6700\u5C0F\u6DF1\u5EA6\u3078\u5C04\u5F71\u3057\u3001HZB \u3068\u6BD4\u8F03\u3059\u308B\uFF08\u4E0D\u78BA\u5B9F\u306A\u3089 false = \u63CF\u753B\uFF09\u3002 */
+fn occlusionTest(center: vec3f, radius: f32) -> bool {
+  var minUv = vec2f(1e9);
+  var maxUv = vec2f(-1e9);
+  var minDepth = 1e9;
+  for (var k = 0u; k < 8u; k++) {
+    let off = vec3f(select(-1.0, 1.0, (k & 1u) != 0u), select(-1.0, 1.0, (k & 2u) != 0u), select(-1.0, 1.0, (k & 4u) != 0u));
+    let clip = params.viewProjection * vec4f(center + off * radius, 1.0);
+    if (clip.w <= 0.0) { return false; } // \u30AB\u30E1\u30E9\u306E\u5F8C\u308D\u30FB\u5883\u754C\u306F\u63CF\u753B
+    let ndc = clip.xyz / clip.w;
+    let uv = vec2f(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
+    minUv = min(minUv, uv);
+    maxUv = max(maxUv, uv);
+    minDepth = min(minDepth, ndc.z);
+  }
+  if (!(minDepth > 0.0 && minDepth < 1.0)) { return false; }
+  minUv = clamp(minUv, vec2f(0.0), vec2f(1.0));
+  maxUv = clamp(maxUv, vec2f(0.0), vec2f(1.0));
+  let rect = maxUv - minUv;
+  if (rect.x <= 0.0 || rect.y <= 0.0) { return false; }
+  if (max(rect.x, rect.y) > params.occlusion.z) { return false; } // \u5927\u304D\u3059\u304E\u308B\u7269\u306F\u5224\u5B9A\u3057\u306A\u3044
+  let sizePx = max(rect.x * params.hzbParams.x, rect.y * params.hzbParams.y);
+  var level = 0u;
+  if (sizePx > 1.0) { level = u32(floor(log2(sizePx))); }
+  let mipCount = max(1u, u32(params.hzbParams.z));
+  level = min(level, mipCount - 1u);
+  let dims = vec2f(textureDimensions(hzb, i32(level)));
+  let uv = (minUv + maxUv) * 0.5;
+  let coord = vec2i(clamp(uv * dims, vec2f(0.0), dims - vec2f(1.0)));
+  let hzbDepth = textureLoad(hzb, coord, i32(level)).r;
+  return hzbDepth < 1.0 && minDepth > hzbDepth + params.occlusion.x;
+}
+
+@compute @workgroup_size(${workgroupSize})
+fn main(@builtin(global_invocation_id) gid: vec3u) {
+  let i = gid.x;
+  if (i >= params.counts.x) { return; }
+  let m = matrices[i];
+  let world = params.world * m;
+  let center = (world * vec4f(params.sphere.xyz, 1.0)).xyz;
+  let sx = length(world[0].xyz);
+  let sy = length(world[1].xyz);
+  let sz = length(world[2].xyz);
+  let radius = params.sphere.w * max(sx, max(sy, sz));
+
+  var frustumVisible = true;
+  if ((u32(params.occlusion.w) & 2u) != 0u) {
+    for (var k = 0u; k < 6u; k++) {
+      let pl = params.planes[k];
+      if (dot(pl.xyz, center) + pl.w < -radius) { frustumVisible = false; }
+    }
+  }
+  var occluded = false;
+  if (frustumVisible && (u32(params.occlusion.w) & 1u) != 0u && params.hzbParams.w > 0.5) {
+    occluded = occlusionTest(center, radius + params.occlusion.y);
+  }
+  if (frustumVisible && !occluded) {
+    let idx = atomicAdd(&args.instanceCount, 1u);
+    outMatrices[idx] = m;
+    outColors[idx] = colors[i];
+    visibility[i] = 1u;
+    atomicAdd(&stats.visible, 1u);
+  } else {
+    visibility[i] = 0u;
+    if (!frustumVisible) { atomicAdd(&stats.culled, 1u); } else { atomicAdd(&stats.occluded, 1u); }
+  }
+}
+`;
+}
+
+// src/hzb.js
+var OCCLUSION_MODES = Object.freeze(["off", "gpu", "cpu", "auto"]);
+var clamp013 = (v) => v < 0 ? 0 : v > 1 ? 1 : v;
+var HierarchicalZBuffer = class {
+  constructor(width, height, { reversedZ = false, maxLevels = 12 } = {}) {
+    if (!Number.isInteger(width) || width < 1 || !Number.isInteger(height) || height < 1) throw new RangeError("HierarchicalZBuffer: width/height \u306F 1 \u4EE5\u4E0A\u306E\u6574\u6570\u3067\u3059\u3002");
+    this.reversedZ = !!reversedZ;
+    this.maxLevels = maxLevels;
+    this.width = width;
+    this.height = height;
+    this.levels = [];
+    this.resize(width, height);
+  }
+  resize(width, height) {
+    if (!Number.isInteger(width) || width < 1 || !Number.isInteger(height) || height < 1) throw new RangeError("HierarchicalZBuffer.resize: width/height \u306F 1 \u4EE5\u4E0A\u306E\u6574\u6570\u3067\u3059\u3002");
+    this.width = width;
+    this.height = height;
+    this.levels = [];
+    const baseW = Math.max(1, Math.ceil(width / 2)), baseH = Math.max(1, Math.ceil(height / 2));
+    const mipCount = Math.min(this.maxLevels, Math.floor(Math.log2(Math.max(baseW, baseH))) + 1);
+    for (let i = 0; i < mipCount; i++) {
+      const w = Math.max(1, baseW >> i), h = Math.max(1, baseH >> i);
+      this.levels.push({ width: w, height: h, data: new Float32Array(w * h).fill(this.reversedZ ? 0 : 1) });
+    }
+    return this;
+  }
+  get mipCount() {
+    return this.levels.length;
+  }
+  get level0Width() {
+    return this.levels[0].width;
+  }
+  get level0Height() {
+    return this.levels[0].height;
+  }
+  /** 深度画像（0..1, near=0 far=1）からピラミッドを作る。level 0 は 2x2 集約。 */
+  buildFromDepth(depth, width = this.width, height = this.height) {
+    if (!depth || depth.length < width * height) throw new RangeError("HierarchicalZBuffer.buildFromDepth: depth \u304C width*height \u306B\u8DB3\u308A\u307E\u305B\u3093\u3002");
+    if (width !== this.width || height !== this.height) this.resize(width, height);
+    const l0 = this.levels[0], far = this.reversedZ ? 0 : 1;
+    l0.data.fill(far);
+    for (let y = 0; y < l0.height; y++) for (let x = 0; x < l0.width; x++) {
+      let v = this.reversedZ ? 1 : 0;
+      for (let dy = 0; dy < 2; dy++) for (let dx = 0; dx < 2; dx++) {
+        const sx = x * 2 + dx, sy = y * 2 + dy;
+        if (sx >= width || sy >= height) continue;
+        const d = depth[sy * width + sx];
+        v = this.reversedZ ? Math.min(v, clamp013(d)) : Math.max(v, clamp013(d));
+      }
+      l0.data[y * l0.width + x] = v;
+    }
+    this._buildUpperLevels();
+    return this;
+  }
+  _buildUpperLevels() {
+    for (let i = 1; i < this.levels.length; i++) {
+      const src = this.levels[i - 1], dst = this.levels[i];
+      for (let y = 0; y < dst.height; y++) for (let x = 0; x < dst.width; x++) {
+        let v = this.reversedZ ? 1 : 0;
+        for (let dy = 0; dy < 2; dy++) for (let dx = 0; dx < 2; dx++) {
+          const sx = x * 2 + dx, sy = y * 2 + dy;
+          if (sx >= src.width || sy >= src.height) continue;
+          const d = src.data[sy * src.width + sx];
+          v = this.reversedZ ? Math.min(v, d) : Math.max(v, d);
+        }
+        dst.data[y * dst.width + x] = v;
+      }
+    }
+  }
+  /** 既に集約済みの level 0（GPU HZB の readback 等）から上位階層を作る。 */
+  buildFromLevel0(width, height, data) {
+    if (!Number.isInteger(width) || width < 1 || !Number.isInteger(height) || height < 1) throw new RangeError("HierarchicalZBuffer.buildFromLevel0: width/height \u304C\u4E0D\u6B63\u3067\u3059\u3002");
+    if (!data || data.length < width * height) throw new RangeError("HierarchicalZBuffer.buildFromLevel0: data \u304C\u8DB3\u308A\u307E\u305B\u3093\u3002");
+    this.width = width * 2;
+    this.height = height * 2;
+    this.levels = [];
+    const mipCount = Math.min(this.maxLevels, Math.floor(Math.log2(Math.max(width, height))) + 1);
+    for (let i = 0; i < mipCount; i++) {
+      const w = Math.max(1, width >> i), h = Math.max(1, height >> i);
+      this.levels.push({ width: w, height: h, data: new Float32Array(w * h) });
+    }
+    this.levels[0].data.set(data.subarray ? data.subarray(0, width * height) : data.slice(0, width * height));
+    this._buildUpperLevels();
+    return this;
+  }
+  sample(level, x, y) {
+    const l = this.levels[Math.max(0, Math.min(this.levels.length - 1, level | 0))];
+    const cx = Math.max(0, Math.min(l.width - 1, x | 0)), cy = Math.max(0, Math.min(l.height - 1, y | 0));
+    return l.data[cy * l.width + cx];
+  }
+  _projectCorners(corners, viewProjection) {
+    let minUx = Infinity, minUy = Infinity, maxUx = -Infinity, maxUy = -Infinity, minDepth = Infinity;
+    for (const c of corners) {
+      const x = c[0], y = c[1], z = c[2];
+      const cw = viewProjection[3] * x + viewProjection[7] * y + viewProjection[11] * z + viewProjection[15];
+      if (!(cw > 0)) return null;
+      const cx = viewProjection[0] * x + viewProjection[4] * y + viewProjection[8] * z + viewProjection[12];
+      const cy = viewProjection[1] * x + viewProjection[5] * y + viewProjection[9] * z + viewProjection[13];
+      const cz = viewProjection[2] * x + viewProjection[6] * y + viewProjection[10] * z + viewProjection[14];
+      const ndcX = cx / cw, ndcY = cy / cw, ndcZ = cz / cw;
+      const ux = ndcX * 0.5 + 0.5, uy = 0.5 - ndcY * 0.5;
+      if (ux < minUx) minUx = ux;
+      if (ux > maxUx) maxUx = ux;
+      if (uy < minUy) minUy = uy;
+      if (uy > maxUy) maxUy = uy;
+      if (ndcZ < minDepth) minDepth = ndcZ;
+    }
+    return { minUx, minUy, maxUx, maxUy, minDepth };
+  }
+  _test(corners, viewProjection, { bias = 0, screenLimit = 0.4 } = {}) {
+    const pr = this._projectCorners(corners, viewProjection);
+    if (!pr) return false;
+    if (!(pr.minDepth > 0 && pr.minDepth < 1)) return false;
+    const minUx = clamp013(pr.minUx), minUy = clamp013(pr.minUy), maxUx = clamp013(pr.maxUx), maxUy = clamp013(pr.maxUy);
+    const rw = maxUx - minUx, rh = maxUy - minUy;
+    if (rw <= 0 || rh <= 0 || Math.max(rw, rh) > screenLimit) return false;
+    const sizePx = Math.max(rw * this.level0Width, rh * this.level0Height);
+    let level = sizePx > 1 ? Math.floor(Math.log2(sizePx)) : 0;
+    level = Math.min(level, this.mipCount - 1);
+    const lv = this.levels[level];
+    const x = Math.max(0, Math.min(lv.width - 1, Math.floor((minUx + maxUx) * 0.5 * lv.width)));
+    const y = Math.max(0, Math.min(lv.height - 1, Math.floor((minUy + maxUy) * 0.5 * lv.height)));
+    const occluder = lv.data[y * lv.width + x];
+    if (this.reversedZ) return occluder > 0 && pr.minDepth < occluder - bias;
+    return occluder < 1 && pr.minDepth > occluder + bias;
+  }
+  isSphereOccluded(center, radius, viewProjection, opts = {}) {
+    const r = radius + (opts.margin || 0), corners = [];
+    for (let k = 0; k < 8; k++) corners.push([center[0] + (k & 1 ? r : -r), center[1] + (k & 2 ? r : -r), center[2] + (k & 4 ? r : -r)]);
+    return this._test(corners, viewProjection, opts);
+  }
+  isAABBOccluded(min, max, viewProjection, opts = {}) {
+    const m = opts.margin || 0, corners = [];
+    for (let k = 0; k < 8; k++) corners.push([(k & 1 ? max[0] : min[0]) + (k & 1 ? m : -m), (k & 2 ? max[1] : min[1]) + (k & 2 ? m : -m), (k & 4 ? max[2] : min[2]) + (k & 4 ? m : -m)]);
+    return this._test(corners, viewProjection, opts);
+  }
+  dispose() {
+    this.levels = [];
+    return true;
+  }
+};
+
+// src/gpu-culling.js
+var CULLING_MODES = Object.freeze(["disabled", "cpu", "gpu", "auto"]);
+var CULL_OBJECT_BYTES = 64;
+var CULL_DEFAULT_WORKGROUP = CULL_WORKGROUP_SIZE;
+var AUTO_GPU_THRESHOLD = 4096;
+var AUTO_CPU_THRESHOLD = 128;
+var U = () => typeof GPUBufferUsage !== "undefined" ? GPUBufferUsage : {};
+var finite3 = (v) => Array.isArray(v) || ArrayBuffer.isView(v) ? v.length === 3 && Number.isFinite(v[0]) && Number.isFinite(v[1]) && Number.isFinite(v[2]) : false;
+var FrustumPlane = class _FrustumPlane {
+  constructor(normal = [0, 0, 1], constant = 0) {
+    if (!finite3(normal)) throw new TypeError("FrustumPlane: normal \u306F [x,y,z] \u304C\u5FC5\u8981\u3067\u3059\u3002");
+    const len = Math.hypot(normal[0], normal[1], normal[2]);
+    if (!(len > 0)) throw new RangeError("FrustumPlane: normal \u304C 0 \u30D9\u30AF\u30C8\u30EB\u3067\u3059\u3002");
+    if (!Number.isFinite(constant)) throw new TypeError("FrustumPlane: constant \u306F\u6709\u9650\u6570\u304C\u5FC5\u8981\u3067\u3059\u3002");
+    this.normal = [normal[0] / len, normal[1] / len, normal[2] / len];
+    this.constant = constant / len;
+  }
+  static fromArray(a, offset = 0) {
+    return new _FrustumPlane([a[offset], a[offset + 1], a[offset + 2]], a[offset + 3]);
+  }
+  distanceToPoint(x, y, z) {
+    return this.normal[0] * x + this.normal[1] * y + this.normal[2] * z + this.constant;
+  }
+  intersectsSphere(center, radius) {
+    return this.distanceToPoint(center[0], center[1], center[2]) >= -radius;
+  }
+  intersectsAABB(min, max) {
+    const n = this.normal;
+    const x = n[0] >= 0 ? max[0] : min[0], y = n[1] >= 0 ? max[1] : min[1], z = n[2] >= 0 ? max[2] : min[2];
+    return n[0] * x + n[1] * y + n[2] * z + this.constant >= 0;
+  }
+  toArray(out = [0, 0, 0, 0]) {
+    out[0] = this.normal[0];
+    out[1] = this.normal[1];
+    out[2] = this.normal[2];
+    out[3] = this.constant;
+    return out;
+  }
+};
+function extractFrustumPlanes(viewProjection) {
+  const f = new Frustum().setFromMatrix(viewProjection), p = f.planes;
+  return Array.from({ length: 6 }, (_, i) => FrustumPlane.fromArray(p, i * 4));
+}
+function frustumPlaneArray(viewProjection, out = new Float32Array(24)) {
+  const f = new Frustum().setFromMatrix(viewProjection), p = f.planes;
+  for (let i = 0; i < 24; i++) out[i] = p[i];
+  return out;
+}
+function transformPoint(m, p, out = [0, 0, 0]) {
+  out[0] = m[0] * p[0] + m[4] * p[1] + m[8] * p[2] + m[12];
+  out[1] = m[1] * p[0] + m[5] * p[1] + m[9] * p[2] + m[13];
+  out[2] = m[2] * p[0] + m[6] * p[1] + m[10] * p[2] + m[14];
+  return out;
+}
+function maxScale(m) {
+  const a = Math.hypot(m[0], m[1], m[2]), b = Math.hypot(m[4], m[5], m[6]), c = Math.hypot(m[8], m[9], m[10]);
+  return Math.max(a, b, c);
+}
+var BoundingSphere = class _BoundingSphere {
+  constructor(center = [0, 0, 0], radius = 0) {
+    this.center = [0, 0, 0];
+    this.radius = 0;
+    this.set(center, radius);
+  }
+  set(center, radius) {
+    if (!finite3(center)) throw new TypeError("BoundingSphere: center \u306F [x,y,z] \u304C\u5FC5\u8981\u3067\u3059\u3002");
+    if (!Number.isFinite(radius) || radius < 0) throw new RangeError("BoundingSphere: radius \u306F 0 \u4EE5\u4E0A\u306E\u6709\u9650\u6570\u304C\u5FC5\u8981\u3067\u3059\u3002");
+    this.center = [center[0], center[1], center[2]];
+    this.radius = radius;
+    return this;
+  }
+  static fromAABB(min, max) {
+    if (!finite3(min) || !finite3(max)) throw new TypeError("BoundingSphere.fromAABB: min/max \u306F [x,y,z] \u304C\u5FC5\u8981\u3067\u3059\u3002");
+    for (let i = 0; i < 3; i++) if (min[i] > max[i]) throw new RangeError("BoundingSphere.fromAABB: min > max\u3002");
+    const c = [(min[0] + max[0]) / 2, (min[1] + max[1]) / 2, (min[2] + max[2]) / 2];
+    return new _BoundingSphere(c, Math.hypot(max[0] - c[0], max[1] - c[1], max[2] - c[2]));
+  }
+  transform(matrix) {
+    const c = transformPoint(matrix, this.center);
+    return new _BoundingSphere(c, this.radius * maxScale(matrix));
+  }
+  intersectsFrustum(frustum) {
+    if (frustum instanceof Frustum) return frustum.intersectsSphere(this.center[0], this.center[1], this.center[2], this.radius);
+    for (const pl of frustum) if (!pl.intersectsSphere(this.center, this.radius)) return false;
+    return true;
+  }
+  toArray(out = [0, 0, 0, 0]) {
+    out[0] = this.center[0];
+    out[1] = this.center[1];
+    out[2] = this.center[2];
+    out[3] = this.radius;
+    return out;
+  }
+};
+var BoundingBox = class _BoundingBox {
+  constructor(min = [0, 0, 0], max = [0, 0, 0]) {
+    this.min = [0, 0, 0];
+    this.max = [0, 0, 0];
+    this.set(min, max);
+  }
+  set(min, max) {
+    if (!finite3(min) || !finite3(max)) throw new TypeError("BoundingBox: min/max \u306F [x,y,z] \u304C\u5FC5\u8981\u3067\u3059\u3002");
+    for (let i = 0; i < 3; i++) if (min[i] > max[i]) throw new RangeError("BoundingBox: min[" + i + "] > max[" + i + "]\u3002");
+    this.min = [min[0], min[1], min[2]];
+    this.max = [max[0], max[1], max[2]];
+    return this;
+  }
+  get center() {
+    return [(this.min[0] + this.max[0]) / 2, (this.min[1] + this.max[1]) / 2, (this.min[2] + this.max[2]) / 2];
+  }
+  get size() {
+    return [this.max[0] - this.min[0], this.max[1] - this.min[1], this.max[2] - this.min[2]];
+  }
+  static fromSphere(center, radius) {
+    return new _BoundingBox([center[0] - radius, center[1] - radius, center[2] - radius], [center[0] + radius, center[1] + radius, center[2] + radius]);
+  }
+  /** 8 隅を変換した保守的なワールド AABB。回転しても取りこぼさない。 */
+  transform(matrix) {
+    const mn = [Infinity, Infinity, Infinity], mx = [-Infinity, -Infinity, -Infinity], p = [0, 0, 0];
+    for (let i = 0; i < 8; i++) {
+      p[0] = i & 1 ? this.max[0] : this.min[0];
+      p[1] = i & 2 ? this.max[1] : this.min[1];
+      p[2] = i & 4 ? this.max[2] : this.min[2];
+      const q = transformPoint(matrix, p);
+      for (let k = 0; k < 3; k++) {
+        if (q[k] < mn[k]) mn[k] = q[k];
+        if (q[k] > mx[k]) mx[k] = q[k];
+      }
+    }
+    return new _BoundingBox(mn, mx);
+  }
+  intersectsFrustum(frustum) {
+    if (frustum instanceof Frustum) return frustum.intersectsAABB(this.min, this.max);
+    for (const pl of frustum) if (!pl.intersectsAABB(this.min, this.max)) return false;
+    return true;
+  }
+};
+function cullInstancesCPU({ matrices, colors = null, count, world, localCenter, localRadius, frustum, outMatrices = null, outColors = null }) {
+  if (!matrices || !world) throw new TypeError("cullInstancesCPU: matrices \u3068 world \u304C\u5FC5\u8981\u3067\u3059\u3002");
+  if (!Number.isInteger(count) || count < 0) throw new RangeError("cullInstancesCPU: count \u306F 0 \u4EE5\u4E0A\u306E\u6574\u6570\u3067\u3059\u3002");
+  const f = frustum instanceof Frustum ? frustum : null;
+  const planes = f ? null : frustum || [];
+  const lc = localCenter || ZERO3;
+  const prod = new Float64Array(16);
+  let visible = 0;
+  for (let i = 0; i < count; i++) {
+    const o = i * 16;
+    for (let col = 0; col < 4; col++) {
+      const b2 = o + col * 4;
+      for (let row = 0; row < 4; row++) {
+        prod[col * 4 + row] = world[row] * matrices[b2] + world[4 + row] * matrices[b2 + 1] + world[8 + row] * matrices[b2 + 2] + world[12 + row] * matrices[b2 + 3];
+      }
+    }
+    const cx = prod[0] * lc[0] + prod[4] * lc[1] + prod[8] * lc[2] + prod[12];
+    const cy = prod[1] * lc[0] + prod[5] * lc[1] + prod[9] * lc[2] + prod[13];
+    const cz = prod[2] * lc[0] + prod[6] * lc[1] + prod[10] * lc[2] + prod[14];
+    const a = Math.hypot(prod[0], prod[1], prod[2]), b = Math.hypot(prod[4], prod[5], prod[6]), c = Math.hypot(prod[8], prod[9], prod[10]);
+    const radius = localRadius * Math.max(a, b, c);
+    let vis;
+    if (f) vis = f.intersectsSphere(cx, cy, cz, radius);
+    else {
+      vis = true;
+      for (const pl of planes) if (!pl.intersectsSphere([cx, cy, cz], radius)) {
+        vis = false;
+        break;
+      }
+    }
+    if (vis) {
+      if (outMatrices) {
+        const d = visible * 16;
+        for (let k = 0; k < 16; k++) outMatrices[d + k] = matrices[o + k];
+      }
+      if (outColors && colors) {
+        const d = visible * 4;
+        for (let k = 0; k < 4; k++) outColors[d + k] = colors[i * 4 + k];
+      }
+      visible++;
+    }
+  }
+  return visible;
+}
+var ZERO3 = Object.freeze([0, 0, 0]);
+function cullObjectsCPU(objects, frustum, mode = "sphere") {
+  const out = [];
+  for (let i = 0; i < objects.length; i++) {
+    const o = objects[i];
+    let vis;
+    if (mode === "aabb") {
+      const b = o.box || (o.aabbMin ? { min: o.aabbMin, max: o.aabbMax } : null);
+      vis = b ? frustum instanceof Frustum ? frustum.intersectsAABB(b.min, b.max) : new BoundingBox(b.min, b.max).intersectsFrustum(frustum) : false;
+    } else {
+      const s = o.sphere || (o.center ? { center: o.center, radius: o.radius } : null);
+      vis = s ? frustum instanceof Frustum ? frustum.intersectsSphere(s.center[0], s.center[1], s.center[2], s.radius) : new BoundingSphere(s.center, s.radius).intersectsFrustum(frustum) : false;
+    }
+    if (vis) out.push(i);
+  }
+  return out;
+}
+var CullingBuffer = class {
+  constructor(backend, capacity, { label = "culling" } = {}) {
+    if (!backend || !backend.device) throw new TypeError("CullingBuffer: WebGPU \u30D0\u30C3\u30AF\u30A8\u30F3\u30C9\u304C\u5FC5\u8981\u3067\u3059\u3002");
+    if (!Number.isInteger(capacity) || capacity < 1) throw new RangeError("CullingBuffer: capacity \u306F 1 \u4EE5\u4E0A\u306E\u6574\u6570\u3067\u3059\u3002");
+    this.backend = backend;
+    this.capacity = capacity;
+    this.label = label;
+    this.objects = backend.createBuffer({ size: capacity * CULL_OBJECT_BYTES, usage: ["storage", "copy-dst", "copy-src"], label: label + ":objects" });
+    this.visibility = backend.createBuffer({ size: capacity * 4, usage: ["storage", "copy-dst", "copy-src"], label: label + ":visibility" });
+    this.visibleIndices = backend.createBuffer({ size: capacity * 4, usage: ["storage", "copy-dst", "copy-src"], label: label + ":visible" });
+    this.stats = backend.createBuffer({ size: 16, usage: ["storage", "copy-dst", "copy-src"], label: label + ":stats" });
+    this.args = backend.createBuffer({ size: 16, usage: ["storage", "copy-dst", "copy-src", "indirect"], label: label + ":args" });
+    this._staging = null;
+  }
+  get bytes() {
+    return this.objects.bytes + this.visibility.bytes + this.visibleIndices.bytes + this.stats.bytes + this.args.bytes;
+  }
+  uploadObjects(data, offset = 0) {
+    if (!data || data.byteLength === void 0) throw new TypeError("CullingBuffer.uploadObjects: TypedArray \u304C\u5FC5\u8981\u3067\u3059\u3002");
+    if (offset + data.byteLength > this.objects.bytes) throw new MassiveEngineError2("CullingBuffer: objects \u306E\u7BC4\u56F2\u8D85\u904E\u3002", "E_BUFFER_LIMIT");
+    this.backend.device.queue.writeBuffer(this.objects.handle, offset, data);
+    return this;
+  }
+  _read(resource, size, offset = 0) {
+    const device = this.backend.device, UU = U();
+    const staging = device.createBuffer({ size: Math.max(4, size), usage: (UU.MAP_READ || 1) | (UU.COPY_DST || 2), label: this.label + ":readback" });
+    const encoder = device.createCommandEncoder({ label: this.label + ":readback" });
+    encoder.copyBufferToBuffer(resource.handle, offset, staging, 0, size);
+    device.queue.submit([encoder.finish()]);
+    return (async () => {
+      try {
+        try {
+          await staging.mapAsync(typeof GPUMapMode !== "undefined" ? GPUMapMode.READ : 1);
+        } catch (e) {
+          if (e && e.name === "AbortError") throw new MassiveEngineError2("\u8AAD\u307F\u623B\u3057\u4E2D\u306B GPU \u30C7\u30D0\u30A4\u30B9\u304C\u5931\u308F\u308C\u307E\u3057\u305F\u3002", "E_DEVICE_LOST");
+          throw e;
+        }
+        const out = new Uint8Array(staging.getMappedRange()).slice();
+        staging.unmap();
+        return out;
+      } finally {
+        try {
+          staging.destroy();
+        } catch (_) {
+        }
+      }
+    })();
+  }
+  async readStats() {
+    const u = new Uint32Array((await this._read(this.stats, 16)).buffer);
+    return { visible: u[0], culled: u[1], total: u[2] };
+  }
+  async readVisibility() {
+    return new Uint32Array((await this._read(this.visibility, this.capacity * 4)).buffer);
+  }
+  async readVisibleIndices() {
+    const st = await this.readStats();
+    if (!st.visible) return new Uint32Array(0);
+    const bytes = await this._read(this.visibleIndices, st.visible * 4);
+    return new Uint32Array(bytes.buffer, 0, st.visible);
+  }
+  async readArgs() {
+    const u = new Uint32Array((await this._read(this.args, 16)).buffer);
+    return { vertexCount: u[0], instanceCount: u[1], firstVertex: u[2], firstInstance: u[3] };
+  }
+  dispose() {
+    for (const r of [this.objects, this.visibility, this.visibleIndices, this.stats, this.args]) r.dispose();
+    this.objects = this.visibility = this.visibleIndices = this.stats = this.args = null;
+    return true;
+  }
+};
+var CullingPipeline = class {
+  constructor(backend, buffer, { workgroupSize = CULL_DEFAULT_WORKGROUP, label = "culling" } = {}) {
+    this.backend = backend;
+    this.buffer = buffer;
+    this.workgroupSize = workgroupSize;
+    this.label = label;
+    this.pipeline = null;
+    this.bindGroup = null;
+    this.params = new Float32Array(32);
+    this.paramsBuffer = null;
+  }
+  async initialize() {
+    const b = this.backend;
+    this.paramsBuffer = b.createBuffer({ size: 128, usage: ["uniform", "copy-dst"], label: this.label + ":params" });
+    this.pipeline = await b.createComputePipeline({ code: cullingShader(this.workgroupSize), entryPoint: "main", label: this.label + ":cull", workgroupSize: [this.workgroupSize, 1, 1] });
+    this.bindGroup = this.pipeline.createBindGroup([
+      { binding: 0, resource: this.paramsBuffer },
+      { binding: 1, resource: this.buffer.objects },
+      { binding: 2, resource: this.buffer.visibility },
+      { binding: 3, resource: this.buffer.visibleIndices },
+      { binding: 4, resource: this.buffer.stats },
+      { binding: 5, resource: this.buffer.args }
+    ]);
+    return this;
+  }
+  writeParams(planes, count, mode) {
+    const p = this.params;
+    p.fill(0);
+    for (let i = 0; i < 24; i++) p[i] = planes[i];
+    const u = new Uint32Array(p.buffer, p.byteOffset, 32);
+    u[24] = count;
+    u[25] = mode === "aabb" ? 1 : 0;
+    this.backend.device.queue.writeBuffer(this.paramsBuffer.handle, 0, p);
+    return this;
+  }
+  dispatch(encoder, count) {
+    const pass = encoder.beginComputePass({ label: this.label });
+    pass.setPipeline(this.pipeline.handle);
+    pass.setBindGroup(0, this.bindGroup.handle);
+    pass.dispatchWorkgroups(Math.ceil(count / this.workgroupSize), 1, 1);
+    pass.end();
+    return Math.ceil(count / this.workgroupSize);
+  }
+  dispose() {
+    if (this.bindGroup) this.bindGroup.dispose();
+    if (this.pipeline) this.pipeline.dispose();
+    if (this.paramsBuffer) this.paramsBuffer.dispose();
+    this.bindGroup = this.pipeline = this.paramsBuffer = null;
+  }
+};
+var VisibilityResult = class {
+  constructor({ visible = 0, culled = 0, total = 0, indices = [], flags = null, gpuTimeMs = null } = {}) {
+    this.visible = visible;
+    this.culled = culled;
+    this.total = total;
+    this.indices = indices;
+    this.flags = flags;
+    this.gpuTimeMs = gpuTimeMs;
+  }
+  get ratio() {
+    return this.total > 0 ? this.visible / this.total : 0;
+  }
+  toJSON() {
+    return { visible: this.visible, culled: this.culled, total: this.total, ratio: this.ratio, gpuTimeMs: this.gpuTimeMs, indices: Array.from(this.indices) };
+  }
+};
+var GPUCullingSystem = class {
+  constructor(backend, { maxObjects = 1024, mode = "sphere", workgroupSize = CULL_DEFAULT_WORKGROUP, label = "culling-system" } = {}) {
+    if (mode !== "sphere" && mode !== "aabb") throw new RangeError("GPUCullingSystem: mode \u306F 'sphere' | 'aabb'\u3002");
+    this.backend = backend;
+    this.maxObjects = maxObjects;
+    this.mode = mode;
+    this.label = label;
+    this.workgroupSize = workgroupSize;
+    this.count = 0;
+    this.buffer = null;
+    this.pipeline = null;
+    this.planes = new Float32Array(24);
+    this.dispatches = 0;
+    this.invocations = 0;
+    this.disposed = false;
+    this._staging = new Float32Array(maxObjects * 16);
+    this._lastStats = null;
+  }
+  async initialize() {
+    this.buffer = new CullingBuffer(this.backend, this.maxObjects, { label: this.label });
+    this.pipeline = new CullingPipeline(this.backend, this.buffer, { workgroupSize: this.workgroupSize, label: this.label });
+    await this.pipeline.initialize();
+    return this;
+  }
+  _checkIndex(i) {
+    if (!Number.isInteger(i) || i < 0 || i >= this.maxObjects) throw new RangeError("GPUCullingSystem: object index \u304C\u7BC4\u56F2\u5916\u3067\u3059: " + i);
+  }
+  /** sphere: {center, radius} / box: {min, max} / id: 任意のペイロード番号 */
+  setObject(i, { sphere = null, box = null, id = i } = {}) {
+    if (this.disposed) throw new MassiveEngineError2("GPUCullingSystem \u306F\u7834\u68C4\u6E08\u307F\u3067\u3059\u3002", "E_DISPOSED");
+    this._checkIndex(i);
+    const o = i * 16, s = this._staging;
+    s.fill(0, o, o + 16);
+    if (sphere) {
+      const sp = sphere instanceof BoundingSphere ? sphere : new BoundingSphere(sphere.center, sphere.radius);
+      s[o] = sp.center[0];
+      s[o + 1] = sp.center[1];
+      s[o + 2] = sp.center[2];
+      s[o + 3] = sp.radius;
+    }
+    if (box) {
+      const b = box instanceof BoundingBox ? box : new BoundingBox(box.min, box.max);
+      s[o + 4] = b.min[0];
+      s[o + 5] = b.min[1];
+      s[o + 6] = b.min[2];
+      s[o + 7] = 0;
+      s[o + 8] = b.max[0];
+      s[o + 9] = b.max[1];
+      s[o + 10] = b.max[2];
+      s[o + 11] = 0;
+    }
+    s[o + 12] = id;
+    this.count = Math.max(this.count, i + 1);
+    this.buffer.uploadObjects(s.subarray(o, o + 16), o * 4);
+    return this;
+  }
+  setObjects(list) {
+    for (let i = 0; i < list.length; i++) this.setObject(i, list[i]);
+    this.count = list.length;
+    return this;
+  }
+  updateCamera(camera) {
+    if (!camera || !camera.viewProjection) throw new TypeError("GPUCullingSystem.updateCamera: Camera \u304C\u5FC5\u8981\u3067\u3059\u3002");
+    return this.setFrustumPlanes(frustumPlaneArray(camera.viewProjection));
+  }
+  setFrustumPlanes(source) {
+    if (source instanceof Frustum) {
+      for (let i = 0; i < 24; i++) this.planes[i] = source.planes[i];
+    } else if (source && source.length === 24) {
+      for (let i = 0; i < 24; i++) this.planes[i] = source[i];
+    } else if (Array.isArray(source)) {
+      for (let i = 0; i < 6; i++) source[i].toArray(this.planes.subarray ? this.planes.subarray(i * 4, i * 4 + 4) : this.planes);
+    } else throw new TypeError("GPUCullingSystem.setFrustumPlanes: Frustum / Float32Array(24) / FrustumPlane[] \u304C\u5FC5\u8981\u3067\u3059\u3002");
+    return this;
+  }
+  dispatch() {
+    if (this.disposed) throw new MassiveEngineError2("GPUCullingSystem \u306F\u7834\u68C4\u6E08\u307F\u3067\u3059\u3002", "E_DISPOSED");
+    if (!this.count) return { workgroups: 0, invocations: 0 };
+    if (this.backend.lost) throw new MassiveEngineError2("WebGPU \u30C7\u30D0\u30A4\u30B9\u304C\u5931\u308F\u308C\u307E\u3057\u305F\u3002", "E_DEVICE_LOST");
+    this.pipeline.writeParams(this.planes, this.count, this.mode);
+    this.backend.device.queue.writeBuffer(this.buffer.stats.handle, 0, new Uint32Array([0, 0, this.count, 0]));
+    this.backend.device.queue.writeBuffer(this.buffer.args.handle, 0, new Uint32Array([0, 0, 0, 0]));
+    const encoder = this.backend.device.createCommandEncoder({ label: this.label + ":dispatch" });
+    const workgroups = this.pipeline.dispatch(encoder, this.count);
+    this.backend.device.queue.submit([encoder.finish()]);
+    this.dispatches++;
+    this.invocations += workgroups * this.workgroupSize;
+    return { workgroups, invocations: workgroups * this.workgroupSize };
+  }
+  async readStats() {
+    this._lastStats = await this.buffer.readStats();
+    return this._lastStats;
+  }
+  async readVisibility() {
+    return new VisibilityResult({ ...await this.readStats(), flags: await this.buffer.readVisibility() });
+  }
+  async readVisibleIndices() {
+    return this.buffer.readVisibleIndices();
+  }
+  get stats() {
+    return { dispatches: this.dispatches, invocations: this.invocations, objects: this.count, mode: this.mode, last: this._lastStats };
+  }
+  dispose() {
+    if (this.disposed) return false;
+    this.disposed = true;
+    if (this.pipeline) this.pipeline.dispose();
+    if (this.buffer) this.buffer.dispose();
+    return true;
+  }
+};
+var CullingManager = class {
+  constructor(engine) {
+    this.engine = engine;
+    this.systems = /* @__PURE__ */ new Set();
+    this.disposed = false;
+    this._mode = "disabled";
+    this._occlusionMode = "off";
+    this.frustumCullingEnabled = true;
+    this.last = null;
+    this._occlusionFallbackReason = null;
+    this._hzbBuilds = 0;
+    this._apply();
+  }
+  get gpuSupported() {
+    const r = this.engine && this.engine.renderer;
+    return !!(r && r.computeSupported);
+  }
+  get mode() {
+    return this._mode;
+  }
+  get occlusionMode() {
+    return this._occlusionMode;
+  }
+  /** 実際に描画で使われる Occlusion 方式。WebGL2 / CPU 要求では 'off'（偽装しない）。 */
+  get effectiveOcclusionMode() {
+    if (!this.gpuSupported) return "off";
+    return this._occlusionMode === "gpu" || this._occlusionMode === "auto" ? "gpu" : "off";
+  }
+  get occlusionFallbackReason() {
+    return this._occlusionFallbackReason;
+  }
+  setOcclusionMode(mode) {
+    if (!OCCLUSION_MODES.includes(mode)) throw new RangeError("CullingManager.setOcclusionMode: " + mode + " \u306F\u672A\u5BFE\u5FDC\u3067\u3059\uFF08" + OCCLUSION_MODES.join(", ") + "\uFF09\u3002");
+    this._occlusionMode = mode;
+    this._occlusionFallbackReason = null;
+    if (mode === "cpu") this._occlusionFallbackReason = "CPU HZB\uFF08HierarchicalZBuffer\uFF09\u306F\u5229\u7528\u3067\u304D\u307E\u3059\u304C\u3001Renderer \u306E\u6DF1\u5EA6 readback \u304C\u672A\u5B9F\u88C5\u306E\u305F\u3081\u63CF\u753B\u306B\u306F\u672A\u63A5\u7D9A\u3067\u3059\u3002";
+    else if ((mode === "gpu" || mode === "auto") && !this.gpuSupported) this._occlusionFallbackReason = "WebGL2 \u306F GPU Compute \u975E\u5BFE\u5FDC\u306E\u305F\u3081 Occlusion \u306F\u7121\u52B9\u3067\u3059\uFF08CPU Frustum Culling \u306E\u307F\uFF09\u3002";
+    this._apply();
+    this._prepare();
+    return this;
+  }
+  setFrustumCulling(enabled) {
+    this.frustumCullingEnabled = !!enabled;
+    this._apply();
+    return this;
+  }
+  /** 実際に使われるモード（WebGL2 で gpu を要求した場合は cpu へ落ちる）。 */
+  get effectiveMode() {
+    if (!this.gpuSupported) return this._mode === "gpu" || this._mode === "auto" ? "cpu" : this._mode;
+    return this._mode;
+  }
+  setMode(mode) {
+    if (!CULLING_MODES.includes(mode)) throw new RangeError("CullingManager.setMode: " + mode + " \u306F\u672A\u5BFE\u5FDC\u3067\u3059\uFF08" + CULLING_MODES.join(", ") + "\uFF09\u3002");
+    this._mode = mode;
+    this._apply();
+    this._prepare();
+    return this;
+  }
+  _apply() {
+    const r = this.engine && this.engine.renderer;
+    if (!r) return;
+    if ("cullingMode" in r) r.cullingMode = this.effectiveMode;
+    if ("occlusionMode" in r) r.occlusionMode = this.effectiveOcclusionMode;
+    if ("frustumCullingEnabled" in r) r.frustumCullingEnabled = this.frustumCullingEnabled;
+  }
+  _prepare() {
+    const r = this.engine && this.engine.renderer;
+    this._prepareError = null;
+    if (!r || !r.computeSupported) {
+      this._preparePromise = Promise.resolve(null);
+      return;
+    }
+    const jobs = [];
+    if (this.effectiveMode !== "disabled" && typeof r.prepareInstancedCulling === "function") jobs.push(r.prepareInstancedCulling());
+    if (this.effectiveOcclusionMode === "gpu" && typeof r.prepareHZB === "function") jobs.push(r.prepareHZB());
+    this._preparePromise = (jobs.length ? Promise.all(jobs) : Promise.resolve(null)).catch((e) => {
+      this._prepareError = e;
+      return null;
+    });
+  }
+  /** GPU Culling のパイプライン準備完了を待つ（モード設定後に使う）。 */
+  async ready() {
+    await (this._preparePromise || Promise.resolve());
+    if (this._prepareError) throw this._prepareError;
+    return this;
+  }
+  async create(config = {}) {
+    if (this.disposed) throw new MassiveEngineError2("CullingManager \u306F\u7834\u68C4\u6E08\u307F\u3067\u3059\u3002", "E_DISPOSED");
+    const r = this.engine && this.engine.renderer;
+    if (!r) throw new MassiveEngineError2("\u30EC\u30F3\u30C0\u30E9\u304C\u3042\u308A\u307E\u305B\u3093\u3002", "E_BACKEND_NOT_READY");
+    if (!r.computeSupported) throw new MassiveEngineError2("GPU Culling \u306F WebGPU Compute \u304C\u5FC5\u8981\u3067\u3059\u3002WebGL2 \u3067\u306F\u5229\u7528\u3067\u304D\u307E\u305B\u3093\uFF08CPU Culling \u3092\u4F7F\u7528\u3057\u3066\u304F\u3060\u3055\u3044\uFF09\u3002", "E_BACKEND_UNSUPPORTED");
+    const sys = new GPUCullingSystem(r, config);
+    await sys.initialize();
+    this.systems.add(sys);
+    return sys;
+  }
+  describe() {
+    return {
+      requested: this._mode,
+      effective: this.effectiveMode,
+      gpuSupported: this.gpuSupported,
+      backend: this.engine && this.engine.backendName,
+      occlusionRequested: this._occlusionMode,
+      occlusionEffective: this.effectiveOcclusionMode,
+      occlusionFallbackReason: this._occlusionFallbackReason,
+      frustumCulling: this.frustumCullingEnabled
+    };
+  }
+  dispose() {
+    if (this.disposed) return false;
+    this.disposed = true;
+    for (const s of Array.from(this.systems)) s.dispose();
+    this.systems.clear();
+    return true;
+  }
+};
+
+// src/hzb-shaders.js
+var HZB_WORKGROUP_SIZE = 8;
+function hzbBuildShader() {
+  return `
+@group(0) @binding(0) var depthTex: texture_depth_2d;
+@group(0) @binding(1) var dst: texture_storage_2d<r32float, write>;
+
+@compute @workgroup_size(8, 8)
+fn depthToLevel(@builtin(global_invocation_id) gid: vec3u) {
+  let dims = textureDimensions(dst);
+  if (gid.x >= dims.x || gid.y >= dims.y) { return; }
+  let srcDims = textureDimensions(depthTex);
+  var m = 0.0;
+  for (var y = 0u; y < 2u; y++) {
+    for (var x = 0u; x < 2u; x++) {
+      let c = gid.xy * 2u + vec2u(x, y);
+      if (c.x < srcDims.x && c.y < srcDims.y) { m = max(m, textureLoad(depthTex, vec2i(c), 0)); }
+    }
+  }
+  textureStore(dst, vec2i(gid.xy), vec4f(m, 0.0, 0.0, 1.0));
+}
+
+@group(0) @binding(0) var src: texture_2d<f32>;
+@group(0) @binding(1) var dst2: texture_storage_2d<r32float, write>;
+
+@compute @workgroup_size(8, 8)
+fn downsample(@builtin(global_invocation_id) gid: vec3u) {
+  let dims = textureDimensions(dst2);
+  if (gid.x >= dims.x || gid.y >= dims.y) { return; }
+  let srcDims = textureDimensions(src);
+  var m = 0.0;
+  for (var y = 0u; y < 2u; y++) {
+    for (var x = 0u; x < 2u; x++) {
+      let c = gid.xy * 2u + vec2u(x, y);
+      if (c.x < srcDims.x && c.y < srcDims.y) { m = max(m, textureLoad(src, vec2i(c), 0).r); }
+    }
+  }
+  textureStore(dst2, vec2i(gid.xy), vec4f(m, 0.0, 0.0, 1.0));
+}
+`;
+}
+
+// src/meshlet.js
+var MESHLET_MODES = Object.freeze(["cpu", "gpu", "auto"]);
+var MESHLET_DESCRIPTOR_BYTES = 96;
+var MESHLET_CLUSTER_BYTES = 64;
+var MESHLET_DEFAULT_MAX_VERTICES = 64;
+var MESHLET_DEFAULT_MAX_TRIANGLES = 124;
+var MESHLET_DEFAULT_CLUSTER_SIZE = 32;
+var MESHLET_AUTO_GPU_THRESHOLD = 128;
+var MESHLET_WORKGROUP_SIZE = 64;
+var Meshlet = class {
+  constructor({
+    vertexOffset = 0,
+    vertexCount = 0,
+    triangleOffset = 0,
+    triangleCount = 0,
+    sphere = [0, 0, 0, 0],
+    aabbMin = [0, 0, 0],
+    aabbMax = [0, 0, 0],
+    coneAxis = [0, 0, 1],
+    coneCutoff = -1,
+    clusterId = 0,
+    lod = 0,
+    flags = 0
+  } = {}) {
+    this.vertexOffset = vertexOffset;
+    this.vertexCount = vertexCount;
+    this.triangleOffset = triangleOffset;
+    this.triangleCount = triangleCount;
+    this.sphere = Array.from(sphere);
+    this.aabbMin = Array.from(aabbMin);
+    this.aabbMax = Array.from(aabbMax);
+    this.coneAxis = Array.from(coneAxis);
+    this.coneCutoff = coneCutoff;
+    this.clusterId = clusterId;
+    this.lod = lod;
+    this.flags = flags;
+  }
+  get center() {
+    return [this.sphere[0], this.sphere[1], this.sphere[2]];
+  }
+  get radius() {
+    return this.sphere[3];
+  }
+  get validCone() {
+    return this.coneCutoff > -1 && this.coneCutoff <= 1;
+  }
+  /** 96 bytes の descriptor を書き込む。 */
+  writeDescriptor(target, offset = 0) {
+    const ab = target.buffer, u = new Uint32Array(ab, target.byteOffset + offset, 24), f = new Float32Array(ab, target.byteOffset + offset, 24);
+    u[0] = this.vertexOffset;
+    u[1] = this.vertexCount;
+    u[2] = this.triangleOffset;
+    u[3] = this.triangleCount;
+    f[4] = this.sphere[0];
+    f[5] = this.sphere[1];
+    f[6] = this.sphere[2];
+    f[7] = this.sphere[3];
+    f[8] = this.aabbMin[0];
+    f[9] = this.aabbMin[1];
+    f[10] = this.aabbMin[2];
+    f[11] = 0;
+    f[12] = this.aabbMax[0];
+    f[13] = this.aabbMax[1];
+    f[14] = this.aabbMax[2];
+    f[15] = 0;
+    f[16] = this.coneAxis[0];
+    f[17] = this.coneAxis[1];
+    f[18] = this.coneAxis[2];
+    f[19] = this.coneCutoff;
+    u[20] = this.clusterId;
+    u[21] = this.lod;
+    u[22] = 0;
+    u[23] = this.flags;
+    return this;
+  }
+};
+var MeshletCluster = class {
+  constructor({ index = 0, meshletOffset = 0, meshletCount = 0, sphere = [0, 0, 0, 0], aabbMin = [0, 0, 0], aabbMax = [0, 0, 0], lod = 0, maxDistance = Infinity } = {}) {
+    this.index = index;
+    this.meshletOffset = meshletOffset;
+    this.meshletCount = meshletCount;
+    this.sphere = Array.from(sphere);
+    this.aabbMin = Array.from(aabbMin);
+    this.aabbMax = Array.from(aabbMax);
+    this.lod = lod;
+    this.maxDistance = maxDistance;
+  }
+  writeDescriptor(target, offset = 0) {
+    const ab = target.buffer, u = new Uint32Array(ab, target.byteOffset + offset, 16), f = new Float32Array(ab, target.byteOffset + offset, 16);
+    f[0] = this.sphere[0];
+    f[1] = this.sphere[1];
+    f[2] = this.sphere[2];
+    f[3] = this.sphere[3];
+    f[4] = this.aabbMin[0];
+    f[5] = this.aabbMin[1];
+    f[6] = this.aabbMin[2];
+    f[7] = 0;
+    f[8] = this.aabbMax[0];
+    f[9] = this.aabbMax[1];
+    f[10] = this.aabbMax[2];
+    f[11] = 0;
+    u[12] = this.meshletOffset;
+    u[13] = this.meshletCount;
+    u[14] = this.lod;
+    u[15] = this.index;
+    return this;
+  }
+};
+var MeshletHierarchy = class {
+  constructor({ meshlets = [], clusters = [], vertices = new Uint32Array(0), triangleIndices = new Uint32Array(0), lodLevels = [], sourceVertexCount = 0, maxVertices = MESHLET_DEFAULT_MAX_VERTICES, maxTriangles = MESHLET_DEFAULT_MAX_TRIANGLES, clusterSize = MESHLET_DEFAULT_CLUSTER_SIZE } = {}) {
+    this.meshlets = meshlets;
+    this.clusters = clusters;
+    this.vertices = vertices;
+    this.triangleIndices = triangleIndices;
+    this.lodLevels = lodLevels;
+    this.sourceVertexCount = sourceVertexCount;
+    this.maxVertices = maxVertices;
+    this.maxTriangles = maxTriangles;
+    this.clusterSize = clusterSize;
+    this._descriptorData = null;
+    this._clusterData = null;
+  }
+  get meshletCount() {
+    return this.meshlets.length;
+  }
+  get clusterCount() {
+    return this.clusters.length;
+  }
+  get lodCount() {
+    return this.lodLevels.length;
+  }
+  get triangleCount() {
+    return this.meshlets.reduce((a, m) => a + m.triangleCount, 0);
+  }
+  get maxTrianglesPerMeshlet() {
+    let n = 0;
+    for (const m of this.meshlets) if (m.triangleCount > n) n = m.triangleCount;
+    return n;
+  }
+  get maxVerticesPerMeshlet() {
+    let n = 0;
+    for (const m of this.meshlets) if (m.vertexCount > n) n = m.vertexCount;
+    return n;
+  }
+  descriptorData() {
+    if (this._descriptorData) return this._descriptorData;
+    const data = new Uint8Array(this.meshletCount * MESHLET_DESCRIPTOR_BYTES);
+    this.meshlets.forEach((m, i) => m.writeDescriptor(data, i * MESHLET_DESCRIPTOR_BYTES));
+    this._descriptorData = data;
+    return data;
+  }
+  clusterData() {
+    if (this._clusterData) return this._clusterData;
+    const data = new Uint8Array(this.clusterCount * MESHLET_CLUSTER_BYTES);
+    this.clusters.forEach((c, i) => c.writeDescriptor(data, i * MESHLET_CLUSTER_BYTES));
+    this._clusterData = data;
+    return data;
+  }
+  get stats() {
+    return {
+      meshlets: this.meshletCount,
+      clusters: this.clusterCount,
+      triangles: this.triangleCount,
+      sourceVertices: this.sourceVertexCount,
+      meshletVertices: this.vertices.length,
+      packedTriangleWords: this.triangleIndices.length,
+      lodLevels: this.lodLevels.map((l) => ({ lod: l.lod, maxDistance: l.maxDistance, meshlets: l.meshletCount, triangles: l.triangleCount })),
+      maxVerticesPerMeshlet: this.maxVerticesPerMeshlet,
+      maxTrianglesPerMeshlet: this.maxTrianglesPerMeshlet
+    };
+  }
+  dispose() {
+    this.meshlets = [];
+    this.clusters = [];
+    this.vertices = new Uint32Array(0);
+    this.triangleIndices = new Uint32Array(0);
+    this._descriptorData = null;
+    this._clusterData = null;
+    return true;
+  }
+};
+var triNormal = (p, a, b, c, out = [0, 0, 0]) => {
+  const ax = p[b * 3] - p[a * 3], ay = p[b * 3 + 1] - p[a * 3 + 1], az = p[b * 3 + 2] - p[a * 3 + 2];
+  const bx = p[c * 3] - p[a * 3], by = p[c * 3 + 1] - p[a * 3 + 1], bz = p[c * 3 + 2] - p[a * 3 + 2];
+  let nx = ay * bz - az * by, ny = az * bx - ax * bz, nz = ax * by - ay * bx;
+  const l = Math.hypot(nx, ny, nz);
+  if (l > 1e-12) {
+    nx /= l;
+    ny /= l;
+    nz /= l;
+  } else {
+    nx = ny = nz = 0;
+  }
+  out[0] = nx;
+  out[1] = ny;
+  out[2] = nz;
+  return out;
+};
+var MeshletBuilder = class _MeshletBuilder {
+  /** 1 LOD の Meshlet 階層を作る。 */
+  static build(geometry, options = {}) {
+    return _MeshletBuilder.buildLODs([{ geometry, maxDistance: Infinity }], options);
+  }
+  /**
+   * 複数 LOD の Geometry から 1 つの階層を作る。
+   * levels: [{ geometry, maxDistance }]（距離の昇順）。
+   */
+  static buildLODs(levels, { maxVertices = MESHLET_DEFAULT_MAX_VERTICES, maxTriangles = MESHLET_DEFAULT_MAX_TRIANGLES, clusterSize = MESHLET_DEFAULT_CLUSTER_SIZE } = {}) {
+    if (!Array.isArray(levels) || !levels.length) throw new TypeError("MeshletBuilder.buildLODs: levels \u304C\u5FC5\u8981\u3067\u3059\u3002");
+    if (!Number.isInteger(maxVertices) || maxVertices < 3 || maxVertices > 255) throw new RangeError("MeshletBuilder: maxVertices \u306F 3\u301C255\u3002");
+    if (!Number.isInteger(maxTriangles) || maxTriangles < 1 || maxTriangles * 3 > 2147483647) throw new RangeError("MeshletBuilder: maxTriangles \u304C\u4E0D\u6B63\u3067\u3059\u3002");
+    if (!Number.isInteger(clusterSize) || clusterSize < 1) throw new RangeError("MeshletBuilder: clusterSize \u306F 1 \u4EE5\u4E0A\u3002");
+    const meshlets = [], clusters = [], allVertices = [], allTriangles = [], lodLevels = [];
+    let sourceVertexCount = 0;
+    levels.forEach((entry, lod) => {
+      const geometry = entry.geometry;
+      if (!geometry || !geometry.positions) throw new TypeError("MeshletBuilder: Geometry \u304C\u5FC5\u8981\u3067\u3059\u3002");
+      sourceVertexCount = Math.max(sourceVertexCount, geometry.vertexCount);
+      const pos = geometry.positions;
+      const indexList = geometry.indices ? Array.from(geometry.indices) : Array.from({ length: geometry.vertexCount }, (_, i) => i);
+      const triCount = Math.floor(indexList.length / 3);
+      const lodMeshletStart = meshlets.length;
+      let cur = /* @__PURE__ */ new Map(), curTris = [], lodTriangles = 0;
+      const packed = [];
+      let word = 0, shift = 0;
+      const pushCorner = (v) => {
+        if (v > 255) throw new RangeError("Meshlet: local vertex index \u304C 255 \u3092\u8D85\u3048\u307E\u3057\u305F\u3002");
+        word |= (v & 255) << shift;
+        shift += 8;
+        if (shift === 32) {
+          packed.push(word >>> 0);
+          word = 0;
+          shift = 0;
+        }
+      };
+      const alignPacked = () => {
+        if (shift) {
+          packed.push(word >>> 0);
+          word = 0;
+          shift = 0;
+        }
+      };
+      const flush = () => {
+        if (!curTris.length) return;
+        const globals = Array.from(cur.keys());
+        const local = new Map(globals.map((gv, i) => [gv, i]));
+        const vertexOffset = allVertices.length;
+        for (const gv of globals) allVertices.push(gv);
+        const triangleOffset = packed.length * 4;
+        let nx = 0, ny = 0, nz = 0, cutoff = 1;
+        for (const [a, b, c] of curTris) {
+          const n = triNormal(pos, a, b, c);
+          for (let k = 0; k < 3; k++) pushCorner(local.get([a, b, c][k]));
+          nx += n[0];
+          ny += n[1];
+          nz += n[2];
+        }
+        alignPacked();
+        const nl = Math.hypot(nx, ny, nz);
+        let axis = [0, 0, 1], coneCutoff = -1;
+        if (nl > 1e-9) {
+          axis = [nx / nl, ny / nl, nz / nl];
+          coneCutoff = 1;
+          for (const [a, b, c] of curTris) {
+            const n = triNormal(pos, a, b, c);
+            const dd = axis[0] * n[0] + axis[1] * n[1] + axis[2] * n[2];
+            if (dd < coneCutoff) coneCutoff = dd;
+          }
+        }
+        const min = [Infinity, Infinity, Infinity], max = [-Infinity, -Infinity, -Infinity];
+        for (const gv of globals) for (let k = 0; k < 3; k++) {
+          const v = pos[gv * 3 + k];
+          if (v < min[k]) min[k] = v;
+          if (v > max[k]) max[k] = v;
+        }
+        const center = [(min[0] + max[0]) / 2, (min[1] + max[1]) / 2, (min[2] + max[2]) / 2];
+        let r2 = 0;
+        for (const gv of globals) {
+          const dx = pos[gv * 3] - center[0], dy = pos[gv * 3 + 1] - center[1], dz = pos[gv * 3 + 2] - center[2];
+          r2 = Math.max(r2, dx * dx + dy * dy + dz * dz);
+        }
+        const sphere = [center[0], center[1], center[2], Math.sqrt(r2)];
+        meshlets.push(new Meshlet({ vertexOffset, vertexCount: globals.length, triangleOffset, triangleCount: curTris.length, sphere, aabbMin: min, aabbMax: max, coneAxis: axis, coneCutoff, clusterId: -1, lod }));
+        lodTriangles += curTris.length;
+        cur = /* @__PURE__ */ new Map();
+        curTris = [];
+      };
+      for (let t = 0; t < triCount; t++) {
+        const a = indexList[t * 3], b = indexList[t * 3 + 1], c = indexList[t * 3 + 2];
+        let add2 = 0;
+        for (const v of [a, b, c]) if (!cur.has(v)) add2++;
+        if (curTris.length >= maxTriangles || cur.size + add2 > maxVertices) flush();
+        for (const v of [a, b, c]) if (!cur.has(v)) cur.set(v, cur.size);
+        curTris.push([a, b, c]);
+      }
+      flush();
+      alignPacked();
+      for (let i = 0; i < packed.length; i++) allTriangles.push(packed[i]);
+      const lodMeshletEnd = meshlets.length;
+      for (let s = lodMeshletStart; s < lodMeshletEnd; s += clusterSize) {
+        const end = Math.min(lodMeshletEnd, s + clusterSize);
+        const min = [Infinity, Infinity, Infinity], max = [-Infinity, -Infinity, -Infinity];
+        for (let i = s; i < end; i++) {
+          const m = meshlets[i];
+          for (let k = 0; k < 3; k++) {
+            if (m.aabbMin[k] < min[k]) min[k] = m.aabbMin[k];
+            if (m.aabbMax[k] > max[k]) max[k] = m.aabbMax[k];
+          }
+        }
+        const center = [(min[0] + max[0]) / 2, (min[1] + max[1]) / 2, (min[2] + max[2]) / 2];
+        let radius = 0;
+        for (let i = s; i < end; i++) {
+          const m = meshlets[i];
+          radius = Math.max(radius, Math.hypot(m.sphere[0] - center[0], m.sphere[1] - center[1], m.sphere[2] - center[2]) + m.sphere[3]);
+          meshlets[i].clusterId = clusters.length;
+        }
+        clusters.push(new MeshletCluster({ index: clusters.length, meshletOffset: s, meshletCount: end - s, sphere: [center[0], center[1], center[2], radius], aabbMin: min, aabbMax: max, lod, maxDistance: entry.maxDistance }));
+      }
+      lodLevels.push({ lod, maxDistance: entry.maxDistance, meshletStart: lodMeshletStart, meshletCount: lodMeshletEnd - lodMeshletStart, clusterStart: clusters.length - Math.ceil((lodMeshletEnd - lodMeshletStart) / clusterSize), clusterCount: Math.ceil((lodMeshletEnd - lodMeshletStart) / clusterSize), triangleCount: lodTriangles });
+    });
+    return new MeshletHierarchy({ meshlets, clusters, vertices: Uint32Array.from(allVertices), triangleIndices: Uint32Array.from(allTriangles), lodLevels, sourceVertexCount, maxVertices, maxTriangles, clusterSize });
+  }
+};
+var MeshletLODSelector = class {
+  constructor({ distances = [0], hysteresis = 5, screenHeight = 720, fov = 50 } = {}) {
+    if (!Array.isArray(distances) || !distances.length) throw new TypeError("MeshletLODSelector: distances \u304C\u5FC5\u8981\u3067\u3059\u3002");
+    this.distances = distances.slice();
+    this.hysteresis = hysteresis;
+    this.screenHeight = screenHeight;
+    this.fov = fov;
+    this.current = 0;
+    this.switches = 0;
+    this.lastSse = 0;
+  }
+  select(distance) {
+    if (!(distance >= 0)) throw new RangeError("MeshletLODSelector.select: distance \u306F 0 \u4EE5\u4E0A\u3002");
+    let target = 0;
+    while (target + 1 < this.distances.length && distance >= this.distances[target + 1]) target++;
+    if (target !== this.current) {
+      const boundary = target > this.current ? this.distances[target] : this.distances[this.current];
+      if (Math.abs(distance - boundary) < this.hysteresis) target = this.current;
+    }
+    if (target !== this.current) {
+      this.current = target;
+      this.switches++;
+    }
+    return this.current;
+  }
+  /** 画面上の誤差（ピクセル）の推定。LOD 判断の参考値。 */
+  screenSpaceError(radius, distance) {
+    const sse = radius / Math.max(distance, 1e-5) * (this.screenHeight / (2 * Math.tan(this.fov * Math.PI / 360)));
+    this.lastSse = sse;
+    return sse;
+  }
+  reset() {
+    this.current = 0;
+    this.switches = 0;
+    this.lastSse = 0;
+  }
+};
+var maxScale3 = (w) => Math.max(Math.hypot(w[0], w[1], w[2]), Math.hypot(w[4], w[5], w[6]), Math.hypot(w[8], w[9], w[10]));
+var xformPoint = (w, x, y, z) => [w[0] * x + w[4] * y + w[8] * z + w[12], w[1] * x + w[5] * y + w[9] * z + w[13], w[2] * x + w[6] * y + w[10] * z + w[14]];
+var xformDir = (w, x, y, z) => {
+  const a = w[0] * x + w[4] * y + w[8] * z, b = w[1] * x + w[5] * y + w[9] * z, c = w[2] * x + w[6] * y + w[10] * z, l = Math.hypot(a, b, c) || 1;
+  return [a / l, b / l, c / l];
+};
+function cullMeshletsCPU(hierarchy, { frustum = null, cameraPosition = [0, 0, 0], selectedLod = 0, normalCone = true, doubleSided = false, hzb = null, viewProjection = null, world = null, margin = 0.5, bias = 5e-4, screenLimit = 0.4 } = {}) {
+  const clusters = hierarchy.clusters, meshlets = hierarchy.meshlets;
+  const scale = world ? maxScale3(world) : 1;
+  const ws = (center, radius) => {
+    if (!world) return [center[0], center[1], center[2], radius];
+    const p = xformPoint(world, center[0], center[1], center[2]);
+    return [p[0], p[1], p[2], radius * scale];
+  };
+  const clusterVis = new Uint8Array(clusters.length);
+  const visibleClusters = [];
+  let clustersCulled = 0;
+  for (let i = 0; i < clusters.length; i++) {
+    const c = clusters[i];
+    if (c.lod !== selectedLod) continue;
+    const s = ws(c.sphere, c.sphere[3]);
+    if (frustum && !frustum.intersectsSphere(s[0], s[1], s[2], s[3])) {
+      clustersCulled++;
+      continue;
+    }
+    if (hzb && viewProjection && hzb.isSphereOccluded([s[0], s[1], s[2]], s[3], viewProjection, { margin, bias, screenLimit })) {
+      clustersCulled++;
+      continue;
+    }
+    clusterVis[i] = 1;
+    visibleClusters.push(i);
+  }
+  const visibleMeshlets = [];
+  let culled = 0, occluded = 0, coneCulled = 0;
+  for (let i = 0; i < meshlets.length; i++) {
+    const m = meshlets[i];
+    if (m.lod !== selectedLod || !clusterVis[m.clusterId]) continue;
+    const s = ws(m.sphere, m.sphere[3]);
+    const [cx, cy, cz, r] = s;
+    if (frustum && !frustum.intersectsSphere(cx, cy, cz, r)) {
+      culled++;
+      continue;
+    }
+    if (frustum && world) {
+      const mn = [Infinity, Infinity, Infinity], mx = [-Infinity, -Infinity, -Infinity];
+      for (let k = 0; k < 8; k++) {
+        const q = xformPoint(world, k & 1 ? m.aabbMax[0] : m.aabbMin[0], k & 2 ? m.aabbMax[1] : m.aabbMin[1], k & 4 ? m.aabbMax[2] : m.aabbMin[2]);
+        for (let j = 0; j < 3; j++) {
+          if (q[j] < mn[j]) mn[j] = q[j];
+          if (q[j] > mx[j]) mx[j] = q[j];
+        }
+      }
+      if (!frustum.intersectsAABB(mn, mx)) {
+        culled++;
+        continue;
+      }
+    }
+    if (hzb && viewProjection && hzb.isSphereOccluded([cx, cy, cz], r, viewProjection, { margin, bias, screenLimit })) {
+      occluded++;
+      continue;
+    }
+    if (normalCone && !doubleSided && m.validCone) {
+      const axis = world ? xformDir(world, m.coneAxis[0], m.coneAxis[1], m.coneAxis[2]) : m.coneAxis;
+      const dx = cameraPosition[0] - cx, dy = cameraPosition[1] - cy, dz = cameraPosition[2] - cz;
+      const dl = Math.hypot(dx, dy, dz);
+      if (dl > r) {
+        const dot = (axis[0] * dx + axis[1] * dy + axis[2] * dz) / dl;
+        const sinT = Math.sqrt(Math.max(0, 1 - m.coneCutoff * m.coneCutoff));
+        if (dot < -sinT - 0.02) {
+          coneCulled++;
+          continue;
+        }
+      }
+    }
+    visibleMeshlets.push(i);
+  }
+  return {
+    visibleClusters,
+    clusterVisibility: clusterVis,
+    visibleMeshlets,
+    stats: { selectedLod, totalMeshlets: meshlets.filter((m) => m.lod === selectedLod).length, visibleMeshlets: visibleMeshlets.length, culled, occluded, coneCulled, clustersVisible: visibleClusters.length, clustersCulled }
+  };
+}
+var UB = () => typeof GPUBufferUsage !== "undefined" ? GPUBufferUsage : {};
+var MeshletVisibilityBuffer = class {
+  constructor(backend, { meshletCount, clusterCount, label = "meshlet" } = {}) {
+    if (!backend || !backend.device) throw new TypeError("MeshletVisibilityBuffer: WebGPU \u30D0\u30C3\u30AF\u30A8\u30F3\u30C9\u304C\u5FC5\u8981\u3067\u3059\u3002");
+    if (!Number.isInteger(meshletCount) || meshletCount < 1) throw new RangeError("MeshletVisibilityBuffer: meshletCount \u304C\u4E0D\u6B63\u3067\u3059\u3002");
+    if (!Number.isInteger(clusterCount) || clusterCount < 0) throw new RangeError("MeshletVisibilityBuffer: clusterCount \u304C\u4E0D\u6B63\u3067\u3059\u3002");
+    this.backend = backend;
+    this.meshletCount = meshletCount;
+    this.clusterCount = clusterCount;
+    this.label = label;
+    this.clusterVisibility = backend.createBuffer({ size: Math.max(4, clusterCount * 4), usage: ["storage", "copy-dst", "copy-src"], label: label + ":cluster-vis" });
+    this.meshletVisibility = backend.createBuffer({ size: meshletCount * 4, usage: ["storage", "copy-dst", "copy-src"], label: label + ":meshlet-vis" });
+    this.visibleMeshlets = backend.createBuffer({ size: meshletCount * 4, usage: ["storage", "copy-dst", "copy-src"], label: label + ":visible" });
+    this.stats = backend.createBuffer({ size: 32, usage: ["storage", "copy-dst", "copy-src"], label: label + ":stats" });
+    this.args = backend.createBuffer({ size: 16, usage: ["storage", "copy-dst", "copy-src", "indirect"], label: label + ":args" });
+    this.params = backend.createBuffer({ size: 288, usage: ["uniform", "copy-dst"], label: label + ":params" });
+  }
+  get bytes() {
+    return this.clusterVisibility.bytes + this.meshletVisibility.bytes + this.visibleMeshlets.bytes + this.stats.bytes + this.args.bytes + this.params.bytes;
+  }
+  _read(resource, size, offset = 0) {
+    const device = this.backend.device, staging = device.createBuffer({ size: Math.max(4, size), usage: UB().MAP_READ | UB().COPY_DST, label: this.label + ":readback" });
+    const encoder = device.createCommandEncoder({ label: this.label + ":readback" });
+    encoder.copyBufferToBuffer(resource.handle, offset, staging, 0, size);
+    device.queue.submit([encoder.finish()]);
+    return (async () => {
+      try {
+        try {
+          await staging.mapAsync(typeof GPUMapMode !== "undefined" ? GPUMapMode.READ : 1);
+        } catch (e) {
+          if (e && e.name === "AbortError") throw new MassiveEngineError2("\u8AAD\u307F\u623B\u3057\u4E2D\u306B GPU \u30C7\u30D0\u30A4\u30B9\u304C\u5931\u308F\u308C\u307E\u3057\u305F\u3002", "E_DEVICE_LOST");
+          throw e;
+        }
+        const out = new Uint8Array(staging.getMappedRange()).slice();
+        staging.unmap();
+        return out;
+      } finally {
+        try {
+          staging.destroy();
+        } catch (_) {
+        }
+      }
+    })();
+  }
+  async readStats() {
+    const u = new Uint32Array((await this._read(this.stats, 32)).buffer);
+    return { clustersVisible: u[0], meshletsVisible: u[1], meshletsCulled: u[2], meshletsOccluded: u[3], coneCulled: u[4], totalMeshlets: u[5], selectedLod: u[6] };
+  }
+  async readArgs() {
+    const u = new Uint32Array((await this._read(this.args, 16)).buffer);
+    return { vertexCount: u[0], instanceCount: u[1], firstVertex: u[2], firstInstance: u[3] };
+  }
+  async readVisibleMeshlets(count) {
+    const n = count === void 0 ? (await this.readArgs()).instanceCount : count;
+    if (!n) return new Uint32Array(0);
+    const u = new Uint32Array((await this._read(this.visibleMeshlets, n * 4)).buffer);
+    return u.subarray(0, n);
+  }
+  async readClusterVisibility() {
+    return new Uint32Array((await this._read(this.clusterVisibility, this.clusterCount * 4)).buffer);
+  }
+  async readMeshletVisibility() {
+    return new Uint32Array((await this._read(this.meshletVisibility, this.meshletCount * 4)).buffer);
+  }
+  dispose() {
+    for (const r of [this.clusterVisibility, this.meshletVisibility, this.visibleMeshlets, this.stats, this.args, this.params]) if (r) r.dispose();
+    this.clusterVisibility = this.meshletVisibility = this.visibleMeshlets = this.stats = this.args = this.params = null;
+    return true;
+  }
+};
+var MeshletCullingPipeline = class {
+  constructor(backend, visibility, { meshletBuffer = null, vertexBuffer = null, triangleBuffer = null, clusterBuffer = null, workgroupSize = MESHLET_WORKGROUP_SIZE, label = "meshlet" } = {}) {
+    this.backend = backend;
+    this.visibility = visibility;
+    this.workgroupSize = workgroupSize;
+    this.label = label;
+    this.meshletBuffer = meshletBuffer;
+    this.vertexBuffer = vertexBuffer;
+    this.triangleBuffer = triangleBuffer;
+    this.clusterBuffer = clusterBuffer;
+    this.clusterPipeline = null;
+    this.meshletPipeline = null;
+    this.clusterBindGroup = null;
+    this.meshletBindGroup = null;
+    this.hzbView = null;
+    this.encodes = 0;
+    this.ownsPipelines = true;
+  }
+  async initialize() {
+    const code = meshletCullingShader(this.workgroupSize), wg = [this.workgroupSize, 1, 1];
+    this.clusterPipeline = await this.backend.createComputePipeline({ code, entryPoint: "cullClusters", workgroupSize: wg, label: this.label + ":clusters" });
+    this.meshletPipeline = await this.backend.createComputePipeline({ code, entryPoint: "cullMeshlets", workgroupSize: wg, label: this.label + ":meshlets" });
+    this.rebuildBindGroups();
+    return this;
+  }
+  /** Backend が共有パイプラインを用意した場合に使う（同期）。 */
+  setPipelines(clusterPipeline, meshletPipeline) {
+    this.clusterPipeline = clusterPipeline;
+    this.meshletPipeline = meshletPipeline;
+    this.ownsPipelines = false;
+    this.rebuildBindGroups();
+    return this;
+  }
+  rebuildBindGroups() {
+    if (!this.clusterPipeline || !this.meshletPipeline) return;
+    const view = this.backend._hzb ? this.backend._hzb.fullView : this.backend._ensureHZBPlaceholder().view;
+    if (this.hzbView === view && this.clusterBindGroup) return;
+    if (this.clusterBindGroup) this.clusterBindGroup.dispose();
+    if (this.meshletBindGroup) this.meshletBindGroup.dispose();
+    const v = this.visibility;
+    const res = { 0: v.params, 1: this.meshletBuffer, 2: this.clusterBuffer, 3: v.clusterVisibility, 4: v.meshletVisibility, 5: v.visibleMeshlets, 6: v.stats, 7: v.args, 8: view };
+    this.clusterBindGroup = this.clusterPipeline.createBindGroup([0, 2, 3, 6, 8].map((binding) => ({ binding, resource: res[binding] })));
+    this.meshletBindGroup = this.meshletPipeline.createBindGroup([0, 1, 3, 4, 5, 6, 7, 8].map((binding) => ({ binding, resource: res[binding] })));
+    this.hzbView = view;
+  }
+  /** 6 平面 + カメラ + HZB + counts + world/viewProjection を uniform へ。 */
+  writeParams({ planes, cameraPosition, hzb, meshletCount, clusterCount, selectedLod, flags, world, viewProjection, bias = 5e-4, margin = 0.5, screenLimit = 0.4 }) {
+    const ab = new ArrayBuffer(288), f = new Float32Array(ab), u = new Uint32Array(ab);
+    for (let i = 0; i < 24; i++) f[i] = planes[i];
+    f[24] = cameraPosition[0];
+    f[25] = cameraPosition[1];
+    f[26] = cameraPosition[2];
+    f[27] = 0;
+    f[28] = hzb ? hzb.level0Width : 1;
+    f[29] = hzb ? hzb.level0Height : 1;
+    f[30] = hzb ? hzb.mipCount : 1;
+    f[31] = hzb && flags & 1 ? 1 : 0;
+    u[32] = meshletCount;
+    u[33] = clusterCount;
+    u[34] = selectedLod;
+    u[35] = flags;
+    f[36] = bias;
+    f[37] = margin;
+    f[38] = screenLimit;
+    f[39] = 0;
+    for (let k = 0; k < 16; k++) f[40 + k] = world[k];
+    for (let k = 0; k < 16; k++) f[56 + k] = viewProjection[k];
+    this.backend.device.queue.writeBuffer(this.visibility.params.handle, 0, ab);
+    return this;
+  }
+  encode(encoder, timing = false) {
+    const v = this.visibility, querySet = this.querySet;
+    const cPass = encoder.beginComputePass(timing && querySet ? { timestampWrites: { querySet, beginningOfPassWriteIndex: 0 } } : {});
+    cPass.setPipeline(this.clusterPipeline.handle);
+    cPass.setBindGroup(0, this.clusterBindGroup.handle);
+    cPass.dispatchWorkgroups(Math.max(1, Math.ceil(v.clusterCount / this.workgroupSize)), 1, 1);
+    cPass.end();
+    const mPass = encoder.beginComputePass(timing && querySet ? { timestampWrites: { querySet, endOfPassWriteIndex: 1 } } : {});
+    mPass.setPipeline(this.meshletPipeline.handle);
+    mPass.setBindGroup(0, this.meshletBindGroup.handle);
+    mPass.dispatchWorkgroups(Math.max(1, Math.ceil(v.meshletCount / this.workgroupSize)), 1, 1);
+    mPass.end();
+    if (timing && querySet) encoder.resolveQuerySet(querySet, 0, 2, this.resolveBuffer, 0);
+    this.encodes++;
+    return { clusterWorkgroups: Math.max(1, Math.ceil(v.clusterCount / this.workgroupSize)), meshletWorkgroups: Math.max(1, Math.ceil(v.meshletCount / this.workgroupSize)) };
+  }
+  enableTiming() {
+    if (this.querySet) return true;
+    if (!this.backend.device.features || !this.backend.device.features.has("timestamp-query")) return false;
+    this.querySet = this.backend.device.createQuerySet({ type: "timestamp", count: 2 });
+    this.resolveBuffer = this.backend.device.createBuffer({ size: 16, usage: (UB().QUERY_RESOLVE || 512) | UB().COPY_SRC, label: this.label + ":timestamps" });
+    return true;
+  }
+  dispose() {
+    if (this.clusterBindGroup) this.clusterBindGroup.dispose();
+    if (this.meshletBindGroup) this.meshletBindGroup.dispose();
+    if (this.ownsPipelines) {
+      if (this.clusterPipeline) this.clusterPipeline.dispose();
+      if (this.meshletPipeline) this.meshletPipeline.dispose();
+    }
+    if (this.querySet) this.querySet.destroy();
+    if (this.resolveBuffer) this.resolveBuffer.destroy();
+    this.clusterBindGroup = this.meshletBindGroup = this.clusterPipeline = this.meshletPipeline = this.querySet = this.resolveBuffer = null;
+  }
+};
+var MeshletManager = class {
+  constructor(engine) {
+    this.engine = engine;
+    this.meshes = /* @__PURE__ */ new Set();
+    this.disposed = false;
+    this._mode = "auto";
+    this.options = { frustum: true, occlusion: true, normalCone: true, lod: true };
+    this._ready = null;
+  }
+  get supported() {
+    const r = this.engine && this.engine.renderer;
+    return !!(r && r.computeSupported);
+  }
+  get mode() {
+    return this._mode;
+  }
+  /** WebGL2 では CPU（データ/カリング）のみ。描画は通常 Mesh にフォールバックする。 */
+  get effectiveMode() {
+    return this.supported ? this._mode : "cpu";
+  }
+  get rendererIntegrated() {
+    return this.supported;
+  }
+  setMode(mode) {
+    if (!MESHLET_MODES.includes(mode)) throw new RangeError("MeshletManager.setMode: " + mode + " \u306F\u672A\u5BFE\u5FDC\u3067\u3059\uFF08" + MESHLET_MODES.join(", ") + "\uFF09\u3002");
+    this._mode = mode;
+    const r = this.engine && this.engine.renderer;
+    if (r) r.meshletMode = this.effectiveMode;
+    return this;
+  }
+  setOptions(options = {}) {
+    Object.assign(this.options, options);
+    const r = this.engine && this.engine.renderer;
+    if (r) r.meshletOptions = Object.assign({}, r.meshletOptions, options);
+    return this;
+  }
+  async ready() {
+    const r = this.engine && this.engine.renderer, jobs = [];
+    if (r && typeof r.prepareMeshletSupport === "function") jobs.push(r.prepareMeshletSupport());
+    if (r && this.options.occlusion !== false && typeof r.prepareHZB === "function") jobs.push(r.prepareHZB());
+    this._ready = jobs.length ? Promise.all(jobs) : Promise.resolve(null);
+    await this._ready;
+    return this;
+  }
+  /** Meshlet 階層を Mesh に接続する。描画は Renderer が自動で Meshlet 経路を使う。 */
+  async attach(mesh, hierarchy, options = {}) {
+    if (!mesh || !hierarchy) throw new TypeError("MeshletManager.attach: mesh \u3068 hierarchy \u304C\u5FC5\u8981\u3067\u3059\u3002");
+    if (!(hierarchy instanceof MeshletHierarchy)) throw new TypeError("MeshletManager.attach: hierarchy \u306F MeshletHierarchy \u304C\u5FC5\u8981\u3067\u3059\u3002");
+    mesh.meshletHierarchy = hierarchy;
+    mesh.meshletEnabled = true;
+    mesh.meshletOptions = Object.assign({}, this.options, options);
+    this.meshes.add(mesh);
+    const r = this.engine && this.engine.renderer;
+    if (r) {
+      r.meshletMode = this.effectiveMode;
+      r.meshletOptions = Object.assign({}, r.meshletOptions, this.options);
+    }
+    await this.ready();
+    return mesh;
+  }
+  detach(mesh) {
+    const r = this.engine && this.engine.renderer;
+    if (r && typeof r._freeMeshlet === "function") r._freeMeshlet(mesh);
+    if (mesh) {
+      mesh.meshletHierarchy = null;
+      mesh.meshletEnabled = false;
+    }
+    this.meshes.delete(mesh);
+    return this;
+  }
+  dispose() {
+    if (this.disposed) return false;
+    for (const m of Array.from(this.meshes)) this.detach(m);
+    this.disposed = true;
+    return true;
+  }
+};
 
 // src/render/backends/webgpu-shaders.js
 var FRAME_STRUCT = `
@@ -4176,6 +7409,1155 @@ function wgslModule(flags = {}) {
   return "// MASSIVE ENGINE WGSL module\n" + FRAME_STRUCT + OBJECT_STRUCT + VS_OUT + wgslVertexBody(flags) + "\n" + wgslFragmentBody();
 }
 
+// src/meshlet-shaders.js
+var MESHLET_CULL_WORKGROUP = 64;
+var MESHLET_STRUCTS = `
+struct Params {
+  planes: array<vec4f, 6>,
+  cameraPos: vec4f,
+  hzbParams: vec4f,   // x=level0 width, y=height, z=mipCount, w=available
+  counts: vec4u,     // x=meshletCount, y=clusterCount, z=selectedLod, w=flags
+  occlusion: vec4f,  // x=depthBias, y=worldMargin, z=screenLimit, w=reserved
+  world: mat4x4f,
+  viewProjection: mat4x4f,
+};
+struct Meshlet {
+  vertexOffset: u32,
+  vertexCount: u32,
+  triangleOffset: u32,
+  triangleCount: u32,
+  sphere: vec4f,
+  aabbMin: vec4f,
+  aabbMax: vec4f,
+  cone: vec4f,       // xyz=axis, w=cos(half angle)\uFF08-1 \u306F\u7121\u52B9\uFF09
+  info: vec4u,       // x=clusterId, y=lod, z=flags, w=reserved
+};
+struct Cluster {
+  sphere: vec4f,
+  aabbMin: vec4f,
+  aabbMax: vec4f,
+  info: vec4u,       // x=meshletOffset, y=meshletCount, z=lod, w=index
+};
+struct Stats {
+  clustersVisible: atomic<u32>,
+  meshletsVisible: atomic<u32>,
+  meshletsCulled: atomic<u32>,
+  meshletsOccluded: atomic<u32>,
+  coneCulled: atomic<u32>,
+  totalMeshlets: u32,
+  selectedLod: u32,
+  visibleTriangles: atomic<u32>,
+};
+struct Args {
+  vertexCount: u32,
+  instanceCount: atomic<u32>,
+  firstVertex: u32,
+  firstInstance: u32,
+};
+`;
+var CULL_HELPERS = `
+fn toWorldSphere(center: vec3f, radius: f32) -> vec4f {
+  let w = params.world;
+  let c = (w * vec4f(center, 1.0)).xyz;
+  let s = max(length(w[0].xyz), max(length(w[1].xyz), length(w[2].xyz)));
+  return vec4f(c, radius * s);
+}
+fn sphereVisible(c: vec3f, r: f32) -> bool {
+  for (var k = 0u; k < 6u; k++) {
+    let pl = params.planes[k];
+    if (dot(pl.xyz, c) + pl.w < -r) { return false; }
+  }
+  return true;
+}
+fn worldAabb(mn: vec3f, mx: vec3f) -> array<vec3f, 2> {
+  var lo = vec3f(1e30);
+  var hi = vec3f(-1e30);
+  for (var k = 0u; k < 8u; k++) {
+    let p = vec3f(select(mn.x, mx.x, (k & 1u) != 0u), select(mn.y, mx.y, (k & 2u) != 0u), select(mn.z, mx.z, (k & 4u) != 0u));
+    let q = (params.world * vec4f(p, 1.0)).xyz;
+    lo = min(lo, q); hi = max(hi, q);
+  }
+  return array<vec3f, 2>(lo, hi);
+}
+fn aabbVisible(mn: vec3f, mx: vec3f) -> bool {
+  for (var k = 0u; k < 6u; k++) {
+    let pl = params.planes[k];
+    let p = select(mn, mx, pl.xyz >= vec3f(0.0));
+    if (dot(pl.xyz, p) + pl.w < 0.0) { return false; }
+  }
+  return true;
+}
+fn coneCulled(center: vec3f, axis: vec3f, cutoff: f32) -> bool {
+  if (cutoff <= -1.0) { return false; }
+  let d = normalize(params.cameraPos.xyz - center);
+  let sinT = sqrt(max(0.0, 1.0 - cutoff * cutoff));
+  return dot(axis, d) < -sinT - 0.02;
+}
+fn occlusionTest(center: vec3f, radius: f32) -> bool {
+  var minUv = vec2f(1e9);
+  var maxUv = vec2f(-1e9);
+  var minDepth = 1e9;
+  for (var k = 0u; k < 8u; k++) {
+    let off = vec3f(select(-1.0, 1.0, (k & 1u) != 0u), select(-1.0, 1.0, (k & 2u) != 0u), select(-1.0, 1.0, (k & 4u) != 0u));
+    let clip = params.viewProjection * vec4f(center + off * radius, 1.0);
+    if (clip.w <= 0.0) { return false; }
+    let ndc = clip.xyz / clip.w;
+    let uv = vec2f(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
+    minUv = min(minUv, uv); maxUv = max(maxUv, uv);
+    minDepth = min(minDepth, ndc.z);
+  }
+  if (!(minDepth > 0.0 && minDepth < 1.0)) { return false; }
+  minUv = clamp(minUv, vec2f(0.0), vec2f(1.0));
+  maxUv = clamp(maxUv, vec2f(0.0), vec2f(1.0));
+  let rect = maxUv - minUv;
+  if (rect.x <= 0.0 || rect.y <= 0.0) { return false; }
+  if (max(rect.x, rect.y) > params.occlusion.z) { return false; }
+  let sizePx = max(rect.x * params.hzbParams.x, rect.y * params.hzbParams.y);
+  var level = 0u;
+  if (sizePx > 1.0) { level = u32(floor(log2(sizePx))); }
+  let mipCount = max(1u, u32(params.hzbParams.z));
+  level = min(level, mipCount - 1u);
+  let dims = vec2f(textureDimensions(hzb, i32(level)));
+  let uv = (minUv + maxUv) * 0.5;
+  let coord = vec2i(clamp(uv * dims, vec2f(0.0), dims - vec2f(1.0)));
+  let hzbDepth = textureLoad(hzb, coord, i32(level)).r;
+  return hzbDepth < 1.0 && minDepth > hzbDepth + params.occlusion.x;
+}
+`;
+function meshletCullingShader2(workgroupSize = MESHLET_CULL_WORKGROUP) {
+  return `${MESHLET_STRUCTS}
+@group(0) @binding(0) var<uniform> params: Params;
+@group(0) @binding(1) var<storage, read> meshlets: array<Meshlet>;
+@group(0) @binding(2) var<storage, read> clusters: array<Cluster>;
+@group(0) @binding(3) var<storage, read_write> clusterVisibility: array<u32>;
+@group(0) @binding(4) var<storage, read_write> meshletVisibility: array<u32>;
+@group(0) @binding(5) var<storage, read_write> visibleMeshlets: array<u32>;
+@group(0) @binding(6) var<storage, read_write> stats: Stats;
+@group(0) @binding(7) var<storage, read_write> args: Args;
+@group(0) @binding(8) var hzb: texture_2d<f32>;
+${CULL_HELPERS}
+
+@compute @workgroup_size(${workgroupSize})
+fn cullClusters(@builtin(global_invocation_id) gid: vec3u) {
+  let i = gid.x;
+  if (i >= params.counts.y) { return; }
+  let c = clusters[i];
+  var vis = c.info.z == params.counts.z;
+  let s = toWorldSphere(c.sphere.xyz, c.sphere.w);
+  if (vis && (params.counts.w & 2u) != 0u) { vis = sphereVisible(s.xyz, s.w); }
+  if (vis && (params.counts.w & 1u) != 0u && params.hzbParams.w > 0.5) { vis = !occlusionTest(s.xyz, s.w + params.occlusion.y); }
+  clusterVisibility[i] = select(0u, 1u, vis);
+  if (vis) { atomicAdd(&stats.clustersVisible, 1u); }
+}
+
+@compute @workgroup_size(${workgroupSize})
+fn cullMeshlets(@builtin(global_invocation_id) gid: vec3u) {
+  let i = gid.x;
+  if (i >= params.counts.x) { return; }
+  let m = meshlets[i];
+  var vis = m.info.y == params.counts.z;
+  if (vis && (m.info.x >= params.counts.y || clusterVisibility[m.info.x] == 0u)) { vis = false; }
+  let s = toWorldSphere(m.sphere.xyz, m.sphere.w);
+  if (vis && (params.counts.w & 2u) != 0u) {
+    if (!sphereVisible(s.xyz, s.w)) { vis = false; }
+    else {
+      let ab = worldAabb(m.aabbMin.xyz, m.aabbMax.xyz);
+      if (!aabbVisible(ab[0], ab[1])) { vis = false; }
+    }
+  }
+  var cone = false;
+  if (vis && (params.counts.w & 4u) != 0u && (params.counts.w & 8u) == 0u) {
+    let axis = normalize((params.world * vec4f(m.cone.xyz, 0.0)).xyz);
+    cone = coneCulled(s.xyz, axis, m.cone.w);
+    if (cone) { vis = false; }
+  }
+  var occ = false;
+  if (vis && (params.counts.w & 1u) != 0u && params.hzbParams.w > 0.5) {
+    occ = occlusionTest(s.xyz, s.w + params.occlusion.y);
+    if (occ) { vis = false; }
+  }
+  meshletVisibility[i] = select(0u, 1u, vis);
+  if (vis) {
+    let idx = atomicAdd(&args.instanceCount, 1u);
+    visibleMeshlets[idx] = i;
+    atomicAdd(&stats.meshletsVisible, 1u);
+    atomicAdd(&stats.visibleTriangles, m.triangleCount);
+  } else if (occ) { atomicAdd(&stats.meshletsOccluded, 1u); }
+  else if (cone) { atomicAdd(&stats.coneCulled, 1u); }
+  else { atomicAdd(&stats.meshletsCulled, 1u); }
+}
+`;
+}
+function meshletRenderShader({ uv = false, vcolor = false } = {}) {
+  const uvBinding = uv ? "@group(3) @binding(6) var<storage, read> uvs: array<f32>;\n" : "";
+  const colBinding = vcolor ? "@group(3) @binding(7) var<storage, read> colors: array<f32>;\n" : "";
+  const uvOut = uv ? "vec2f(uvs[gv * 2u], uvs[gv * 2u + 1u])" : "vec2f(0.0)";
+  const colOut = vcolor ? "vec3f(colors[gv * 3u], colors[gv * 3u + 1u], colors[gv * 3u + 2u])" : "vec3f(1.0)";
+  return `// MASSIVE ENGINE meshlet WGSL
+${FRAME_STRUCT}
+${OBJECT_STRUCT}
+${VS_OUT}
+struct Meshlet {
+  vertexOffset: u32,
+  vertexCount: u32,
+  triangleOffset: u32,
+  triangleCount: u32,
+  sphere: vec4f,
+  aabbMin: vec4f,
+  aabbMax: vec4f,
+  cone: vec4f,
+  info: vec4u,
+};
+@group(3) @binding(0) var<storage, read> meshlets: array<Meshlet>;
+@group(3) @binding(1) var<storage, read> triangleIndices: array<u32>;
+@group(3) @binding(2) var<storage, read> meshletVertices: array<u32>;
+@group(3) @binding(3) var<storage, read> visibleMeshlets: array<u32>;
+@group(3) @binding(4) var<storage, read> positions: array<f32>;
+@group(3) @binding(5) var<storage, read> normals: array<f32>;
+${uvBinding}${colBinding}
+
+@vertex
+fn vsMain(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> VSOut {
+  var out: VSOut;
+  let mi = visibleMeshlets[ii];
+  let m = meshlets[mi];
+  if (vi >= m.triangleCount * 3u) {
+    out.position = vec4f(2.0, 2.0, 2.0, 1.0);
+    out.worldPos = vec3f(0.0); out.normal = vec3f(0.0, 1.0, 0.0); out.uv = vec2f(0.0); out.color = vec3f(1.0);
+    return out;
+  }
+  let corner = m.triangleOffset + vi;
+  let word = triangleIndices[corner >> 2u];
+  let local = (word >> ((corner & 3u) * 8u)) & 255u;
+  let gv = meshletVertices[m.vertexOffset + local];
+  let position = vec3f(positions[gv * 3u], positions[gv * 3u + 1u], positions[gv * 3u + 2u]);
+  let normal = vec3f(normals[gv * 3u], normals[gv * 3u + 1u], normals[gv * 3u + 2u]);
+  let world = obj.model * vec4f(position, 1.0);
+  out.position = frame.viewProj * world;
+  out.worldPos = world.xyz;
+  out.normal = normalize((obj.normalMat * vec4f(normal, 0.0)).xyz);
+  out.uv = ${uvOut};
+  out.color = ${colOut};
+  return out;
+}
+${wgslFragmentBody()}
+`;
+}
+
+// src/gpu-driven-shaders.js
+var GPU_DRIVEN_WORKGROUP = 64;
+var COMMON = `
+struct Params {
+  planes: array<vec4f, 6>,
+  cameraPos: vec4f,
+  hzbParams: vec4f,   // x=level0 width, y=height, z=mipCount, w=available
+  counts: vec4u,     // x=objectCount, y=groupCount, z=maxMeshletsPerObject, w=maxCommandsPerGroup
+  flags: vec4u,      // bit0=occlusion, bit1=frustum, bit2=cone, bit3=doubleSided
+  occlusion: vec4f,  // x=depthBias, y=worldMargin, z=screenLimit, w=lodHysteresis
+  viewProjection: mat4x4f,
+  settings: vec4f,
+};
+struct ObjectDesc {
+  dataBlockId: u32,
+  materialGroup: u32,
+  objectId: u32,
+  flags: u32,             // bit0=hasUv, bit1=hasColor
+  meshletBase: u32,
+  clusterBase: u32,
+  attributeVertexBase: u32,
+  meshletVertexBase: u32,
+  triangleWordBase: u32,
+  lodCount: u32,
+  reserved0: u32,
+  reserved1: u32,
+  lodMeshletStart: vec4u,
+  lodMeshletCount: vec4u,
+  lodClusterStart: vec4u,
+  lodDistances: vec4f,
+};
+struct Meshlet {
+  vertexOffset: u32,
+  vertexCount: u32,
+  triangleOffset: u32,
+  triangleCount: u32,
+  sphere: vec4f,
+  aabbMin: vec4f,
+  aabbMax: vec4f,
+  cone: vec4f,
+  info: vec4u,          // x=clusterId, y=lod, z=flags, w=reserved
+};
+struct Cluster {
+  sphere: vec4f,
+  aabbMin: vec4f,
+  aabbMax: vec4f,
+  info: vec4u,
+};
+struct Command {
+  objectIndex: u32,
+  meshletIndex: u32,
+  groupId: u32,
+  lod: u32,
+};
+struct Args {
+  vertexCount: u32,
+  instanceCount: atomic<u32>,
+  firstVertex: u32,
+  firstInstance: u32,
+};
+struct Stats {
+  overflow: atomic<u32>,
+  tested: atomic<u32>,
+  visible: atomic<u32>,
+  clustersVisible: atomic<u32>,
+  lodSwitches: atomic<u32>,
+  groupCount: u32,
+  occluded: atomic<u32>,
+  visibleTriangles: atomic<u32>,
+};
+`;
+var HELPERS = `
+fn worldSphere(world: mat4x4f, center: vec3f, radius: f32) -> vec4f {
+  let c = (world * vec4f(center, 1.0)).xyz;
+  let s = max(length(world[0].xyz), max(length(world[1].xyz), length(world[2].xyz)));
+  return vec4f(c, radius * s);
+}
+fn sphereVisible(c: vec3f, r: f32) -> bool {
+  for (var k = 0u; k < 6u; k++) { let pl = params.planes[k]; if (dot(pl.xyz, c) + pl.w < -r) { return false; } }
+  return true;
+}
+fn worldAabb(world: mat4x4f, mn: vec3f, mx: vec3f) -> array<vec3f, 2> {
+  var lo = vec3f(1e30);
+  var hi = vec3f(-1e30);
+  for (var k = 0u; k < 8u; k++) {
+    let p = vec3f(select(mn.x, mx.x, (k & 1u) != 0u), select(mn.y, mx.y, (k & 2u) != 0u), select(mn.z, mx.z, (k & 4u) != 0u));
+    let q = (world * vec4f(p, 1.0)).xyz;
+    lo = min(lo, q); hi = max(hi, q);
+  }
+  return array<vec3f, 2>(lo, hi);
+}
+fn aabbVisible(mn: vec3f, mx: vec3f) -> bool {
+  for (var k = 0u; k < 6u; k++) {
+    let pl = params.planes[k];
+    let p = select(mn, mx, pl.xyz >= vec3f(0.0));
+    if (dot(pl.xyz, p) + pl.w < 0.0) { return false; }
+  }
+  return true;
+}
+fn coneCulled(center: vec3f, axis: vec3f, cutoff: f32) -> bool {
+  if (cutoff <= -1.0) { return false; }
+  let d = normalize(params.cameraPos.xyz - center);
+  let sinT = sqrt(max(0.0, 1.0 - cutoff * cutoff));
+  return dot(axis, d) < -sinT - 0.02;
+}
+fn occlusionTest(center: vec3f, radius: f32) -> bool {
+  var minUv = vec2f(1e9);
+  var maxUv = vec2f(-1e9);
+  var minDepth = 1e9;
+  for (var k = 0u; k < 8u; k++) {
+    let off = vec3f(select(-1.0, 1.0, (k & 1u) != 0u), select(-1.0, 1.0, (k & 2u) != 0u), select(-1.0, 1.0, (k & 4u) != 0u));
+    let clip = params.viewProjection * vec4f(center + off * radius, 1.0);
+    if (clip.w <= 0.0) { return false; }
+    let ndc = clip.xyz / clip.w;
+    let uv = vec2f(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
+    minUv = min(minUv, uv); maxUv = max(maxUv, uv);
+    minDepth = min(minDepth, ndc.z);
+  }
+  if (!(minDepth > 0.0 && minDepth < 1.0)) { return false; }
+  minUv = clamp(minUv, vec2f(0.0), vec2f(1.0));
+  maxUv = clamp(maxUv, vec2f(0.0), vec2f(1.0));
+  let rect = maxUv - minUv;
+  if (rect.x <= 0.0 || rect.y <= 0.0) { return false; }
+  if (max(rect.x, rect.y) > params.occlusion.z) { return false; }
+  let sizePx = max(rect.x * params.hzbParams.x, rect.y * params.hzbParams.y);
+  var level = 0u;
+  if (sizePx > 1.0) { level = u32(floor(log2(sizePx))); }
+  let mipCount = max(1u, u32(params.hzbParams.z));
+  level = min(level, mipCount - 1u);
+  let dims = vec2f(textureDimensions(hzb, i32(level)));
+  let uv = (minUv + maxUv) * 0.5;
+  let coord = vec2i(clamp(uv * dims, vec2f(0.0), dims - vec2f(1.0)));
+  let hzbDepth = textureLoad(hzb, coord, i32(level)).r;
+  return hzbDepth < 1.0 && minDepth > hzbDepth + params.occlusion.x;
+}
+`;
+function gpuDrivenComputeShader(workgroupSize = GPU_DRIVEN_WORKGROUP) {
+  return `${COMMON}
+@group(0) @binding(0) var<uniform> params: Params;
+@group(0) @binding(1) var<storage, read> objects: array<ObjectDesc>;
+@group(0) @binding(2) var<storage, read> instances: array<mat4x4f>;
+@group(0) @binding(3) var<storage, read> meshlets: array<Meshlet>;
+@group(0) @binding(4) var<storage, read> clusters: array<Cluster>;
+@group(0) @binding(5) var<storage, read_write> meshLod: array<u32>;
+@group(0) @binding(6) var<storage, read_write> commands: array<Command>;
+@group(0) @binding(7) var<storage, read_write> args: array<Args>;
+@group(0) @binding(8) var<storage, read_write> stats: Stats;
+@group(0) @binding(9) var hzb: texture_2d<f32>;
+${HELPERS}
+
+@compute @workgroup_size(${workgroupSize})
+fn selectLod(@builtin(global_invocation_id) gid: vec3u) {
+  let i = gid.x;
+  if (i >= params.counts.x) { return; }
+  let obj = objects[i];
+  let dist = distance(instances[i][3].xyz, params.cameraPos.xyz);
+  if ((params.flags.x & 32u) == 0u) { meshLod[i] = 0u; return; }
+  let cur = meshLod[i];
+  var targetLod = 0u;
+  for (var j = 1u; j < obj.lodCount; j++) { if (dist >= obj.lodDistances[j]) { targetLod = j; } }
+  if (targetLod != cur) {
+    var boundary = obj.lodDistances[cur];
+    if (targetLod > cur) { boundary = obj.lodDistances[targetLod]; }
+    if (abs(dist - boundary) < params.occlusion.w) { targetLod = cur; }
+    else { atomicAdd(&stats.lodSwitches, 1u); }
+  }
+  meshLod[i] = targetLod;
+}
+
+@compute @workgroup_size(${workgroupSize})
+fn finalizeCommands(@builtin(global_invocation_id) gid: vec3u) {
+  let g = gid.x;
+  if (g >= params.counts.y) { return; }
+  let n = atomicLoad(&args[g].instanceCount);
+  atomicStore(&args[g].instanceCount, min(n, params.counts.w));
+}
+
+@compute @workgroup_size(${workgroupSize})
+fn cullMeshlets(@builtin(global_invocation_id) gid: vec3u) {
+  let objectIndex = gid.x;
+  let slot = gid.y;
+  if (objectIndex >= params.counts.x) { return; }
+  let obj = objects[objectIndex];
+  let lod = meshLod[objectIndex];
+  if (lod >= obj.lodCount) { return; }
+  if (slot >= obj.lodMeshletCount[lod]) { return; }
+  atomicAdd(&stats.tested, 1u);
+  let world = instances[objectIndex];
+  let meshletIndex = obj.meshletBase + obj.lodMeshletStart[lod] + slot;
+  let m = meshlets[meshletIndex];
+
+  // Cluster\uFF08\u7C97\u3044\u5224\u5B9A\uFF09
+  let cluster = clusters[obj.clusterBase + m.info.x];
+  let cs = worldSphere(world, cluster.sphere.xyz, cluster.sphere.w);
+  if ((params.flags.x & 2u) != 0u && !sphereVisible(cs.xyz, cs.w)) { return; }
+  if ((params.flags.x & 1u) != 0u && params.hzbParams.w > 0.5 && occlusionTest(cs.xyz, cs.w + params.occlusion.y)) { return; }
+  if (slot == 0u) { atomicAdd(&stats.clustersVisible, 1u); }
+
+  // Meshlet\uFF08\u8A73\u7D30\u5224\u5B9A\uFF09\u3002bit4 \u304C\u7ACB\u3063\u3066\u3044\u306A\u3044\u5834\u5408\u306F Cluster \u53EF\u8996 = Meshlet \u53EF\u8996\u3002
+  let s = worldSphere(world, m.sphere.xyz, m.sphere.w);
+  if ((params.flags.x & 16u) != 0u && (params.flags.x & 2u) != 0u) {
+    if (!sphereVisible(s.xyz, s.w)) { return; }
+    let ab = worldAabb(world, m.aabbMin.xyz, m.aabbMax.xyz);
+    if (!aabbVisible(ab[0], ab[1])) { return; }
+  }
+  if ((params.flags.x & 16u) != 0u && (params.flags.x & 4u) != 0u && (obj.flags & 4u) == 0u) {
+    let axis = normalize((world * vec4f(m.cone.xyz, 0.0)).xyz);
+    if (coneCulled(s.xyz, axis, m.cone.w)) { return; }
+  }
+  if ((params.flags.x & 16u) != 0u && (params.flags.x & 1u) != 0u && params.hzbParams.w > 0.5 && occlusionTest(s.xyz, s.w + params.occlusion.y)) { atomicAdd(&stats.occluded, 1u); return; }
+
+  // Draw Command \u751F\u6210\uFF08Material group \u3054\u3068\uFF09
+  let group = obj.materialGroup;
+  let idx = atomicAdd(&args[group].instanceCount, 1u);
+  if (idx < params.counts.w) {
+    commands[group * params.counts.w + idx] = Command(objectIndex, meshletIndex, group, lod);
+    atomicAdd(&stats.visible, 1u);
+    atomicAdd(&stats.visibleTriangles, m.triangleCount);
+  } else {
+    atomicAdd(&stats.overflow, 1u);
+  }
+}
+`;
+}
+function gpuDrivenRenderShader() {
+  return `// MASSIVE ENGINE GPU driven render WGSL
+${FRAME_STRUCT}
+${OBJECT_STRUCT}
+${VS_OUT}
+struct Command { objectIndex: u32, meshletIndex: u32, groupId: u32, lod: u32 };
+struct ObjectDesc {
+  dataBlockId: u32, materialGroup: u32, objectId: u32, flags: u32,
+  meshletBase: u32, clusterBase: u32, attributeVertexBase: u32, meshletVertexBase: u32,
+  triangleWordBase: u32, lodCount: u32, reserved0: u32, reserved1: u32,
+  lodMeshletStart: vec4u, lodMeshletCount: vec4u, lodClusterStart: vec4u, lodDistances: vec4f,
+};
+struct Meshlet {
+  vertexOffset: u32, vertexCount: u32, triangleOffset: u32, triangleCount: u32,
+  sphere: vec4f, aabbMin: vec4f, aabbMax: vec4f, cone: vec4f, info: vec4u,
+};
+@group(3) @binding(0) var<storage, read> commands: array<Command>;
+@group(3) @binding(1) var<storage, read> objects: array<ObjectDesc>;
+@group(3) @binding(2) var<storage, read> instances: array<mat4x4f>;
+@group(3) @binding(3) var<storage, read> meshlets: array<Meshlet>;
+@group(3) @binding(4) var<storage, read> meshletVertices: array<u32>;
+@group(3) @binding(5) var<storage, read> triangleIndices: array<u32>;
+@group(3) @binding(6) var<storage, read> attributes: array<f32>;
+
+@vertex
+fn vsMain(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> VSOut {
+  var out: VSOut;
+  if (ii >= arrayLength(&commands)) {
+    out.position = vec4f(2.0, 2.0, 2.0, 1.0);
+    out.worldPos = vec3f(0.0); out.normal = vec3f(0.0, 1.0, 0.0); out.uv = vec2f(0.0); out.color = vec3f(1.0);
+    return out;
+  }
+  let cmd = commands[ii];
+  let od = objects[cmd.objectIndex];
+  let m = meshlets[cmd.meshletIndex];
+  if (vi >= m.triangleCount * 3u) {
+    out.position = vec4f(2.0, 2.0, 2.0, 1.0);
+    out.worldPos = vec3f(0.0); out.normal = vec3f(0.0, 1.0, 0.0); out.uv = vec2f(0.0); out.color = vec3f(1.0);
+    return out;
+  }
+  let corner = m.triangleOffset + vi;
+  let word = triangleIndices[od.triangleWordBase + (corner >> 2u)];
+  let local = (word >> ((corner & 3u) * 8u)) & 255u;
+  let gv = meshletVertices[od.meshletVertexBase + m.vertexOffset + local];
+  let ab = (od.attributeVertexBase + gv) * 11u;
+  let position = vec3f(attributes[ab], attributes[ab + 1u], attributes[ab + 2u]);
+  let normal = vec3f(attributes[ab + 3u], attributes[ab + 4u], attributes[ab + 5u]);
+  let model = instances[cmd.objectIndex];
+  let world = model * vec4f(position, 1.0);
+  out.position = frame.viewProj * world;
+  out.worldPos = world.xyz;
+  out.normal = normalize((model * vec4f(normal, 0.0)).xyz);
+  out.uv = select(vec2f(0.0), vec2f(attributes[ab + 6u], attributes[ab + 7u]), (od.flags & 1u) != 0u);
+  out.color = select(vec3f(1.0), vec3f(attributes[ab + 8u], attributes[ab + 9u], attributes[ab + 10u]), (od.flags & 2u) != 0u);
+  return out;
+}
+${wgslFragmentBody()}
+`;
+}
+
+// src/gpu-driven.js
+var GPU_DRIVEN_MODES = Object.freeze(["cpu", "gpu", "auto"]);
+var GPU_OBJECT_BYTES = 112;
+var GPU_COMMAND_BYTES = 16;
+var GPU_DRIVEN_AUTO_THRESHOLD = 64;
+var U2 = () => typeof GPUBufferUsage !== "undefined" ? GPUBufferUsage : {};
+var GPUObjectBuffer = class {
+  constructor(backend, capacity = 0) {
+    this.backend = backend;
+    this.capacity = 0;
+    this.buffer = null;
+    if (capacity) this._ensure(capacity);
+  }
+  _ensure(n) {
+    if (this.buffer && n <= this.capacity) return false;
+    if (this.buffer) this.buffer.dispose();
+    this.capacity = Math.max(16, n);
+    this.buffer = this.backend.createBuffer({ size: this.capacity * GPU_OBJECT_BYTES, usage: ["storage", "copy-dst", "copy-src"], label: "gpu-objects" });
+    return true;
+  }
+  upload(data, offset = 0) {
+    this.backend.device.queue.writeBuffer(this.buffer.handle, offset, data);
+    return this;
+  }
+  get handle() {
+    return this.buffer ? this.buffer.handle : null;
+  }
+  get bytes() {
+    return this.buffer ? this.buffer.bytes : 0;
+  }
+  dispose() {
+    if (this.buffer) {
+      this.buffer.dispose();
+      this.buffer = null;
+    }
+    this.capacity = 0;
+  }
+};
+var GPUInstanceBuffer = class {
+  constructor(backend, capacity = 0) {
+    this.backend = backend;
+    this.capacity = 0;
+    this.buffer = null;
+    if (capacity) this._ensure(capacity);
+  }
+  _ensure(n) {
+    if (this.buffer && n <= this.capacity) return false;
+    if (this.buffer) this.buffer.dispose();
+    this.capacity = Math.max(16, n);
+    this.buffer = this.backend.createBuffer({ size: this.capacity * 64, usage: ["storage", "copy-dst", "copy-src"], label: "gpu-instances" });
+    return true;
+  }
+  upload(data, offset = 0) {
+    this.backend.device.queue.writeBuffer(this.buffer.handle, offset, data);
+    return this;
+  }
+  get handle() {
+    return this.buffer ? this.buffer.handle : null;
+  }
+  get bytes() {
+    return this.buffer ? this.buffer.bytes : 0;
+  }
+  dispose() {
+    if (this.buffer) {
+      this.buffer.dispose();
+      this.buffer = null;
+    }
+    this.capacity = 0;
+  }
+};
+var GPUMeshletBuffer = class {
+  constructor(backend) {
+    this.backend = backend;
+    this.capacityUsers = 0;
+    this.meshlets = null;
+    this.clusters = null;
+    this.vertices = null;
+    this.triangles = null;
+    this.attributes = null;
+    this.stats = { meshlets: 0, clusters: 0, vertices: 0, triangles: 0 };
+  }
+  rebuild(blocks) {
+    if (this.attributes) this.attributes.dispose();
+    let meshletCount = 0, clusterCount = 0, attrVertices = 0, meshletVertexCount = 0, triWords = 0;
+    for (const b of blocks) {
+      meshletCount += b.hierarchy.meshletCount;
+      clusterCount += b.hierarchy.clusterCount;
+      attrVertices += b.geometry.vertexCount;
+      meshletVertexCount += b.hierarchy.vertices.length;
+      triWords += b.hierarchy.triangleIndices.length;
+    }
+    const mk = (data, label) => data && data.length ? this.backend.createBuffer({ data, usage: ["storage", "copy-dst"], label }) : null;
+    const meshletBytes = new Uint8Array(meshletCount * 96), clusterBytes = new Uint8Array(clusterCount * 64);
+    const vertices = new Uint32Array(meshletVertexCount), triangles = new Uint32Array(triWords);
+    const attributes = new Float32Array(attrVertices * 11);
+    let mo = 0, co = 0, vo = 0, to = 0, mvo = 0, two = 0;
+    for (const b of blocks) {
+      const h = b.hierarchy, g = b.geometry;
+      meshletBytes.set(h.descriptorData(), mo);
+      clusterBytes.set(h.clusterData(), co);
+      vertices.set(h.vertices, mvo);
+      triangles.set(h.triangleIndices, two);
+      for (let v = 0; v < g.vertexCount; v++) {
+        const a = (vo + v) * 11, p = v * 3;
+        attributes[a] = g.positions[p];
+        attributes[a + 1] = g.positions[p + 1];
+        attributes[a + 2] = g.positions[p + 2];
+        if (g.normals) {
+          attributes[a + 3] = g.normals[p];
+          attributes[a + 4] = g.normals[p + 1];
+          attributes[a + 5] = g.normals[p + 2];
+        }
+        if (g.uvs) {
+          attributes[a + 6] = g.uvs[v * 2];
+          attributes[a + 7] = g.uvs[v * 2 + 1];
+        }
+        if (g.colors) {
+          attributes[a + 8] = g.colors[p];
+          attributes[a + 9] = g.colors[p + 1];
+          attributes[a + 10] = g.colors[p + 2];
+        }
+      }
+      b.meshletBase = mo / 96;
+      b.clusterBase = co / 64;
+      b.attributeVertexBase = vo;
+      b.meshletVertexBase = mvo;
+      b.triangleWordBase = two;
+      mo += h.meshletCount * 96;
+      co += h.clusterCount * 64;
+      vo += g.vertexCount;
+      mvo += h.vertices.length;
+      two += h.triangleIndices.length;
+    }
+    this.meshlets = mk(meshletBytes, "gpu-meshlet-desc");
+    this.clusters = mk(clusterBytes, "gpu-cluster-desc");
+    this.vertices = mk(vertices, "gpu-meshlet-vertices");
+    this.triangles = mk(triangles, "gpu-meshlet-triangles");
+    this.attributes = mk(attributes, "gpu-attributes");
+    this.stats = { meshlets: meshletCount, clusters: clusterCount, vertices: attrVertices, meshletVertices: meshletVertexCount, triangles: triangles.length };
+    return this;
+  }
+  get bytes() {
+    let n = 0;
+    for (const b of [this.meshlets, this.clusters, this.vertices, this.triangles, this.attributes]) if (b) n += b.bytes;
+    return n;
+  }
+  dispose() {
+    for (const b of [this.meshlets, this.clusters, this.vertices, this.triangles, this.attributes]) if (b) b.dispose();
+    this.meshlets = this.clusters = this.vertices = this.triangles = this.attributes = null;
+  }
+};
+var GPUDrawCommandBuffer = class {
+  constructor(backend, { groupCount = 1, maxCommandsPerGroup = 1024, maxDrawVertices = 372, label = "gpu-draw" } = {}) {
+    this.backend = backend;
+    this.groupCount = groupCount;
+    this.maxCommandsPerGroup = maxCommandsPerGroup;
+    this.maxDrawVertices = maxDrawVertices;
+    this.label = label;
+    this.commands = backend.createBuffer({ size: groupCount * maxCommandsPerGroup * GPU_COMMAND_BYTES, usage: ["storage", "copy-dst", "copy-src"], label: label + ":commands" });
+    this.args = backend.createBuffer({ size: groupCount * 16, usage: ["storage", "copy-dst", "copy-src", "indirect"], label: label + ":args" });
+    this.stats = backend.createBuffer({ size: 32, usage: ["storage", "copy-dst", "copy-src"], label: label + ":stats" });
+  }
+  /** フレーム開始: counter=0、args=[vertexCount,0,0,0]。 */
+  clear() {
+    const d = this.backend.device;
+    const args = new Uint32Array(this.groupCount * 4);
+    for (let i = 0; i < this.groupCount; i++) args[i * 4] = this.maxDrawVertices;
+    d.queue.writeBuffer(this.args.handle, 0, args);
+    d.queue.writeBuffer(this.stats.handle, 0, new Uint32Array([0, 0, 0, 0, 0, this.groupCount, 0, 0]));
+    return this;
+  }
+  _read(resource, size, offset = 0) {
+    const device = this.backend.device, staging = device.createBuffer({ size: Math.max(4, size), usage: U2().MAP_READ | U2().COPY_DST, label: this.label + ":readback" });
+    const encoder = device.createCommandEncoder({ label: this.label + ":readback" });
+    encoder.copyBufferToBuffer(resource.handle, offset, staging, 0, size);
+    device.queue.submit([encoder.finish()]);
+    return (async () => {
+      try {
+        try {
+          await staging.mapAsync(typeof GPUMapMode !== "undefined" ? GPUMapMode.READ : 1);
+        } catch (e) {
+          if (e && e.name === "AbortError") throw new MassiveEngineError2("\u8AAD\u307F\u623B\u3057\u4E2D\u306B GPU \u30C7\u30D0\u30A4\u30B9\u304C\u5931\u308F\u308C\u307E\u3057\u305F\u3002", "E_DEVICE_LOST");
+          throw e;
+        }
+        const out = new Uint8Array(staging.getMappedRange()).slice();
+        staging.unmap();
+        return out;
+      } finally {
+        try {
+          staging.destroy();
+        } catch (_) {
+        }
+      }
+    })();
+  }
+  async readStats() {
+    const u = new Uint32Array((await this._read(this.stats, 32)).buffer);
+    return { overflow: u[0], tested: u[1], visibleMeshlets: u[2], clustersVisible: u[3], lodSwitches: u[4], groupCount: u[5], occluded: u[6], visibleTriangles: u[7] };
+  }
+  async readArgs(group = 0) {
+    const u = new Uint32Array((await this._read(this.args, 16, group * 16)).buffer);
+    return { vertexCount: u[0], instanceCount: u[1], firstVertex: u[2], firstInstance: u[3] };
+  }
+  async readAllArgs() {
+    const u = new Uint32Array((await this._read(this.args, this.groupCount * 16)).buffer);
+    return Array.from({ length: this.groupCount }, (_, i) => ({ vertexCount: u[i * 4], instanceCount: u[i * 4 + 1], firstVertex: u[i * 4 + 2], firstInstance: u[i * 4 + 3] }));
+  }
+  async readCommands(group = 0, count = null) {
+    const n = count === null ? (await this.readArgs(group)).instanceCount : count;
+    if (!n) return new Uint32Array(0);
+    const u = new Uint32Array((await this._read(this.commands, n * GPU_COMMAND_BYTES, group * this.maxCommandsPerGroup * GPU_COMMAND_BYTES)).buffer);
+    return u.subarray(0, n * 4);
+  }
+  get bytes() {
+    return this.commands.bytes + this.args.bytes + this.stats.bytes;
+  }
+  dispose() {
+    for (const b of [this.commands, this.args, this.stats]) if (b) b.dispose();
+    this.commands = this.args = this.stats = null;
+  }
+};
+var GPUVisibilityBuffer = class {
+  constructor(backend, objectCount = 0) {
+    this.backend = backend;
+    this.capacity = 0;
+    this.meshLod = null;
+    if (objectCount) this.ensure(objectCount);
+  }
+  ensure(n) {
+    if (this.meshLod && n <= this.capacity) return false;
+    if (this.meshLod) this.meshLod.dispose();
+    this.capacity = Math.max(16, n);
+    this.meshLod = this.backend.createBuffer({ size: this.capacity * 4, usage: ["storage", "copy-dst", "copy-src"], label: "gpu-mesh-lod" });
+    this.backend.device.queue.writeBuffer(this.meshLod.handle, 0, new Uint32Array(this.capacity));
+    return true;
+  }
+  async readMeshLod(objectCount) {
+    const d = await readback(this.backend, this.meshLod, objectCount * 4);
+    return new Uint32Array(d.buffer);
+  }
+  get bytes() {
+    return this.meshLod ? this.meshLod.bytes : 0;
+  }
+  dispose() {
+    if (this.meshLod) this.meshLod.dispose();
+    this.meshLod = null;
+  }
+};
+async function readback(backend, resource, size) {
+  const device = backend.device, staging = device.createBuffer({ size: Math.max(4, size), usage: U2().MAP_READ | U2().COPY_DST });
+  const encoder = device.createCommandEncoder();
+  encoder.copyBufferToBuffer(resource.handle, 0, staging, 0, size);
+  device.queue.submit([encoder.finish()]);
+  try {
+    await staging.mapAsync(typeof GPUMapMode !== "undefined" ? GPUMapMode.READ : 1);
+    const out = new Uint8Array(staging.getMappedRange()).slice();
+    staging.unmap();
+    return out;
+  } finally {
+    try {
+      staging.destroy();
+    } catch (_) {
+    }
+  }
+}
+var GPUSceneData = class {
+  constructor(backend) {
+    this.backend = backend;
+    this.blocks = /* @__PURE__ */ new Map();
+    this.objects = [];
+    this.materials = [];
+    this._materialIndex = /* @__PURE__ */ new Map();
+    this.meshletData = new GPUMeshletBuffer(backend);
+    this.objectsGpu = new GPUObjectBuffer(backend);
+    this.instancesGpu = new GPUInstanceBuffer(backend);
+    this.visibility = new GPUVisibilityBuffer(backend);
+    this.commands = null;
+    this.commandLimit = 0;
+    this.maxCommandsPerGroup = 0;
+    this._committed = false;
+    this._objectsDirty = true;
+    this._blocksDirty = true;
+    this.maxMeshletsPerObject = 1;
+    this.maxTrianglesPerMeshlet = 1;
+  }
+  registerMaterial(material) {
+    const id = material && material.id !== void 0 ? material.id : 0;
+    if (this._materialIndex.has(id)) return this._materialIndex.get(id);
+    const group = this.materials.length;
+    this.materials.push({ material, id });
+    this._materialIndex.set(id, group);
+    return group;
+  }
+  addBlock(hierarchy, geometry) {
+    if (!hierarchy || !geometry) throw new TypeError("GPUSceneData.addBlock: hierarchy \u3068 geometry \u304C\u5FC5\u8981\u3067\u3059\u3002");
+    if (this.blocks.has(hierarchy)) return this.blocks.get(hierarchy);
+    const lodLevels = hierarchy.lodLevels || [];
+    const block = {
+      id: this.blocks.size,
+      hierarchy,
+      geometry,
+      meshletBase: 0,
+      clusterBase: 0,
+      attributeVertexBase: 0,
+      meshletVertexBase: 0,
+      triangleWordBase: 0,
+      lodCount: Math.max(1, lodLevels.length),
+      lodMeshletStart: [0, 0, 0, 0],
+      lodMeshletCount: [0, 0, 0, 0],
+      lodClusterStart: [0, 0, 0, 0],
+      lodDistances: [0, 0, 0, 0],
+      hasUv: !!geometry.uvs,
+      hasColor: !!geometry.colors
+    };
+    for (let i = 0; i < Math.min(4, lodLevels.length); i++) {
+      const l = lodLevels[i];
+      block.lodMeshletStart[i] = l.meshletStart;
+      block.lodMeshletCount[i] = l.meshletCount;
+      block.lodClusterStart[i] = l.clusterStart;
+      block.lodDistances[i] = Number.isFinite(l.maxDistance) ? l.maxDistance : 1e9;
+    }
+    const maxLodMeshlets = Math.max(...block.lodMeshletCount, 1);
+    if (maxLodMeshlets > this.maxMeshletsPerObject) this.maxMeshletsPerObject = maxLodMeshlets;
+    if (hierarchy.maxTrianglesPerMeshlet > this.maxTrianglesPerMeshlet) this.maxTrianglesPerMeshlet = hierarchy.maxTrianglesPerMeshlet;
+    this.blocks.set(hierarchy, block);
+    this._blocksDirty = true;
+    return block;
+  }
+  addInstances(hierarchy, matrices, { material = null, world = null } = {}) {
+    const block = this.blocks.get(hierarchy);
+    if (!block) throw new MassiveEngineError2("GPUSceneData.addInstances: \u5148\u306B addBlock / addMesh \u3067 Hierarchy \u3092\u767B\u9332\u3057\u3066\u304F\u3060\u3055\u3044\u3002", "E_GPU_DRIVEN_SCENE");
+    if (!matrices || !matrices.length) throw new TypeError("GPUSceneData.addInstances: matrices \u304C\u5FC5\u8981\u3067\u3059\u3002");
+    const group = material ? this.registerMaterial(material) : 0;
+    const n = matrices.length / 16, first = this.objects.length;
+    for (let i = 0; i < n; i++) {
+      const w = world ? world.slice() : Array.from(matrices.subarray(i * 16, i * 16 + 16));
+      this.objects.push({ block, world: Float32Array.from(w), materialGroup: group, flags: (block.hasUv ? 1 : 0) | (block.hasColor ? 2 : 0) | (material && material.doubleSided ? 4 : 0), node: null, worldVersion: -1 });
+    }
+    this._objectsDirty = true;
+    return { first, count: n };
+  }
+  addMesh(mesh, hierarchy) {
+    if (!mesh || !mesh.geometry) throw new TypeError("GPUSceneData.addMesh: Mesh \u304C\u5FC5\u8981\u3067\u3059\u3002");
+    const block = this.addBlock(hierarchy, mesh.geometry);
+    mesh.updateWorldMatrix();
+    const group = this.registerMaterial(mesh.material);
+    const index = this.objects.length;
+    this.objects.push({ block, world: Float32Array.from(mesh._world), materialGroup: group, flags: (block.hasUv ? 1 : 0) | (block.hasColor ? 2 : 0) | (mesh.material && mesh.material.doubleSided ? 4 : 0), node: mesh, worldVersion: mesh._worldVersion });
+    this._objectsDirty = true;
+    return index;
+  }
+  /** 動的 Object の Transform だけを差分更新する（全データは送らない）。 */
+  update() {
+    let updated = 0;
+    for (let i = 0; i < this.objects.length; i++) {
+      const o = this.objects[i];
+      if (!o.node) continue;
+      o.node.updateWorldMatrix();
+      let changed = false;
+      for (let k = 0; k < 16; k++) if (o.node._world[k] !== o.world[k]) {
+        changed = true;
+        break;
+      }
+      if (changed) {
+        for (let k = 0; k < 16; k++) o.world[k] = o.node._world[k];
+        if (this._committed) this.instancesGpu.upload(o.world, i * 64);
+        updated++;
+      }
+    }
+    return updated;
+  }
+  commit() {
+    if (!this.objects.length) return this;
+    if (!this.backend.computeSupported) return this;
+    if (this._blocksDirty) {
+      this.meshletData.rebuild(Array.from(this.blocks.values()));
+      this._blocksDirty = false;
+      this._objectsDirty = true;
+    }
+    const n = this.objects.length;
+    this.objectsGpu._ensure(n);
+    this.instancesGpu._ensure(n);
+    this.visibility.ensure(n);
+    let maxCommands = Math.min(1 << 20, Math.max(1024, n * this.maxMeshletsPerObject));
+    if (this.commandLimit > 0) maxCommands = Math.min(maxCommands, this.commandLimit);
+    maxCommands = Math.max(16, Math.ceil(maxCommands / 16) * 16);
+    const groups = Math.max(1, this.materials.length);
+    if (!this.commands || this.commands.groupCount !== groups || this.commands.maxCommandsPerGroup !== maxCommands || this.commands.maxDrawVertices !== this.maxTrianglesPerMeshlet * 3) {
+      if (this.commands) this.commands.dispose();
+      this.commands = new GPUDrawCommandBuffer(this.backend, { groupCount: groups, maxCommandsPerGroup: maxCommands, maxDrawVertices: this.maxTrianglesPerMeshlet * 3, label: "gpu-driven" });
+      this.maxCommandsPerGroup = maxCommands;
+    }
+    const objBytes = new Uint8Array(n * GPU_OBJECT_BYTES), instBytes = new Float32Array(n * 16);
+    for (let i = 0; i < n; i++) {
+      const o = this.objects[i], u = new Uint32Array(objBytes.buffer, i * GPU_OBJECT_BYTES, 28), f = new Float32Array(objBytes.buffer, i * GPU_OBJECT_BYTES, 28);
+      u[0] = o.block.id;
+      u[1] = o.materialGroup;
+      u[2] = i;
+      u[3] = o.flags;
+      u[4] = o.block.meshletBase;
+      u[5] = o.block.clusterBase;
+      u[6] = o.block.attributeVertexBase;
+      u[7] = o.block.meshletVertexBase;
+      u[8] = o.block.triangleWordBase;
+      u[9] = o.block.lodCount;
+      u[10] = 0;
+      u[11] = 0;
+      for (let j = 0; j < 4; j++) {
+        u[12 + j] = o.block.lodMeshletStart[j];
+        u[16 + j] = o.block.lodMeshletCount[j];
+        u[20 + j] = o.block.lodClusterStart[j];
+        f[24 + j] = o.block.lodDistances[j];
+      }
+      instBytes.set(o.world, i * 16);
+    }
+    this.objectsGpu.upload(objBytes);
+    this.instancesGpu.upload(instBytes);
+    this._objectsDirty = false;
+    this._committed = true;
+    return this;
+  }
+  get objectCount() {
+    return this.objects.length;
+  }
+  get groupCount() {
+    return Math.max(1, this.materials.length);
+  }
+  get stats() {
+    const lodMeshlets = this.objects.reduce((a, o) => a + o.block.lodMeshletCount[0], 0);
+    return {
+      objects: this.objects.length,
+      groups: this.groupCount,
+      blocks: this.blocks.size,
+      meshlets: this.meshletData.stats.meshlets,
+      clusters: this.meshletData.stats.clusters,
+      triangles: this.meshletData.stats.triangles,
+      sourceVertices: this.meshletData.stats.vertices,
+      maxMeshletsPerObject: this.maxMeshletsPerObject,
+      maxTrianglesPerMeshlet: this.maxTrianglesPerMeshlet,
+      maxCommandsPerGroup: this.maxCommandsPerGroup,
+      lod0Meshlets: lodMeshlets,
+      memoryBytes: this.meshletData.bytes + this.objectsGpu.bytes + this.instancesGpu.bytes + this.visibility.bytes + (this.commands ? this.commands.bytes : 0)
+    };
+  }
+  dispose() {
+    this.meshletData.dispose();
+    this.objectsGpu.dispose();
+    this.instancesGpu.dispose();
+    this.visibility.dispose();
+    if (this.commands) this.commands.dispose();
+    this.commands = null;
+    this.blocks.clear();
+    this.objects = [];
+    this.materials = [];
+    this._materialIndex.clear();
+    return true;
+  }
+};
+var GPUDrivenManager = class {
+  constructor(engine) {
+    this.engine = engine;
+    this.mode = "auto";
+    this.options = { frustum: true, occlusion: true, normalCone: true, lod: true, indirect: true };
+    this.autoThreshold = GPU_DRIVEN_AUTO_THRESHOLD;
+    this.scene = null;
+    this.disposed = false;
+    this._ready = null;
+    this.last = null;
+  }
+  get supported() {
+    const r = this.engine && this.engine.renderer;
+    return !!(r && r.computeSupported);
+  }
+  get rendererIntegrated() {
+    return this.supported;
+  }
+  get effectiveMode() {
+    if (!this.supported) return "cpu";
+    if (this.mode === "gpu") return "gpu";
+    if (this.mode === "auto") return this.scene && this.scene.objectCount >= this.autoThreshold ? "gpu" : "cpu";
+    return "cpu";
+  }
+  async initialize() {
+    if (this.disposed) throw new MassiveEngineError2("GPUDrivenManager \u306F\u7834\u68C4\u6E08\u307F\u3067\u3059\u3002", "E_DISPOSED");
+    const r = this.engine && this.engine.renderer;
+    if (!r) throw new MassiveEngineError2("\u30EC\u30F3\u30C0\u30E9\u304C\u3042\u308A\u307E\u305B\u3093\u3002", "E_BACKEND_NOT_READY");
+    if (!this.scene) this.scene = new GPUSceneData(r);
+    if (r._setGPUDriven) r._setGPUDriven(this);
+    if (r.prepareGPUDrivenSupport) {
+      this._ready = r.prepareGPUDrivenSupport();
+      await this._ready;
+    }
+    if (this.options.occlusion !== false && typeof r.prepareHZB === "function") await r.prepareHZB();
+    return this;
+  }
+  async ready() {
+    if (this._ready) await this._ready;
+    return this;
+  }
+  addMesh(mesh, hierarchy) {
+    this._assertScene();
+    return this.scene.addMesh(mesh, hierarchy);
+  }
+  addBlock(hierarchy, geometry) {
+    this._assertScene();
+    return this.scene.addBlock(hierarchy, geometry);
+  }
+  addInstances(hierarchy, matrices, options) {
+    this._assertScene();
+    return this.scene.addInstances(hierarchy, matrices, options);
+  }
+  registerMaterial(material) {
+    this._assertScene();
+    return this.scene.registerMaterial(material);
+  }
+  commit() {
+    this._assertScene();
+    if (this.commandLimit) this.scene.commandLimit = this.commandLimit;
+    this.scene.commit();
+    return this;
+  }
+  /** Scene を作り直す（古い GPU バッファと Renderer 側キャッシュを破棄）。 */
+  reset() {
+    if (this.scene) {
+      this.scene.dispose();
+      this.scene = null;
+    }
+    const r = this.engine && this.engine.renderer;
+    if (r && r._resetGPUDrivenCache) r._resetGPUDrivenCache();
+    this.last = null;
+    return this;
+  }
+  setMode(mode) {
+    if (!GPU_DRIVEN_MODES.includes(mode)) throw new RangeError("GPUDrivenManager.setMode: " + mode + " \u306F\u672A\u5BFE\u5FDC\u3067\u3059\u3002");
+    this.mode = mode;
+    return this;
+  }
+  setOptions(options = {}) {
+    Object.assign(this.options, options);
+    const r = this.engine && this.engine.renderer;
+    if (options.occlusion && r && typeof r.prepareHZB === "function") this._hzbReady = r.prepareHZB().catch(() => null);
+    return this;
+  }
+  setCommandLimit(n) {
+    if (!Number.isInteger(n) || n < 1) throw new RangeError("setCommandLimit: 1 \u4EE5\u4E0A\u306E\u6574\u6570\u304C\u5FC5\u8981\u3067\u3059\u3002");
+    if (this.scene) this.scene.commandLimit = n;
+    this.commandLimit = n;
+    return this;
+  }
+  async readStats() {
+    if (!this.scene || !this.scene.commands) return null;
+    const cmd = this.scene.commands;
+    const [st, args, lods] = await Promise.all([cmd.readStats(), cmd.readAllArgs(), this.scene.visibility.readMeshLod(this.scene.objectCount)]);
+    this.last = { ...st, args, lods: Array.from(lods), stats: this.scene.stats };
+    return this.last;
+  }
+  _assertScene() {
+    if (this.disposed) throw new MassiveEngineError2("GPUDrivenManager \u306F\u7834\u68C4\u6E08\u307F\u3067\u3059\u3002", "E_DISPOSED");
+    if (!this.scene) throw new MassiveEngineError2("GPUDrivenManager \u306F\u672A\u521D\u671F\u5316\u3067\u3059\u3002await engine.gpuDriven.initialize() \u3092\u547C\u3093\u3067\u304F\u3060\u3055\u3044\u3002", "E_BACKEND_NOT_READY");
+  }
+  dispose() {
+    if (this.disposed) return false;
+    this.disposed = true;
+    if (this.scene) {
+      this.scene.dispose();
+      this.scene = null;
+    }
+    const r = this.engine && this.engine.renderer;
+    if (r && r._clearGPUDriven) r._clearGPUDriven();
+    return true;
+  }
+};
+function generateDrawCommandsCPU(scene, { frustum = null, cameraPosition = [0, 0, 0], normalCone = true, hzb = null, viewProjection = null, margin = 0.5, bias = 5e-4, screenLimit = 0.4, selectedLods = null, maxCommandsPerGroup = 0 } = {}) {
+  const commands = [], perObject = [], groups = new Array(scene.groupCount).fill(0);
+  const packed = maxCommandsPerGroup > 0 ? new Uint32Array(scene.groupCount * maxCommandsPerGroup * 4) : null;
+  let tested = 0, coneCulled = 0, culled = 0, occluded = 0, triangles = 0;
+  for (let oi = 0; oi < scene.objects.length; oi++) {
+    const o = scene.objects[oi];
+    const lod = selectedLods ? selectedLods[oi] : 0;
+    const start = o.block.lodMeshletStart[lod], count = o.block.lodMeshletCount[lod];
+    perObject.push(0);
+    const sub = {
+      meshlets: o.block.hierarchy.meshlets.slice(start, start + count),
+      clusters: o.block.hierarchy.clusters
+    };
+    const local = { meshlets: sub.meshlets, clusters: sub.clusters, lodLevels: o.block.hierarchy.lodLevels };
+    const r = cullMeshletsCPU(local, { frustum, cameraPosition, selectedLod: lod, normalCone, doubleSided: false, hzb, viewProjection, world: o.world, margin, bias, screenLimit });
+    tested += count;
+    culled += r.stats.culled;
+    occluded += r.stats.occluded;
+    coneCulled += r.stats.coneCulled;
+    for (const mi of r.visibleMeshlets) {
+      const globalMeshlet = o.block.meshletBase + start + mi;
+      if (packed) {
+        const idx = groups[o.materialGroup];
+        if (idx < maxCommandsPerGroup) {
+          const b = (o.materialGroup * maxCommandsPerGroup + idx) * 4;
+          packed[b] = oi;
+          packed[b + 1] = globalMeshlet;
+          packed[b + 2] = o.materialGroup;
+          packed[b + 3] = lod;
+        }
+      } else {
+        commands.push(oi, globalMeshlet, o.materialGroup, lod);
+      }
+      groups[o.materialGroup]++;
+      perObject[oi]++;
+      triangles += o.block.hierarchy.meshlets[start + mi].triangleCount;
+    }
+  }
+  return { commands: Uint32Array.from(commands), packedCommands: packed, groupCounts: groups, perObject, stats: { tested, culled, occluded, coneCulled, triangles, visible: perObject.reduce((a, b) => a + b, 0), objects: scene.objects.length } };
+}
+var GPUDrivenPipeline = class {
+  constructor(backend) {
+    if (!backend) throw new TypeError("GPUDrivenPipeline: WebGPU \u30D0\u30C3\u30AF\u30A8\u30F3\u30C9\u304C\u5FC5\u8981\u3067\u3059\u3002");
+    this.backend = backend;
+  }
+  async initialize() {
+    await this.backend.prepareGPUDrivenSupport();
+    return this;
+  }
+  get ready() {
+    return !!this.backend._gpuDrivenPipelines;
+  }
+  /** RenderPass の前に LOD 選択 + カリング/コマンド生成をエンコードする。 */
+  encode(encoder, camera) {
+    return this.backend._prepareGPUDriven(encoder, camera);
+  }
+};
+
 // src/render/backends/webgpu.js
 var MAX_DIR2 = 2;
 var MAX_POINT2 = 8;
@@ -4201,7 +8583,7 @@ fn vsMain(@builtin(vertex_index) vi: u32) -> VSOut {
 fn fsMain(in: VSOut) -> @location(0) vec4<f32> { return textureSample(tex, samp, in.uv); }
 `;
 var align4 = (n) => Math.ceil(n / 4) * 4;
-var U = () => typeof GPUBufferUsage !== "undefined" ? GPUBufferUsage : {};
+var U3 = () => typeof GPUBufferUsage !== "undefined" ? GPUBufferUsage : {};
 var TEX = () => typeof GPUTextureUsage !== "undefined" ? GPUTextureUsage : {};
 var SH = () => typeof GPUShaderStage !== "undefined" ? GPUShaderStage : {};
 function emptyStats() {
@@ -4232,7 +8614,26 @@ function emptyStats() {
     gpuTimer: false,
     uniformBytes: 0,
     skipped: 0,
-    lastError: null
+    lastError: null,
+    computePipelines: 0,
+    computeDispatches: 0,
+    computeInvocations: 0,
+    computePasses: 0,
+    storageBuffers: 0,
+    storageBytes: 0,
+    computeUploadBytes: 0,
+    readbacks: 0,
+    readbackBytes: 0,
+    particleSystems: 0,
+    particleInstances: 0,
+    indirectDraws: 0,
+    gpuCulledMeshes: 0,
+    culledInstances: 0,
+    skinnedMeshes: 0,
+    skinningDispatches: 0,
+    meshletDraws: 0,
+    meshletClusters: 0,
+    gpuDrivenDraws: 0
   };
 }
 var WebGPUBackend = class extends RendererBackend {
@@ -4241,7 +8642,7 @@ var WebGPUBackend = class extends RendererBackend {
     this.canvas = canvas;
     this.opts = options || {};
     this.gpu = this.opts.gpu || (typeof navigator !== "undefined" ? navigator.gpu : null);
-    if (!this.gpu) throw new MassiveEngineError("WebGPU \u306F\u5229\u7528\u3067\u304D\u307E\u305B\u3093\uFF08navigator.gpu \u304C\u3042\u308A\u307E\u305B\u3093\uFF09\u3002WebGL2 \u3092\u4F7F\u3046\u304B\u3001WebGPU \u5BFE\u5FDC\u30D6\u30E9\u30A6\u30B6\u3067\u5B9F\u884C\u3057\u3066\u304F\u3060\u3055\u3044\u3002", "E_WEBGPU_UNAVAILABLE");
+    if (!this.gpu) throw new MassiveEngineError2("WebGPU \u306F\u5229\u7528\u3067\u304D\u307E\u305B\u3093\uFF08navigator.gpu \u304C\u3042\u308A\u307E\u305B\u3093\uFF09\u3002WebGL2 \u3092\u4F7F\u3046\u304B\u3001WebGPU \u5BFE\u5FDC\u30D6\u30E9\u30A6\u30B6\u3067\u5B9F\u884C\u3057\u3066\u304F\u3060\u3055\u3044\u3002", "E_WEBGPU_UNAVAILABLE");
     this.adapter = null;
     this.device = null;
     this.context = null;
@@ -4267,6 +8668,42 @@ var WebGPUBackend = class extends RendererBackend {
     this._shaderModules = /* @__PURE__ */ new Map();
     this._samplers = /* @__PURE__ */ new Map();
     this._textureBGs = /* @__PURE__ */ new Map();
+    this._computePipelines = /* @__PURE__ */ new Map();
+    this._storageBuffers = /* @__PURE__ */ new Set();
+    this._particleSystems = /* @__PURE__ */ new Set();
+    this._skinningSystems = /* @__PURE__ */ new Set();
+    this.skinningTiming = false;
+    this.cullingMode = "disabled";
+    this.cullingTiming = false;
+    this._cullingPipeline = null;
+    this._cullingInitPromise = null;
+    this.occlusionMode = "off";
+    this.frustumCullingEnabled = true;
+    this.occlusionTiming = false;
+    this.occlusionTemporalThreshold = 0.05;
+    this._hzb = null;
+    this._hzbPipeline = null;
+    this._hzbInitPromise = null;
+    this._hzbCamera = null;
+    this._hzbBuilds = 0;
+    this.meshletMode = "auto";
+    this.meshletOptions = { frustum: true, occlusion: true, normalCone: true, lod: true };
+    this.meshletTiming = false;
+    this._meshletPipelines = null;
+    this._meshletInitPromise = null;
+    this._meshletCache = /* @__PURE__ */ new Map();
+    this._gpuDriven = null;
+    this._gpuDrivenPipelines = null;
+    this._gpuDrivenInitPromise = null;
+    this._gpuDrivenBG = null;
+    this._gpuDrivenRenderCache = /* @__PURE__ */ new Map();
+    this.gpuDrivenTiming = false;
+    this._hzbGeneration = 0;
+    this._gpuDrivenDrawMode = "indirect";
+    this._gpuDrivenCpuCounts = null;
+    this._gpuDrivenQuerySet = null;
+    this._gpuDrivenResolve = null;
+    this._cameraRef = null;
     this.onDeviceLost = this.opts.onDeviceLost || null;
     this._disposedHandles = /* @__PURE__ */ new Set();
   }
@@ -4283,9 +8720,13 @@ var WebGPUBackend = class extends RendererBackend {
   get shadowSupported() {
     return false;
   }
+  /** WebGPU は GPU Compute を実行できる（実装可否はデバイス/アダプタに依存）。 */
+  get computeSupported() {
+    return true;
+  }
   /** 同期 API: 非同期初期化を開始するだけ。完了を待つには initializeAsync()。 */
   initialize(context = {}) {
-    if (this.disposed) throw new MassiveEngineError("\u63CF\u753B\u30D0\u30C3\u30AF\u30A8\u30F3\u30C9\u306F\u7834\u68C4\u6E08\u307F\u3067\u3059\u3002", "E_DISPOSED");
+    if (this.disposed) throw new MassiveEngineError2("\u63CF\u753B\u30D0\u30C3\u30AF\u30A8\u30F3\u30C9\u306F\u7834\u68C4\u6E08\u307F\u3067\u3059\u3002", "E_DISPOSED");
     this.initializeAsync(context).catch((err) => {
       this.initError = err;
     });
@@ -4293,7 +8734,7 @@ var WebGPUBackend = class extends RendererBackend {
   }
   /** GPUAdapter/GPUDevice を取得して初期化する（冪等）。 */
   initializeAsync(context = {}) {
-    if (this.disposed) return Promise.reject(new MassiveEngineError("\u63CF\u753B\u30D0\u30C3\u30AF\u30A8\u30F3\u30C9\u306F\u7834\u68C4\u6E08\u307F\u3067\u3059\u3002", "E_DISPOSED"));
+    if (this.disposed) return Promise.reject(new MassiveEngineError2("\u63CF\u753B\u30D0\u30C3\u30AF\u30A8\u30F3\u30C9\u306F\u7834\u68C4\u6E08\u307F\u3067\u3059\u3002", "E_DISPOSED"));
     if (this._initPromise) return this._initPromise;
     this._initPromise = this._init(context).catch((err) => {
       this.initError = err;
@@ -4304,26 +8745,26 @@ var WebGPUBackend = class extends RendererBackend {
   }
   async _init(context = {}) {
     const check = () => {
-      if (this.disposed) throw new MassiveEngineError("\u521D\u671F\u5316\u4E2D\u306B\u7834\u68C4\u3055\u308C\u307E\u3057\u305F\u3002", "E_DISPOSED");
+      if (this.disposed) throw new MassiveEngineError2("\u521D\u671F\u5316\u4E2D\u306B\u7834\u68C4\u3055\u308C\u307E\u3057\u305F\u3002", "E_DISPOSED");
     };
-    if (!this.gpu) throw new MassiveEngineError("WebGPU \u306F\u5229\u7528\u3067\u304D\u307E\u305B\u3093\uFF08navigator.gpu \u304C\u3042\u308A\u307E\u305B\u3093\uFF09\u3002WebGL2 \u3092\u4F7F\u3046\u304B\u3001WebGPU \u5BFE\u5FDC\u30D6\u30E9\u30A6\u30B6\u3067\u5B9F\u884C\u3057\u3066\u304F\u3060\u3055\u3044\u3002", "E_WEBGPU_UNAVAILABLE");
+    if (!this.gpu) throw new MassiveEngineError2("WebGPU \u306F\u5229\u7528\u3067\u304D\u307E\u305B\u3093\uFF08navigator.gpu \u304C\u3042\u308A\u307E\u305B\u3093\uFF09\u3002WebGL2 \u3092\u4F7F\u3046\u304B\u3001WebGPU \u5BFE\u5FDC\u30D6\u30E9\u30A6\u30B6\u3067\u5B9F\u884C\u3057\u3066\u304F\u3060\u3055\u3044\u3002", "E_WEBGPU_UNAVAILABLE");
     check();
     try {
       this.adapter = await this.gpu.requestAdapter({ powerPreference: this.opts.powerPreference || "high-performance" });
     } catch (e) {
-      throw new MassiveEngineError("GPUAdapter \u306E\u53D6\u5F97\u306B\u5931\u6557: " + (e && e.message ? e.message : e), "E_WEBGPU_ADAPTER", e);
+      throw new MassiveEngineError2("GPUAdapter \u306E\u53D6\u5F97\u306B\u5931\u6557: " + (e && e.message ? e.message : e), "E_WEBGPU_ADAPTER", e);
     }
     check();
-    if (!this.adapter) throw new MassiveEngineError("WebGPU \u306E GPUAdapter \u3092\u53D6\u5F97\u3067\u304D\u307E\u305B\u3093\uFF08\u3053\u306E\u74B0\u5883\u3067\u306F WebGPU \u304C\u4F7F\u3048\u306A\u3044\u53EF\u80FD\u6027\u304C\u3042\u308A\u307E\u3059\uFF09\u3002", "E_WEBGPU_ADAPTER");
+    if (!this.adapter) throw new MassiveEngineError2("WebGPU \u306E GPUAdapter \u3092\u53D6\u5F97\u3067\u304D\u307E\u305B\u3093\uFF08\u3053\u306E\u74B0\u5883\u3067\u306F WebGPU \u304C\u4F7F\u3048\u306A\u3044\u53EF\u80FD\u6027\u304C\u3042\u308A\u307E\u3059\uFF09\u3002", "E_WEBGPU_ADAPTER");
     const wantFeatures = Array.isArray(this.opts.requiredFeatures) ? this.opts.requiredFeatures : [];
-    for (const f of wantFeatures) if (!this.adapter.features.has(f)) throw new MassiveEngineError("WebGPU \u306E\u6A5F\u80FD " + f + " \u304C\u3042\u308A\u307E\u305B\u3093\u3002", "E_WEBGPU_FEATURE");
+    for (const f of wantFeatures) if (!this.adapter.features.has(f)) throw new MassiveEngineError2("WebGPU \u306E\u6A5F\u80FD " + f + " \u304C\u3042\u308A\u307E\u305B\u3093\u3002", "E_WEBGPU_FEATURE");
     try {
       this.device = await this.adapter.requestDevice({ requiredFeatures: wantFeatures, requiredLimits: this.opts.requiredLimits || {} });
     } catch (e) {
-      throw new MassiveEngineError("GPUDevice \u306E\u53D6\u5F97\u306B\u5931\u6557: " + (e && e.message ? e.message : e), "E_WEBGPU_DEVICE", e);
+      throw new MassiveEngineError2("GPUDevice \u306E\u53D6\u5F97\u306B\u5931\u6557: " + (e && e.message ? e.message : e), "E_WEBGPU_DEVICE", e);
     }
     check();
-    if (!this.device) throw new MassiveEngineError("WebGPU \u306E GPUDevice \u3092\u53D6\u5F97\u3067\u304D\u307E\u305B\u3093\u3002", "E_WEBGPU_DEVICE");
+    if (!this.device) throw new MassiveEngineError2("WebGPU \u306E GPUDevice \u3092\u53D6\u5F97\u3067\u304D\u307E\u305B\u3093\u3002", "E_WEBGPU_DEVICE");
     this.device.lost.then((info) => {
       this.lost = true;
       this.ready = false;
@@ -4340,9 +8781,9 @@ var WebGPUBackend = class extends RendererBackend {
       this.stats.lastError = String(ev.error && ev.error.message || ev.error);
       if (typeof console !== "undefined") console.error("WebGPU error: " + this.stats.lastError);
     });
-    if (!this.canvas || typeof this.canvas.getContext !== "function") throw new MassiveEngineError("WebGPU: canvas \u304C\u5FC5\u8981\u3067\u3059\u3002", "E_WEBGPU_UNAVAILABLE");
+    if (!this.canvas || typeof this.canvas.getContext !== "function") throw new MassiveEngineError2("WebGPU: canvas \u304C\u5FC5\u8981\u3067\u3059\u3002", "E_WEBGPU_UNAVAILABLE");
     this.context = this.canvas.getContext("webgpu");
-    if (!this.context) throw new MassiveEngineError('WebGPU \u30B3\u30F3\u30C6\u30AD\u30B9\u30C8\u3092\u53D6\u5F97\u3067\u304D\u307E\u305B\u3093\uFF08canvas.getContext("webgpu") \u304C null\uFF09\u3002', "E_WEBGPU_UNAVAILABLE");
+    if (!this.context) throw new MassiveEngineError2('WebGPU \u30B3\u30F3\u30C6\u30AD\u30B9\u30C8\u3092\u53D6\u5F97\u3067\u304D\u307E\u305B\u3093\uFF08canvas.getContext("webgpu") \u304C null\uFF09\u3002', "E_WEBGPU_UNAVAILABLE");
     this.format = this.gpu.getPreferredCanvasFormat ? this.gpu.getPreferredCanvasFormat() : "bgra8unorm";
     this.context.configure({ device: this.device, format: this.format, alphaMode: "opaque", usage: TEX().RENDER_ATTACHMENT | TEX().COPY_SRC });
     this._capabilities = detectWebGPUCapabilities(this.adapter, this.device, this.gpu, this.format);
@@ -4354,8 +8795,8 @@ var WebGPUBackend = class extends RendererBackend {
   _initCoreResources() {
     const device = this.device;
     this._objectStride = Math.max(OBJECT_BYTES, Math.ceil(OBJECT_BYTES / (device.limits.minUniformBufferOffsetAlignment || 256)) * (device.limits.minUniformBufferOffsetAlignment || 256));
-    this._frameUBO = device.createBuffer({ size: FRAME_BYTES, usage: U().UNIFORM | U().COPY_DST, label: "frame-uniforms" });
-    this._objectUBO = device.createBuffer({ size: this._objectStride * this._objectSlots, usage: U().UNIFORM | U().COPY_DST, label: "object-uniforms" });
+    this._frameUBO = device.createBuffer({ size: FRAME_BYTES, usage: U3().UNIFORM | U3().COPY_DST, label: "frame-uniforms" });
+    this._objectUBO = device.createBuffer({ size: this._objectStride * this._objectSlots, usage: U3().UNIFORM | U3().COPY_DST, label: "object-uniforms" });
     this._objectData = new Float32Array(this._objectStride / 4 * this._objectSlots);
     const bgl0 = this._bgl0 = device.createBindGroupLayout({ entries: [{ binding: 0, visibility: SH().VERTEX | SH().FRAGMENT, buffer: { type: "uniform" } }] });
     const bgl1 = this._bgl1 = device.createBindGroupLayout({ entries: [{ binding: 0, visibility: SH().VERTEX | SH().FRAGMENT, buffer: { type: "uniform", hasDynamicOffset: true, minBindingSize: OBJECT_BYTES } }] });
@@ -4406,7 +8847,7 @@ var WebGPUBackend = class extends RendererBackend {
     const device = this.device;
     if (this._objectUBO) this._objectUBO.destroy();
     this._objectSlots = slots;
-    this._objectUBO = device.createBuffer({ size: this._objectStride * slots, usage: U().UNIFORM | U().COPY_DST, label: "object-uniforms" });
+    this._objectUBO = device.createBuffer({ size: this._objectStride * slots, usage: U3().UNIFORM | U3().COPY_DST, label: "object-uniforms" });
     this._objectData = new Float32Array(this._objectStride / 4 * slots);
     this._objectBG = device.createBindGroup({ layout: this._bgl1, entries: [{ binding: 0, resource: { buffer: this._objectUBO, offset: 0, size: this._objectStride } }] });
   }
@@ -4422,15 +8863,15 @@ var WebGPUBackend = class extends RendererBackend {
   _ensureDepth(width, height) {
     if (this._depthTexture && this._depthSize[0] === width && this._depthSize[1] === height) return;
     if (this._depthTexture) this._depthTexture.destroy();
-    this._depthTexture = this.device.createTexture({ size: [width, height], format: "depth24plus", usage: TEX().RENDER_ATTACHMENT });
+    this._depthTexture = this.device.createTexture({ size: [width, height], format: "depth24plus", usage: TEX().RENDER_ATTACHMENT | TEX().TEXTURE_BINDING });
     this._depthView = this._depthTexture.createView();
     this._depthSize = [width, height];
   }
   /* ================================================================ リソース生成（共通 API） */
   _checkAlive() {
-    if (this.disposed) throw new MassiveEngineError("\u63CF\u753B\u30D0\u30C3\u30AF\u30A8\u30F3\u30C9\u306F\u7834\u68C4\u6E08\u307F\u3067\u3059\u3002", "E_DISPOSED");
-    if (this.lost) throw new MassiveEngineError("WebGPU \u30C7\u30D0\u30A4\u30B9\u304C\u5931\u308F\u308C\u307E\u3057\u305F\u3002", "E_DEVICE_LOST");
-    if (!this.ready) throw new MassiveEngineError("WebGPU \u30D0\u30C3\u30AF\u30A8\u30F3\u30C9\u306F\u672A\u521D\u671F\u5316\u3067\u3059\u3002initializeAsync() \u3092\u5148\u306B\u547C\u3093\u3067\u304F\u3060\u3055\u3044\u3002", "E_BACKEND_NOT_READY");
+    if (this.disposed) throw new MassiveEngineError2("\u63CF\u753B\u30D0\u30C3\u30AF\u30A8\u30F3\u30C9\u306F\u7834\u68C4\u6E08\u307F\u3067\u3059\u3002", "E_DISPOSED");
+    if (this.lost) throw new MassiveEngineError2("WebGPU \u30C7\u30D0\u30A4\u30B9\u304C\u5931\u308F\u308C\u307E\u3057\u305F\u3002", "E_DEVICE_LOST");
+    if (!this.ready) throw new MassiveEngineError2("WebGPU \u30D0\u30C3\u30AF\u30A8\u30F3\u30C9\u306F\u672A\u521D\u671F\u5316\u3067\u3059\u3002initializeAsync() \u3092\u5148\u306B\u547C\u3093\u3067\u304F\u3060\u3055\u3044\u3002", "E_BACKEND_NOT_READY");
   }
   _usage(usage, map) {
     const list = Array.isArray(usage) ? usage : [usage || Object.keys(map)[0]];
@@ -4443,9 +8884,11 @@ var WebGPUBackend = class extends RendererBackend {
   }
   createBuffer({ data = null, size = 0, usage = "vertex", label = "" } = {}) {
     this._checkAlive();
-    const map = { vertex: U().VERTEX, index: U().INDEX, uniform: U().UNIFORM, storage: U().STORAGE, "copy-dst": U().COPY_DST, "copy-src": U().COPY_SRC, "map-read": U().MAP_READ, indirect: U().INDIRECT };
-    const flags = this._usage(usage, map) | (data ? U().COPY_DST : 0), bytes = align4(data ? data.byteLength : size);
+    const map = { vertex: U3().VERTEX, index: U3().INDEX, uniform: U3().UNIFORM, storage: U3().STORAGE, "copy-dst": U3().COPY_DST, "copy-src": U3().COPY_SRC, "map-read": U3().MAP_READ, indirect: U3().INDIRECT };
+    const flags = this._usage(usage, map) | (data ? U3().COPY_DST : 0), bytes = align4(data ? data.byteLength : size);
     if (!(bytes > 0)) throw new RangeError("createBuffer: data \u304B size \u304C\u5FC5\u8981\u3067\u3059\u3002");
+    const maxBufferSize = this.device.limits.maxBufferSize || 0;
+    if (maxBufferSize && bytes > maxBufferSize) throw new MassiveEngineError2("createBuffer: " + bytes + " bytes \u306F GPU \u306E maxBufferSize (" + maxBufferSize + ") \u3092\u8D85\u3048\u3066\u3044\u307E\u3059\u3002", "E_BUFFER_LIMIT");
     const handle = this.device.createBuffer({ size: bytes, usage: flags, label });
     if (data) this.device.queue.writeBuffer(handle, 0, data);
     return this._registry.add(new BufferResource(handle, { backend: this, bytes, usage: flags, release: (r) => r.handle.destroy() }));
@@ -4467,20 +8910,20 @@ var WebGPUBackend = class extends RendererBackend {
     try {
       handle = this.device.createShaderModule({ code: src, label });
     } catch (e) {
-      throw new MassiveEngineError("WGSL \u30E2\u30B8\u30E5\u30FC\u30EB\u306E\u4F5C\u6210\u306B\u5931\u6557: " + (e && e.message ? e.message : e), "E_WGSL", e);
+      throw new MassiveEngineError2("WGSL \u30E2\u30B8\u30E5\u30FC\u30EB\u306E\u4F5C\u6210\u306B\u5931\u6557: " + (e && e.message ? e.message : e), "E_WGSL", e);
     }
     return this._registry.add(new ShaderResource(handle, { backend: this, kind: "shaderModule", stage, code: src, release: () => {
     } }));
   }
   /** WGSL をコンパイル検証し、エラーを読みやすい形で返す（非同期）。 */
   async validateShader(code, { label = "wgsl" } = {}) {
-    if (!this.device) throw new MassiveEngineError("WebGPU \u30D0\u30C3\u30AF\u30A8\u30F3\u30C9\u306F\u672A\u521D\u671F\u5316\u3067\u3059\u3002", "E_BACKEND_NOT_READY");
+    if (!this.device) throw new MassiveEngineError2("WebGPU \u30D0\u30C3\u30AF\u30A8\u30F3\u30C9\u306F\u672A\u521D\u671F\u5316\u3067\u3059\u3002", "E_BACKEND_NOT_READY");
     const module = this.device.createShaderModule({ code, label });
     if (typeof module.getCompilationInfo !== "function") return { ok: true, messages: [] };
     const info = await module.getCompilationInfo();
     const messages = Array.from(info.messages || [], (m) => ({ type: m.type, message: m.message, line: m.lineNum, column: m.linePos, offset: m.offset }));
     const errors = messages.filter((m) => m.type === "error");
-    if (errors.length) throw new MassiveEngineError("WGSL \u30B3\u30F3\u30D1\u30A4\u30EB\u30A8\u30E9\u30FC [" + label + "]: " + errors.map((m) => `${m.line}:${m.column} ${m.message}`).join(" | "), "E_WGSL");
+    if (errors.length) throw new MassiveEngineError2("WGSL \u30B3\u30F3\u30D1\u30A4\u30EB\u30A8\u30E9\u30FC [" + label + "]: " + errors.map((m) => `${m.line}:${m.column} ${m.message}`).join(" | "), "E_WGSL");
     return { ok: true, messages };
   }
   createRenderTarget({ width = 256, height = 256, depth = true, format = "rgba8unorm", label = "" } = {}) {
@@ -4504,7 +8947,7 @@ var WebGPUBackend = class extends RendererBackend {
   }
   /* ================================================================ GPU キャッシュ（Geometry / Texture / Instanced） */
   _makeBuffer(data, flags) {
-    const size = align4(data.byteLength), buf = this.device.createBuffer({ size, usage: flags | U().COPY_DST, mappedAtCreation: true });
+    const size = align4(data.byteLength), buf = this.device.createBuffer({ size, usage: flags | U3().COPY_DST, mappedAtCreation: true });
     new data.constructor(buf.getMappedRange()).set(data);
     buf.unmap();
     return buf;
@@ -4515,11 +8958,11 @@ var WebGPUBackend = class extends RendererBackend {
     if (g) this._freeGeometry(geo);
     g = {
       version: geo.version,
-      position: this._makeBuffer(geo.positions, U().VERTEX),
-      normal: geo.normals ? this._makeBuffer(geo.normals, U().VERTEX) : null,
-      uv: geo.uvs ? this._makeBuffer(geo.uvs, U().VERTEX) : null,
-      color: geo.colors ? this._makeBuffer(geo.colors, U().VERTEX) : null,
-      index: geo.indices ? this._makeBuffer(geo.indices, U().INDEX) : null,
+      position: this._makeBuffer(geo.positions, U3().VERTEX | U3().STORAGE),
+      normal: geo.normals ? this._makeBuffer(geo.normals, U3().VERTEX | U3().STORAGE) : null,
+      uv: geo.uvs ? this._makeBuffer(geo.uvs, U3().VERTEX | U3().STORAGE) : null,
+      color: geo.colors ? this._makeBuffer(geo.colors, U3().VERTEX | U3().STORAGE) : null,
+      index: geo.indices ? this._makeBuffer(geo.indices, U3().INDEX) : null,
       indexFormat: geo.indices instanceof Uint32Array ? "uint32" : "uint16",
       indexCount: geo.indexCount,
       vertexCount: geo.vertexCount,
@@ -4553,7 +8996,7 @@ var WebGPUBackend = class extends RendererBackend {
         this.device.queue.copyExternalImageToTexture({ source: src }, { texture: gpuTex, flipY: !!tex.flipY }, { width: w, height: h });
       } catch (e) {
         gpuTex.destroy();
-        throw new MassiveEngineError("\u30C6\u30AF\u30B9\u30C1\u30E3\u306E\u8EE2\u9001\u306B\u5931\u6557: " + (e && e.message ? e.message : e), "E_TEXTURE_UPLOAD", e);
+        throw new MassiveEngineError2("\u30C6\u30AF\u30B9\u30C1\u30E3\u306E\u8EE2\u9001\u306B\u5931\u6557: " + (e && e.message ? e.message : e), "E_TEXTURE_UPLOAD", e);
       }
     }
     return gpuTex;
@@ -4584,10 +9027,11 @@ var WebGPUBackend = class extends RendererBackend {
     if (!ig || ig.capacity < need) {
       if (ig) this._freeInstanced(mesh);
       ig = {
-        matrix: this.device.createBuffer({ size: align4(need * 64), usage: U().VERTEX | U().COPY_DST }),
-        color: this.device.createBuffer({ size: align4(need * 16), usage: U().VERTEX | U().COPY_DST }),
+        matrix: this.device.createBuffer({ size: align4(need * 64), usage: U3().VERTEX | U3().COPY_DST | U3().STORAGE | U3().COPY_SRC }),
+        color: this.device.createBuffer({ size: align4(need * 16), usage: U3().VERTEX | U3().COPY_DST | U3().STORAGE | U3().COPY_SRC }),
         capacity: need,
-        dirty: true
+        dirty: true,
+        cull: null
       };
       mesh._gpu.set(this, ig);
       this._resources.add(mesh);
@@ -4605,10 +9049,813 @@ var WebGPUBackend = class extends RendererBackend {
   _freeInstanced(mesh) {
     const ig = mesh._gpu.get(this);
     if (!ig) return;
+    this._freeInstancedCulling(ig);
     ig.matrix.destroy();
     ig.color.destroy();
     mesh._gpu.delete(this);
     this._resources.delete(mesh);
+  }
+  /* ================================================================ GPU Culling（P3-C） */
+  /** GPU Culling を使う前に呼ぶ（CullingManager が自動で開始する）。未使用時はパイプラインを作らない。 */
+  prepareInstancedCulling() {
+    if (this._cullingPipeline) return Promise.resolve(this._cullingPipeline);
+    if (this._cullingInitPromise) return this._cullingInitPromise;
+    if (typeof this.device.createComputePipeline !== "function" && typeof this.device.createComputePipelineAsync !== "function") return Promise.resolve(null);
+    this._cullingInitPromise = this.createComputePipeline({
+      code: instancedCullingShader(CULL_WORKGROUP_SIZE),
+      entryPoint: "main",
+      label: "instanced-culling",
+      workgroupSize: [CULL_WORKGROUP_SIZE, 1, 1]
+    }).then((pl) => {
+      this._cullingPipeline = pl;
+      this._cullingInitPromise = null;
+      return pl;
+    }, (e) => {
+      this._cullingInitPromise = null;
+      throw e;
+    });
+    return this._cullingInitPromise;
+  }
+  /* ---------------- HZB（P4-A） ---------------- */
+  /** HZB 生成パイプラインを準備する（Occlusion 使用時のみ）。 */
+  prepareHZB() {
+    if (this._hzbPipeline) return Promise.resolve(this._hzbPipeline);
+    if (this._hzbInitPromise) return this._hzbInitPromise;
+    this._hzbInitPromise = (async () => {
+      if (typeof this.device.createComputePipeline !== "function" && typeof this.device.createComputePipelineAsync !== "function") return null;
+      const code = hzbBuildShader();
+      const depthToLevel = await this.createComputePipeline({ code, entryPoint: "depthToLevel", label: "hzb-depth", workgroupSize: [HZB_WORKGROUP_SIZE, HZB_WORKGROUP_SIZE, 1] });
+      const downsample = await this.createComputePipeline({ code, entryPoint: "downsample", label: "hzb-downsample", workgroupSize: [HZB_WORKGROUP_SIZE, HZB_WORKGROUP_SIZE, 1] });
+      this._hzbPipeline = { depthToLevel, downsample };
+      return this._hzbPipeline;
+    })().finally(() => {
+      this._hzbInitPromise = null;
+    });
+    return this._hzbInitPromise;
+  }
+  _destroyHZB() {
+    if (!this._hzb) return false;
+    this._hzb.texture.destroy();
+    if (this._hzb.querySet) this._hzb.querySet.destroy();
+    if (this._hzb.resolveBuffer) this._hzb.resolveBuffer.destroy();
+    this._hzb = null;
+    this._hzbCamera = null;
+    return true;
+  }
+  _ensureHZB(width, height) {
+    if (!this._hzbPipeline) return null;
+    if (this._hzb && this._hzb.width === width && this._hzb.height === height) return this._hzb;
+    this._destroyHZB();
+    const UU = U3(), TT = TEX();
+    const levels = [];
+    const baseW = Math.max(1, Math.ceil(width / 2)), baseH = Math.max(1, Math.ceil(height / 2));
+    const mipCount = Math.min(12, Math.floor(Math.log2(Math.max(baseW, baseH))) + 1);
+    for (let i = 0; i < mipCount; i++) levels.push({ width: Math.max(1, baseW >> i), height: Math.max(1, baseH >> i), view: null, bindGroup: null });
+    const texture = this.device.createTexture({ size: [baseW, baseH], mipLevelCount: levels.length, format: "r32float", usage: TT.STORAGE_BINDING | TT.TEXTURE_BINDING | TT.COPY_SRC, label: "hzb-pyramid" });
+    for (let i = 0; i < levels.length; i++) levels[i].view = texture.createView({ baseMipLevel: i, mipLevelCount: 1 });
+    levels[0].bindGroup = this.device.createBindGroup({ layout: this._hzbPipeline.depthToLevel.handle.getBindGroupLayout(0), entries: [{ binding: 0, resource: this._depthView }, { binding: 1, resource: levels[0].view }] });
+    for (let i = 1; i < levels.length; i++) levels[i].bindGroup = this.device.createBindGroup({ layout: this._hzbPipeline.downsample.handle.getBindGroupLayout(0), entries: [{ binding: 0, resource: levels[i - 1].view }, { binding: 1, resource: levels[i].view }] });
+    let querySet = null, resolveBuffer = null;
+    if (this.device.features && this.device.features.has("timestamp-query")) {
+      querySet = this.device.createQuerySet({ type: "timestamp", count: 2 });
+      resolveBuffer = this.device.createBuffer({ size: 16, usage: (UU.QUERY_RESOLVE || 512) | UU.COPY_SRC, label: "hzb-timestamps" });
+    }
+    this._hzbGeneration++;
+    this._hzb = { width, height, levels, texture, fullView: texture.createView(), mipCount: levels.length, querySet, resolveBuffer };
+    return this._hzb;
+  }
+  _encodeHZB(encoder) {
+    const h = this._hzb;
+    if (!h || !this._hzbPipeline) return false;
+    const timing = this.occlusionTiming && !!h.querySet, last = h.levels.length - 1;
+    for (let i = 0; i < h.levels.length; i++) {
+      const lv = h.levels[i];
+      let desc;
+      if (timing && (i === 0 || i === last)) {
+        const tw = { querySet: h.querySet };
+        if (i === 0) tw.beginningOfPassWriteIndex = 0;
+        if (i === last) tw.endOfPassWriteIndex = 1;
+        desc = { timestampWrites: tw };
+      }
+      const pass = encoder.beginComputePass(desc);
+      pass.setPipeline((i === 0 ? this._hzbPipeline.depthToLevel : this._hzbPipeline.downsample).handle);
+      pass.setBindGroup(0, lv.bindGroup);
+      pass.dispatchWorkgroups(Math.ceil(lv.width / HZB_WORKGROUP_SIZE), Math.ceil(lv.height / HZB_WORKGROUP_SIZE), 1);
+      pass.end();
+    }
+    if (timing) encoder.resolveQuerySet(h.querySet, 0, 2, h.resolveBuffer, 0);
+    this._hzbBuilds++;
+    return true;
+  }
+  /** このフレームの深度から HZB を作る（次フレームの Occlusion 判定に使う）。 */
+  _gpuDrivenOcclusionActive() {
+    const m = this._gpuDriven;
+    return !!(m && m.scene && m.scene.objectCount && m.effectiveMode === "gpu" && m.options.occlusion !== false);
+  }
+  _hzbWanted() {
+    return this.occlusionMode === "gpu" || this._meshletOcclusionActive() || this._gpuDrivenOcclusionActive();
+  }
+  _buildHZB(encoder, camera) {
+    if (!this._hzbWanted() || !this._hzbPipeline) return false;
+    if (!this._ensureHZB(this._depthSize[0], this._depthSize[1])) return false;
+    const ok = this._encodeHZB(encoder);
+    if (ok) this._hzbCamera = { viewProjection: Float32Array.from(camera.viewProjection), position: [camera._world[12], camera._world[13], camera._world[14]] };
+    return ok;
+  }
+  /** 前フレーム HZB を今フレームのカメラで使ってよいか（時間的誤判定の防止）。 */
+  _occlusionAllowed(camera) {
+    if (!this._hzbWanted() || !this._hzb || !this._hzbCamera) return false;
+    const a = this._hzbCamera.viewProjection, b = camera.viewProjection;
+    let diff = 0;
+    for (let i = 0; i < 16; i++) {
+      const d = Math.abs(a[i] - b[i]);
+      if (d > diff) diff = d;
+    }
+    return diff <= this.occlusionTemporalThreshold;
+  }
+  /** HZB level 0（最大深度の半解像度）を CPU へ読み戻す。ベンチ・検証用。 */
+  async readHZBLevel0() {
+    const h = this._hzb;
+    if (!h) return null;
+    const lv = h.levels[0], w = lv.width, ht = lv.height, device = this.device;
+    const bytesPerRow = Math.ceil(w * 4 / 256) * 256;
+    const staging = device.createBuffer({ size: bytesPerRow * ht, usage: U3().MAP_READ | U3().COPY_DST, label: "hzb-readback" });
+    try {
+      const encoder = device.createCommandEncoder({ label: "hzb-readback" });
+      encoder.copyTextureToBuffer({ texture: h.texture, mipLevel: 0 }, { buffer: staging, bytesPerRow, rowsPerImage: ht }, { width: w, height: ht });
+      device.queue.submit([encoder.finish()]);
+      await staging.mapAsync(typeof GPUMapMode !== "undefined" ? GPUMapMode.READ : 1);
+      const src = new Uint8Array(staging.getMappedRange()), out = new Float32Array(w * ht);
+      for (let y = 0; y < ht; y++) out.set(new Float32Array(src.buffer, src.byteOffset + y * bytesPerRow, w), y * w);
+      staging.unmap();
+      return { width: w, height: ht, data: out };
+    } finally {
+      try {
+        staging.destroy();
+      } catch (_) {
+      }
+    }
+  }
+  async readHZBTiming() {
+    const h = this._hzb;
+    if (!h || !h.querySet) return null;
+    const staging = this.device.createBuffer({ size: 16, usage: U3().MAP_READ | U3().COPY_DST, label: "hzb-timestamp-read" });
+    try {
+      const encoder = this.device.createCommandEncoder();
+      encoder.copyBufferToBuffer(h.resolveBuffer, 0, staging, 0, 16);
+      this.device.queue.submit([encoder.finish()]);
+      await staging.mapAsync(typeof GPUMapMode !== "undefined" ? GPUMapMode.READ : 1);
+      const t = new BigUint64Array(staging.getMappedRange());
+      const ms = t[1] > t[0] ? Number(t[1] - t[0]) / 1e6 : null;
+      staging.unmap();
+      return ms;
+    } catch (e) {
+      if (e && e.name === "AbortError") return null;
+      throw e;
+    } finally {
+      try {
+        staging.destroy();
+      } catch (_) {
+      }
+    }
+  }
+  /* ---------------- GPU Driven Rendering（P4-C） ---------------- */
+  _setGPUDriven(manager) {
+    this._gpuDriven = manager;
+    return manager;
+  }
+  _clearGPUDriven() {
+    this._gpuDriven = null;
+    this._resetGPUDrivenCache();
+  }
+  _resetGPUDrivenCache() {
+    this._gpuDrivenBG = null;
+    this._gpuDrivenRenderCache.clear();
+  }
+  prepareGPUDrivenSupport() {
+    if (this._gpuDrivenPipelines) return Promise.resolve(this._gpuDrivenPipelines);
+    if (this._gpuDrivenInitPromise) return this._gpuDrivenInitPromise;
+    this._gpuDrivenInitPromise = (async () => {
+      if (typeof this.device.createComputePipeline !== "function" && typeof this.device.createComputePipelineAsync !== "function") return null;
+      const code = gpuDrivenComputeShader(GPU_DRIVEN_WORKGROUP), wg = [GPU_DRIVEN_WORKGROUP, 1, 1];
+      this._gpuDrivenParams = this.device.createBuffer({ size: 256, usage: U3().UNIFORM | U3().COPY_DST, label: "gpu-driven-params" });
+      this._gpuDrivenPipelines = {
+        lod: await this.createComputePipeline({ code, entryPoint: "selectLod", workgroupSize: wg, label: "gpu-driven-lod" }),
+        cull: await this.createComputePipeline({ code, entryPoint: "cullMeshlets", workgroupSize: wg, label: "gpu-driven-cull" }),
+        finalize: await this.createComputePipeline({ code, entryPoint: "finalizeCommands", workgroupSize: wg, label: "gpu-driven-finalize" })
+      };
+      if (this.device.features && this.device.features.has("timestamp-query")) {
+        this._gpuDrivenQuerySet = this.device.createQuerySet({ type: "timestamp", count: 2 });
+        this._gpuDrivenResolve = this.device.createBuffer({ size: 16, usage: (U3().QUERY_RESOLVE || 512) | U3().COPY_SRC, label: "gpu-driven-timestamps" });
+      }
+      return this._gpuDrivenPipelines;
+    })().finally(() => {
+      this._gpuDrivenInitPromise = null;
+    });
+    return this._gpuDrivenInitPromise;
+  }
+  _ensureGPUDrivenBindGroups(scene) {
+    const view = this._hzb && this._cameraRef && this._occlusionAllowed(this._cameraRef) ? this._hzb.fullView : this._ensureHZBPlaceholder().view;
+    const key = [scene.commands, scene.meshletData.meshlets, scene.objectsGpu.buffer, scene.instancesGpu.buffer, scene.visibility.meshLod].map((x) => x && (x.id || x.gpuId || x)).join("|") + "|" + (this._hzb ? "h" + this._hzbGeneration : "p");
+    if (this._gpuDrivenBG && this._gpuDrivenBG.key === key) return this._gpuDrivenBG;
+    const res = {
+      0: this._gpuDrivenParams,
+      1: scene.objectsGpu.buffer,
+      2: scene.instancesGpu.buffer,
+      3: scene.meshletData.meshlets,
+      4: scene.meshletData.clusters,
+      5: scene.visibility.meshLod,
+      6: scene.commands.commands,
+      7: scene.commands.args,
+      8: scene.commands.stats,
+      9: view
+    };
+    const lodBG = this._gpuDrivenPipelines.lod.createBindGroup([0, 1, 2, 5, 8].map((binding) => ({ binding, resource: res[binding] })));
+    const cullBG = this._gpuDrivenPipelines.cull.createBindGroup([0, 1, 2, 3, 4, 5, 6, 7, 8, 9].map((binding) => ({ binding, resource: res[binding] })));
+    const finalizeBG = this._gpuDrivenPipelines.finalize.createBindGroup([0, 7].map((binding) => ({ binding, resource: res[binding] })));
+    this._gpuDrivenBG = { key, lodBG, cullBG, finalizeBG, view };
+    return this._gpuDrivenBG;
+  }
+  _writeGPUDrivenParams(scene, camera, occlusionOn) {
+    const ab = new ArrayBuffer(256), f = new Float32Array(ab), u = new Uint32Array(ab);
+    frustumPlaneArray(camera.viewProjection, f.subarray(0, 24));
+    f[24] = camera._world[12];
+    f[25] = camera._world[13];
+    f[26] = camera._world[14];
+    f[27] = 0;
+    const h = this._hzb;
+    f[28] = h ? h.levels[0].width : 1;
+    f[29] = h ? h.levels[0].height : 1;
+    f[30] = h ? h.mipCount : 1;
+    f[31] = h && occlusionOn ? 1 : 0;
+    u[32] = scene.objectCount;
+    u[33] = scene.groupCount;
+    u[34] = scene.maxMeshletsPerObject;
+    u[35] = scene.maxCommandsPerGroup;
+    const mo = this._gpuDriven ? this._gpuDriven.options : {};
+    u[36] = (occlusionOn ? 1 : 0) | (mo.frustum !== false ? 2 : 0) | (mo.normalCone !== false ? 4 : 0) | (mo.meshlet !== false ? 16 : 0) | (mo.lod !== false ? 32 : 0);
+    u[37] = 0;
+    u[38] = 0;
+    u[39] = 0;
+    f[40] = 5e-4;
+    f[41] = 0.5;
+    f[42] = 0.4;
+    f[43] = 2;
+    for (let k = 0; k < 16; k++) f[44 + k] = camera.viewProjection[k];
+    f[60] = 0;
+    f[61] = 0;
+    f[62] = 0;
+    f[63] = 0;
+    this._gpuDrivenFlags = u[36];
+    this._gpuDrivenHZBAvailable = f[31];
+    this.device.queue.writeBuffer(this._gpuDrivenParams, 0, ab);
+  }
+  /** RenderPass の前に GPU LOD 選択 + Meshlet カリング/コマンド生成をエンコードする。 */
+  _prepareGPUDriven(encoder, camera) {
+    const mgr = this._gpuDriven;
+    if (!mgr || !mgr.scene || !this._gpuDrivenPipelines) return false;
+    const scene = mgr.scene;
+    if (!scene.objectCount || !scene.commands || !scene._committed) return false;
+    const limit = this.device.limits.maxComputeWorkgroupsPerDimension || 65535;
+    if (Math.ceil(scene.objectCount / GPU_DRIVEN_WORKGROUP) > limit || scene.maxMeshletsPerObject > limit) return false;
+    this._cameraRef = camera;
+    const t0 = now();
+    scene.update();
+    scene.commands.clear();
+    const occlusionOn = mgr.options.occlusion !== false && !!this._hzb && this._occlusionAllowed(camera);
+    const useGPU = mgr.effectiveMode === "gpu" && mgr.options.indirect !== false;
+    if (!useGPU) {
+      const cpu = generateDrawCommandsCPU(scene, {
+        frustum: this.frustum,
+        cameraPosition: [camera._world[12], camera._world[13], camera._world[14]],
+        normalCone: mgr.options.normalCone !== false,
+        maxCommandsPerGroup: scene.maxCommandsPerGroup
+      });
+      if (cpu.packedCommands) this.device.queue.writeBuffer(scene.commands.commands.handle, 0, cpu.packedCommands);
+      const args = new Uint32Array(scene.groupCount * 4);
+      for (let g = 0; g < scene.groupCount; g++) {
+        args[g * 4] = scene.commands.maxDrawVertices;
+        args[g * 4 + 1] = Math.min(cpu.groupCounts[g], scene.maxCommandsPerGroup);
+      }
+      this.device.queue.writeBuffer(scene.commands.args.handle, 0, args);
+      this._gpuDrivenCpuCounts = cpu.groupCounts;
+      this._gpuDrivenDrawMode = "cpu";
+      this.device.queue.writeBuffer(scene.commands.stats.handle, 0, new Uint32Array([0, cpu.stats.tested, cpu.stats.visible, 0, 0, scene.groupCount, cpu.stats.occluded, cpu.stats.triangles]));
+      mgr.lastCpuStats = cpu.stats;
+      mgr.lastCpuMs = now() - t0;
+      return true;
+    }
+    this._gpuDrivenDrawMode = "indirect";
+    this._writeGPUDrivenParams(scene, camera, occlusionOn);
+    const bg = this._ensureGPUDrivenBindGroups(scene);
+    const timing = this.gpuDrivenTiming && !!this._gpuDrivenQuerySet;
+    const pass = encoder.beginComputePass(timing ? { timestampWrites: { querySet: this._gpuDrivenQuerySet, beginningOfPassWriteIndex: 0 } } : {});
+    pass.setPipeline(this._gpuDrivenPipelines.lod.handle);
+    pass.setBindGroup(0, bg.lodBG.handle);
+    pass.dispatchWorkgroups(Math.ceil(scene.objectCount / GPU_DRIVEN_WORKGROUP), 1, 1);
+    pass.end();
+    const pass2 = encoder.beginComputePass();
+    pass2.setPipeline(this._gpuDrivenPipelines.cull.handle);
+    pass2.setBindGroup(0, bg.cullBG.handle);
+    pass2.dispatchWorkgroups(Math.ceil(scene.objectCount / GPU_DRIVEN_WORKGROUP), scene.maxMeshletsPerObject, 1);
+    pass2.end();
+    const pass3 = encoder.beginComputePass(timing ? { timestampWrites: { querySet: this._gpuDrivenQuerySet, endOfPassWriteIndex: 1 } } : {});
+    pass3.setPipeline(this._gpuDrivenPipelines.finalize.handle);
+    pass3.setBindGroup(0, bg.finalizeBG.handle);
+    pass3.dispatchWorkgroups(Math.max(1, Math.ceil(scene.groupCount / GPU_DRIVEN_WORKGROUP)), 1, 1);
+    pass3.end();
+    if (timing) encoder.resolveQuerySet(this._gpuDrivenQuerySet, 0, 2, this._gpuDrivenResolve, 0);
+    mgr.lastCpuMs = now() - t0;
+    return true;
+  }
+  /** GPU Driven の Compute 時間（timestamp-query 時のみ）。 */
+  async readGPUDrivenTiming() {
+    if (!this._gpuDrivenQuerySet) return null;
+    const staging = this.device.createBuffer({ size: 16, usage: U3().MAP_READ | U3().COPY_DST, label: "gpu-driven-timestamp-read" });
+    try {
+      const encoder = this.device.createCommandEncoder();
+      encoder.copyBufferToBuffer(this._gpuDrivenResolve, 0, staging, 0, 16);
+      this.device.queue.submit([encoder.finish()]);
+      await staging.mapAsync(typeof GPUMapMode !== "undefined" ? GPUMapMode.READ : 1);
+      const t = new BigUint64Array(staging.getMappedRange());
+      const ms = t[1] > t[0] ? Number(t[1] - t[0]) / 1e6 : null;
+      staging.unmap();
+      return ms;
+    } catch (e) {
+      if (e && e.name === "AbortError") return null;
+      throw e;
+    } finally {
+      try {
+        staging.destroy();
+      } catch (_) {
+      }
+    }
+  }
+  _gpuDrivenRenderState(group) {
+    const scene = this._gpuDriven.scene, material = scene.materials[group] ? scene.materials[group].material : null;
+    const blend = material && material.transparent ? material.blending === "additive" ? "additive" : "alpha" : "none";
+    const key = [group, material ? material.id : 0, blend, material ? material.depthWrite ? 1 : 0 : 1, material ? material.depthTest ? 1 : 0 : 1, scene.commands].join("|");
+    if (this._gpuDrivenRenderCache.has(key)) return this._gpuDrivenRenderCache.get(key);
+    const device = this.device;
+    if (!this._gpuDrivenBGL3) {
+      const SH2 = () => typeof GPUShaderStage !== "undefined" ? GPUShaderStage : { VERTEX: 1 };
+      this._gpuDrivenBGL3 = device.createBindGroupLayout({ entries: Array.from({ length: 7 }, (_, binding) => ({ binding, visibility: SH2().VERTEX, buffer: { type: "read-only-storage" } })), label: "gpu-driven-bgl" });
+      this._gpuDrivenLayout = device.createPipelineLayout({ bindGroupLayouts: [this._bgl0, this._bgl1, this._bgl2, this._gpuDrivenBGL3] });
+    }
+    const module = this._gpuDrivenRenderModule || (this._gpuDrivenRenderModule = device.createShaderModule({ code: gpuDrivenRenderShader(), label: "gpu-driven-render" }));
+    const blendState = blend === "additive" ? { color: { srcFactor: "src-alpha", dstFactor: "one", operation: "add" }, alpha: { srcFactor: "one", dstFactor: "one", operation: "add" } } : blend === "alpha" ? { color: { srcFactor: "src-alpha", dstFactor: "one-minus-src-alpha", operation: "add" }, alpha: { srcFactor: "one", dstFactor: "one-minus-src-alpha", operation: "add" } } : void 0;
+    const pipeline = device.createRenderPipeline({
+      layout: this._gpuDrivenLayout,
+      vertex: { module, entryPoint: "vsMain", buffers: [] },
+      fragment: { module, entryPoint: "fsMain", targets: [{ format: this.format, blend: blendState }] },
+      primitive: { topology: "triangle-list", cullMode: material && material.doubleSided ? "none" : "back", frontFace: "ccw" },
+      depthStencil: { format: "depth24plus", depthWriteEnabled: material ? !!material.depthWrite : true, depthCompare: material && material.depthTest === false ? "always" : "less-equal" },
+      multisample: { count: 1 }
+    });
+    const max = scene.maxCommandsPerGroup;
+    const bindGroup = device.createBindGroup({
+      layout: this._gpuDrivenBGL3,
+      entries: [
+        { binding: 0, resource: { buffer: scene.commands.commands.handle, offset: group * max * 16, size: max * 16 } },
+        { binding: 1, resource: { buffer: scene.objectsGpu.buffer.handle } },
+        { binding: 2, resource: { buffer: scene.instancesGpu.buffer.handle } },
+        { binding: 3, resource: { buffer: scene.meshletData.meshlets.handle } },
+        { binding: 4, resource: { buffer: scene.meshletData.vertices.handle } },
+        { binding: 5, resource: { buffer: scene.meshletData.triangles.handle } },
+        { binding: 6, resource: { buffer: scene.meshletData.attributes.handle } }
+      ],
+      label: "gpu-driven-render-bg"
+    });
+    const state = { pipeline, bindGroup, material };
+    this._gpuDrivenRenderCache.set(key, state);
+    return state;
+  }
+  _encodeGPUDrivenDraws(pass, baseSlot) {
+    const mgr = this._gpuDriven;
+    if (!mgr || !mgr.scene || !mgr.scene.commands) return 0;
+    const scene = mgr.scene, groups = scene.groupCount;
+    for (let g = 0; g < groups; g++) {
+      const state = this._gpuDrivenRenderState(g);
+      pass.setPipeline(state.pipeline);
+      pass.setBindGroup(0, this._frameBG);
+      pass.setBindGroup(1, this._objectBG, [(baseSlot + g) * this._objectStride]);
+      pass.setBindGroup(2, this._textureBindGroup(state.material ? state.material.map : null));
+      pass.setBindGroup(3, state.bindGroup);
+      if (this._gpuDrivenDrawMode === "cpu") pass.draw(scene.commands.maxDrawVertices, Math.min((this._gpuDrivenCpuCounts || [])[g] || 0, scene.maxCommandsPerGroup));
+      else pass.drawIndirect(scene.commands.args.handle, g * 16);
+      this._writeMaterialObject(state.material, baseSlot + g);
+      this.stats.drawCalls++;
+      this.stats.indirectDraws++;
+      this.stats.gpuDrivenDraws++;
+    }
+    return groups;
+  }
+  _writeMaterialObject(mat, slot) {
+    const d = this._objectData, base = slot * (this._objectStride / 4);
+    for (let i = 0; i < 16; i++) d[base + i] = i % 5 === 0 ? 1 : 0;
+    for (let i = 0; i < 16; i++) d[base + 16 + i] = i % 5 === 0 ? 1 : 0;
+    d[base + 32] = mat ? mat.color[0] : 1;
+    d[base + 33] = mat ? mat.color[1] : 1;
+    d[base + 34] = mat ? mat.color[2] : 1;
+    d[base + 35] = mat ? mat.opacity : 1;
+    d[base + 36] = mat ? mat.emissive[0] : 0;
+    d[base + 37] = mat ? mat.emissive[1] : 0;
+    d[base + 38] = mat ? mat.emissive[2] : 0;
+    d[base + 39] = mat ? mat.shininess : 32;
+    d[base + 40] = mat ? mat.specular : 0;
+    d[base + 41] = mat ? mat.alphaTest : 0;
+    d[base + 42] = mat && mat.unlit ? 1 : 0;
+    d[base + 43] = mat && mat.map ? 1 : 0;
+  }
+  /* ---------------- Meshlet / Cluster（P4-B） ---------------- */
+  /** Meshlet 用 Compute パイプラインを準備する（使用時のみ）。 */
+  prepareMeshletSupport() {
+    if (this._meshletPipelines) return Promise.resolve(true);
+    if (this._meshletInitPromise) return this._meshletInitPromise;
+    this._meshletInitPromise = (async () => {
+      if (typeof this.device.createComputePipeline !== "function" && typeof this.device.createComputePipelineAsync !== "function") return false;
+      const code = meshletCullingShader2(MESHLET_CULL_WORKGROUP), wg = [MESHLET_CULL_WORKGROUP, 1, 1];
+      this._meshletPipelines = {
+        cluster: await this.createComputePipeline({ code, entryPoint: "cullClusters", workgroupSize: wg, label: "meshlet-cluster-cull" }),
+        meshlet: await this.createComputePipeline({ code, entryPoint: "cullMeshlets", workgroupSize: wg, label: "meshlet-cull" })
+      };
+      return true;
+    })().finally(() => {
+      this._meshletInitPromise = null;
+    });
+    return this._meshletInitPromise;
+  }
+  _meshletOptionsFor(mesh) {
+    return Object.assign({}, this.meshletOptions, mesh.meshletOptions || {});
+  }
+  _meshletModeFor(mesh, hierarchy) {
+    const opt = this._meshletOptionsFor(mesh), mode = opt.mode || this.meshletMode;
+    if (!this.computeSupported) return "cpu";
+    if (mode === "gpu") return "gpu";
+    if (mode === "cpu") return "cpu";
+    return hierarchy.meshletCount >= (opt.autoThreshold || MESHLET_AUTO_GPU_THRESHOLD) ? "gpu" : "cpu";
+  }
+  _meshletOcclusionActive() {
+    if (!this._meshletCache.size) return false;
+    for (const [mesh] of this._meshletCache) if (this._meshletOptionsFor(mesh).occlusion !== false) return true;
+    return false;
+  }
+  _ensureMeshlet(mesh) {
+    let entry = this._meshletCache.get(mesh);
+    if (entry) return entry;
+    const h = mesh.meshletHierarchy;
+    if (!h || !this._meshletPipelines) return null;
+    const meshletBuffer = this.createBuffer({ data: h.descriptorData(), usage: ["storage", "copy-dst"], label: "meshlet-descriptors" });
+    const vertexBuffer = this.createBuffer({ data: h.vertices, usage: ["storage", "copy-dst"], label: "meshlet-vertices" });
+    const triangleBuffer = this.createBuffer({ data: h.triangleIndices, usage: ["storage", "copy-dst"], label: "meshlet-triangles" });
+    const clusterBuffer = this.createBuffer({ data: h.clusterData(), usage: ["storage", "copy-dst"], label: "meshlet-clusters" });
+    const visibility = new MeshletVisibilityBuffer(this, { meshletCount: h.meshletCount, clusterCount: h.clusterCount, label: "meshlet" });
+    const cullPipeline = new MeshletCullingPipeline(this, visibility, { meshletBuffer, vertexBuffer, triangleBuffer, clusterBuffer, workgroupSize: MESHLET_WORKGROUP_SIZE, label: "meshlet" });
+    cullPipeline.setPipelines(this._meshletPipelines.cluster, this._meshletPipelines.meshlet);
+    const distances = h.lodLevels.map((l) => l.maxDistance === Infinity ? 1e9 : l.maxDistance);
+    const lodSelector = new MeshletLODSelector({ distances: distances.length ? distances : [0], hysteresis: mesh.meshletOptions && mesh.meshletOptions.lodHysteresis || 5 });
+    entry = { hierarchy: h, meshletBuffer, vertexBuffer, triangleBuffer, clusterBuffer, visibility, cullPipeline, lodSelector, renderCache: /* @__PURE__ */ new Map(), lastStats: null, selectedLod: 0 };
+    this._meshletCache.set(mesh, entry);
+    return entry;
+  }
+  _meshletRenderState(entry, mesh, g, mat, transparent) {
+    const flags = { uv: !!g.uv, vcolor: !!(mat.vertexColors && g.color) };
+    const blend = transparent ? mat.blending === "additive" ? "additive" : "alpha" : "none";
+    const key = `${flags.uv ? 1 : 0}${flags.vcolor ? 1 : 0}|${blend}|${mat.depthWrite ? 1 : 0}|${mat.depthTest ? 1 : 0}|${mat.doubleSided ? 1 : 0}|${g.id}:${g.version}`;
+    let st = entry.renderCache.get(key);
+    if (st) return st;
+    const device = this.device, SH2 = () => typeof GPUShaderStage !== "undefined" ? GPUShaderStage : { VERTEX: 1 };
+    const bglEntries = [
+      { binding: 0, visibility: SH2().VERTEX, buffer: { type: "read-only-storage" } },
+      { binding: 1, visibility: SH2().VERTEX, buffer: { type: "read-only-storage" } },
+      { binding: 2, visibility: SH2().VERTEX, buffer: { type: "read-only-storage" } },
+      { binding: 3, visibility: SH2().VERTEX, buffer: { type: "read-only-storage" } },
+      { binding: 4, visibility: SH2().VERTEX, buffer: { type: "read-only-storage" } },
+      { binding: 5, visibility: SH2().VERTEX, buffer: { type: "read-only-storage" } }
+    ];
+    if (flags.uv) bglEntries.push({ binding: 6, visibility: SH2().VERTEX, buffer: { type: "read-only-storage" } });
+    if (flags.vcolor) bglEntries.push({ binding: 7, visibility: SH2().VERTEX, buffer: { type: "read-only-storage" } });
+    const bgl = device.createBindGroupLayout({ entries: bglEntries, label: "meshlet-render-bgl" });
+    const layout = device.createPipelineLayout({ bindGroupLayouts: [this._bgl0, this._bgl1, this._bgl2, bgl] });
+    const module = device.createShaderModule({ code: meshletRenderShader(flags), label: "meshlet-render" });
+    const blendState = blend === "additive" ? { color: { srcFactor: "src-alpha", dstFactor: "one", operation: "add" }, alpha: { srcFactor: "one", dstFactor: "one", operation: "add" } } : blend === "alpha" ? { color: { srcFactor: "src-alpha", dstFactor: "one-minus-src-alpha", operation: "add" }, alpha: { srcFactor: "one", dstFactor: "one-minus-src-alpha", operation: "add" } } : void 0;
+    const pipeline = device.createRenderPipeline({
+      layout,
+      vertex: { module, entryPoint: "vsMain", buffers: [] },
+      fragment: { module, entryPoint: "fsMain", targets: [{ format: this.format, blend: blendState }] },
+      primitive: { topology: "triangle-list", cullMode: mat.doubleSided ? "none" : "back", frontFace: "ccw" },
+      depthStencil: { format: "depth24plus", depthWriteEnabled: !!mat.depthWrite, depthCompare: mat.depthTest ? "less-equal" : "always" },
+      multisample: { count: 1 }
+    });
+    const bgEntries = [
+      { binding: 0, resource: { buffer: entry.meshletBuffer.handle } },
+      { binding: 1, resource: { buffer: entry.triangleBuffer.handle } },
+      { binding: 2, resource: { buffer: entry.vertexBuffer.handle } },
+      { binding: 3, resource: { buffer: entry.visibility.visibleMeshlets.handle } },
+      { binding: 4, resource: { buffer: g.position } },
+      { binding: 5, resource: { buffer: g.normal } }
+    ];
+    if (flags.uv) bgEntries.push({ binding: 6, resource: { buffer: g.uv } });
+    if (flags.vcolor) bgEntries.push({ binding: 7, resource: { buffer: g.color } });
+    st = { pipeline, bindGroup: device.createBindGroup({ layout: bgl, entries: bgEntries, label: "meshlet-render-bg" }), flags };
+    entry.renderCache.set(key, st);
+    return st;
+  }
+  _prepareMeshlets(encoder, objects, camera) {
+    const plan = /* @__PURE__ */ new Map();
+    if (!this._meshletPipelines) return plan;
+    const camPos = [camera._world[12], camera._world[13], camera._world[14]];
+    const planes = new Float32Array(24);
+    frustumPlaneArray(camera.viewProjection, planes);
+    const w32 = new Float32Array(16);
+    for (const mesh of objects) {
+      if (!mesh.meshletHierarchy || mesh.meshletEnabled === false || mesh.type !== "Mesh") continue;
+      const entry = this._ensureMeshlet(mesh);
+      if (!entry) continue;
+      const h = entry.hierarchy, opt = this._meshletOptionsFor(mesh), w = mesh._world;
+      const distance = Math.hypot(camPos[0] - w[12], camPos[1] - w[13], camPos[2] - w[14]);
+      const tl = now();
+      const selectedLod = opt.lod === false ? 0 : entry.lodSelector.select(distance);
+      entry.lodMs = now() - tl;
+      entry.selectedLod = selectedLod;
+      entry.lodSelector.screenSpaceError(h.clusters[0] ? h.clusters[0].sphere[3] : 1, distance);
+      const mode = this._meshletModeFor(mesh, h);
+      const occlusionOn = opt.occlusion !== false && this._occlusionAllowed(camera);
+      const flags = (occlusionOn ? 1 : 0) | (opt.frustum !== false ? 2 : 0) | (opt.normalCone !== false ? 4 : 0) | (mesh.material && mesh.material.doubleSided ? 8 : 0);
+      entry.cullPipeline.rebuildBindGroups();
+      if (this.meshletTiming) entry.cullPipeline.enableTiming();
+      const maxDraw = h.maxTrianglesPerMeshlet * 3;
+      if (mode === "gpu") {
+        for (let k = 0; k < 16; k++) w32[k] = w[k];
+        entry.cullPipeline.writeParams({ planes, cameraPosition: camPos, hzb: this._hzb, meshletCount: h.meshletCount, clusterCount: h.clusterCount, selectedLod, flags, world: w32, viewProjection: camera.viewProjection });
+        this.device.queue.writeBuffer(entry.visibility.args.handle, 0, new Uint32Array([maxDraw, 0, 0, 0]));
+        const total = (h.lodLevels[selectedLod] || {}).meshletCount || 0;
+        this.device.queue.writeBuffer(entry.visibility.stats.handle, 0, new Uint32Array([0, 0, 0, 0, 0, total, selectedLod, 0]));
+        entry.cullPipeline.encode(encoder, this.meshletTiming);
+        plan.set(mesh, { mode: "gpu", entry, selectedLod });
+      } else {
+        const r = cullMeshletsCPU(h, { frustum: this.frustum, cameraPosition: camPos, selectedLod, normalCone: opt.normalCone !== false, doubleSided: mesh.material && mesh.material.doubleSided, world: w });
+        const visible = Uint32Array.from(r.visibleMeshlets);
+        if (visible.length) this.device.queue.writeBuffer(entry.visibility.visibleMeshlets.handle, 0, visible);
+        this.device.queue.writeBuffer(entry.visibility.args.handle, 0, new Uint32Array([maxDraw, visible.length, 0, 0]));
+        plan.set(mesh, { mode: "cpu", entry, selectedLod, visible: visible.length, stats: r.stats });
+      }
+    }
+    return plan;
+  }
+  async readMeshletVisibleList(mesh) {
+    const entry = this._meshletCache.get(mesh);
+    if (!entry) return null;
+    return entry.visibility.readVisibleMeshlets();
+  }
+  async readMeshletCullingStats(mesh) {
+    const entry = this._meshletCache.get(mesh);
+    if (!entry) return null;
+    const device = this.device, withTiming = this.meshletTiming && !!entry.cullPipeline.querySet && !!entry.cullPipeline.resolveBuffer;
+    const size = 48 + (withTiming ? 16 : 0);
+    const staging = device.createBuffer({ size, usage: U3().MAP_READ | U3().COPY_DST, label: "meshlet-readback" });
+    try {
+      const encoder = device.createCommandEncoder({ label: "meshlet-readback" });
+      encoder.copyBufferToBuffer(entry.visibility.args.handle, 0, staging, 0, 16);
+      encoder.copyBufferToBuffer(entry.visibility.stats.handle, 0, staging, 16, 32);
+      if (withTiming) encoder.copyBufferToBuffer(entry.cullPipeline.resolveBuffer, 0, staging, 48, 16);
+      device.queue.submit([encoder.finish()]);
+      await staging.mapAsync(typeof GPUMapMode !== "undefined" ? GPUMapMode.READ : 1);
+      const all = new Uint8Array(staging.getMappedRange()), u = new Uint32Array(all.buffer, 0, 12);
+      let gpuMs = null;
+      if (withTiming) {
+        const t = new BigUint64Array(all.buffer, 48, 2);
+        if (t[1] > t[0]) gpuMs = Number(t[1] - t[0]) / 1e6;
+      }
+      const out = { total: u[9], visible: u[1], culled: u[6], occluded: u[7], coneCulled: u[8], clustersVisible: u[4], selectedLod: u[10], visibleTriangles: u[11], gpuTimeMs: gpuMs, lodMs: entry.lodMs || 0, lodSwitches: entry.lodSelector.switches, sse: entry.lodSelector.lastSse };
+      entry.lastStats = out;
+      staging.unmap();
+      return out;
+    } catch (e) {
+      if (e && e.name === "AbortError") return null;
+      throw e;
+    } finally {
+      try {
+        staging.destroy();
+      } catch (_) {
+      }
+    }
+  }
+  _freeMeshlet(mesh) {
+    const entry = this._meshletCache.get(mesh);
+    if (!entry) return false;
+    entry.cullPipeline.dispose();
+    entry.visibility.dispose();
+    for (const b of [entry.meshletBuffer, entry.vertexBuffer, entry.triangleBuffer, entry.clusterBuffer]) if (b) b.dispose();
+    entry.renderCache.clear();
+    this._meshletCache.delete(mesh);
+    return true;
+  }
+  /** モードとメッシュから実際の方式を決める（auto のしきい値は実測に基づき調整）。 */
+  _effectiveCullingMode(mesh) {
+    if (!mesh || !mesh.frustumCulled || !this._cullingPipeline) return "disabled";
+    switch (this.cullingMode) {
+      case "gpu":
+        return "gpu";
+      case "cpu":
+        return "cpu";
+      case "auto":
+        return mesh.count >= AUTO_GPU_THRESHOLD ? "gpu" : mesh.count >= AUTO_CPU_THRESHOLD ? "cpu" : "disabled";
+      default:
+        return "disabled";
+    }
+  }
+  _ensureInstancedCulling(ig) {
+    if (ig.cull && ig.cull.capacity >= ig.capacity) return ig.cull;
+    if (ig.cull) this._freeInstancedCulling(ig);
+    if (!this._cullingPipeline) return null;
+    const device = this.device, cap = ig.capacity, UU = U3();
+    const maxStorage = device.limits.maxStorageBufferBindingSize || 0;
+    if (maxStorage && cap * 64 > maxStorage) return null;
+    const mk = (size, usage, label) => device.createBuffer({ size, usage, label });
+    const outMatrix = mk(cap * 64, UU.VERTEX | UU.STORAGE | UU.COPY_DST, "cull-matrix");
+    const outColor = mk(cap * 16, UU.VERTEX | UU.STORAGE | UU.COPY_DST, "cull-color");
+    const args = mk(20, UU.INDIRECT | UU.STORAGE | UU.COPY_DST | UU.COPY_SRC, "cull-args");
+    const visibility = mk(cap * 4, UU.STORAGE | UU.COPY_DST | UU.COPY_SRC, "cull-visibility");
+    const stats = mk(32, UU.STORAGE | UU.COPY_DST | UU.COPY_SRC, "cull-stats");
+    const params = mk(288, UU.UNIFORM | UU.COPY_DST | UU.COPY_SRC, "cull-params");
+    let querySet = null, resolveBuffer = null;
+    if (device.features && device.features.has("timestamp-query")) {
+      querySet = device.createQuerySet({ type: "timestamp", count: 2 });
+      resolveBuffer = mk(16, (UU.QUERY_RESOLVE || 512) | UU.COPY_SRC, "cull-timestamps");
+    }
+    ig.cull = {
+      capacity: cap,
+      outMatrix,
+      outColor,
+      args,
+      visibility,
+      stats,
+      params,
+      bindGroup: null,
+      hzbView: null,
+      querySet,
+      resolveBuffer,
+      cpuMatrices: new Float32Array(cap * 16),
+      cpuColors: new Float32Array(cap * 4),
+      lastVisible: null,
+      lastGpuMs: null
+    };
+    return ig.cull;
+  }
+  /** HZB の view は Resize で変わるため、BindGroup は変わったときだけ作り直す。 */
+  _syncInstancedCullingBindGroup(ig, c) {
+    const view = this._hzb && this.occlusionMode === "gpu" ? this._hzb.fullView : this._hzbPlaceholder.view;
+    if (c.bindGroup && c.hzbView === view) return c.bindGroup;
+    if (c.bindGroup) c.bindGroup.dispose();
+    c.hzbView = view;
+    c.bindGroup = this._cullingPipeline.createBindGroup([
+      { binding: 0, resource: c.params },
+      { binding: 1, resource: ig.matrix },
+      { binding: 2, resource: ig.color },
+      { binding: 3, resource: c.outMatrix },
+      { binding: 4, resource: c.outColor },
+      { binding: 5, resource: c.args },
+      { binding: 6, resource: c.visibility },
+      { binding: 7, resource: c.stats },
+      { binding: 8, resource: view }
+    ]);
+    return c.bindGroup;
+  }
+  /** occlusion 無効時にも binding 8 が必要なので 1x1 の「far」テクスチャを用意する。 */
+  _ensureHZBPlaceholder() {
+    if (this._hzbPlaceholder) return this._hzbPlaceholder;
+    const texture = this.device.createTexture({ size: [1, 1], format: "r32float", usage: TEX().TEXTURE_BINDING | TEX().COPY_DST, label: "hzb-placeholder" });
+    this.device.queue.writeTexture({ texture }, new Float32Array([1]), { bytesPerRow: 4 }, { width: 1, height: 1 });
+    this._hzbPlaceholder = { texture, view: texture.createView() };
+    return this._hzbPlaceholder;
+  }
+  _freeInstancedCulling(ig) {
+    const c = ig && ig.cull;
+    if (!c) return;
+    if (c.bindGroup) c.bindGroup.dispose();
+    for (const b of [c.outMatrix, c.outColor, c.args, c.visibility, c.stats, c.params, c.resolveBuffer]) if (b) b.destroy();
+    if (c.querySet) c.querySet.destroy();
+    ig.cull = null;
+  }
+  _encodeInstancedCulling(encoder, mesh, ig, camera, flags = 3) {
+    const c = this._ensureInstancedCulling(ig);
+    if (!c) return null;
+    this._ensureHZBPlaceholder();
+    const bindGroup = this._syncInstancedCullingBindGroup(ig, c);
+    const g = this._geometry(mesh.geometry);
+    const ab = new ArrayBuffer(288), f = new Float32Array(ab), u = new Uint32Array(ab);
+    frustumPlaneArray(camera.viewProjection, f.subarray(0, 24));
+    f[24] = mesh.geometry.bounds.center[0];
+    f[25] = mesh.geometry.bounds.center[1];
+    f[26] = mesh.geometry.bounds.center[2];
+    f[27] = mesh.geometry.bounds.radius;
+    u[28] = mesh.count;
+    u[29] = 0;
+    u[30] = 0;
+    u[31] = 0;
+    for (let k = 0; k < 16; k++) f[32 + k] = mesh._world[k];
+    for (let k = 0; k < 16; k++) f[48 + k] = camera.viewProjection[k];
+    const h = this._hzb;
+    f[64] = h ? h.levels[0].width : 1;
+    f[65] = h ? h.levels[0].height : 1;
+    f[66] = h ? h.mipCount : 1;
+    f[67] = h && flags & 1 ? 1 : 0;
+    f[68] = 5e-4;
+    f[69] = 0.5;
+    f[70] = 0.4;
+    f[71] = flags;
+    this.device.queue.writeBuffer(c.params, 0, ab);
+    this.device.queue.writeBuffer(c.args, 0, new Uint32Array([g.index ? g.indexCount : g.vertexCount, 0, 0, 0, 0]));
+    this.device.queue.writeBuffer(c.stats, 0, new Uint32Array([0, 0, 0, mesh.count]));
+    const timing = this.cullingTiming && !!c.querySet;
+    const pass = encoder.beginComputePass(timing ? { timestampWrites: { querySet: c.querySet, beginningOfPassWriteIndex: 0, endOfPassWriteIndex: 1 } } : {});
+    pass.setPipeline(this._cullingPipeline.handle);
+    pass.setBindGroup(0, bindGroup.handle);
+    pass.dispatchWorkgroups(Math.ceil(mesh.count / CULL_WORKGROUP_SIZE), 1, 1);
+    pass.end();
+    if (timing) encoder.resolveQuerySet(c.querySet, 0, 2, c.resolveBuffer, 0);
+    return c;
+  }
+  /** RenderPass の前に GPU / CPU カリングを準備し、メッシュごとの描画計画を返す。 */
+  _prepareInstancedCulling(encoder, list, camera) {
+    const plan = /* @__PURE__ */ new Map();
+    if (!this._cullingPipeline) return plan;
+    const occlusionAvailable = this.occlusionMode === "gpu" && this._occlusionAllowed(camera);
+    for (const m of list) {
+      if (!m.count || m.geometry.mode !== "triangles") continue;
+      const mode = this._effectiveCullingMode(m);
+      const frustumOn = this.frustumCullingEnabled && !!m.frustumCulled;
+      const occlusionOn = occlusionAvailable && !!m.frustumCulled;
+      if (mode === "cpu" && frustumOn) {
+        const ig2 = this._instanced(m);
+        const c2 = this._ensureInstancedCulling(ig2);
+        if (!c2) continue;
+        const visible = cullInstancesCPU({
+          matrices: m.matrices,
+          colors: m.colors,
+          count: m.count,
+          world: m._world,
+          localCenter: m.geometry.bounds.center,
+          localRadius: m.geometry.bounds.radius,
+          frustum: this.frustum,
+          outMatrices: c2.cpuMatrices,
+          outColors: c2.cpuColors
+        });
+        this.device.queue.writeBuffer(c2.outMatrix, 0, c2.cpuMatrices.subarray(0, visible * 16));
+        this.device.queue.writeBuffer(c2.outColor, 0, c2.cpuColors.subarray(0, visible * 4));
+        plan.set(m, { mode: "cpu", cull: c2, visible });
+        continue;
+      }
+      if (mode !== "gpu" && mode !== "auto" && !occlusionOn) continue;
+      const flags = (frustumOn ? 2 : 0) | (occlusionOn ? 1 : 0);
+      if (!flags) continue;
+      const ig = this._instanced(m);
+      const c = this._encodeInstancedCulling(encoder, m, ig, camera, flags);
+      if (c) plan.set(m, { mode: "gpu", cull: c });
+    }
+    return plan;
+  }
+  /** GPU カリング結果（args の instanceCount と timestamp）を読み戻す。描画経路では呼ばない。 */
+  async readInstancedCullingStats(mesh) {
+    const ig = mesh && mesh._gpu ? mesh._gpu.get(this) : null;
+    const c = ig && ig.cull;
+    if (!c) return null;
+    const device = this.device, withTiming = this.cullingTiming && !!c.querySet, size = 32 + (withTiming ? 16 : 0);
+    const staging = device.createBuffer({ size, usage: U3().MAP_READ | U3().COPY_DST, label: "cull-readback" });
+    try {
+      const encoder = device.createCommandEncoder({ label: "cull-readback" });
+      encoder.copyBufferToBuffer(c.args, 0, staging, 0, 16);
+      encoder.copyBufferToBuffer(c.stats, 0, staging, 16, 16);
+      if (withTiming) encoder.copyBufferToBuffer(c.resolveBuffer, 0, staging, 32, 16);
+      device.queue.submit([encoder.finish()]);
+      await staging.mapAsync(typeof GPUMapMode !== "undefined" ? GPUMapMode.READ : 1);
+      const all = new Uint8Array(staging.getMappedRange());
+      const u = new Uint32Array(all.buffer, 0, 8);
+      let gpuMs = null;
+      if (withTiming) {
+        const t = new BigUint64Array(all.buffer, 32, 2);
+        if (t[1] > t[0]) gpuMs = Number(t[1] - t[0]) / 1e6;
+      }
+      const visible = u[1];
+      c.lastVisible = visible;
+      c.lastGpuMs = gpuMs;
+      return { total: mesh.count, visible, culled: u[5], occluded: u[6], gpuTimeMs: gpuMs };
+    } catch (e) {
+      if (e && e.name === "AbortError") return null;
+      throw e;
+    } finally {
+      if (staging) {
+        try {
+          staging.unmap();
+        } catch (_) {
+        }
+        try {
+          staging.destroy();
+        } catch (_) {
+        }
+      }
+    }
   }
   /* ================================================================ パイプライン */
   _shaderModule(flags) {
@@ -4794,12 +10041,12 @@ var WebGPUBackend = class extends RendererBackend {
     this.device.queue.writeBuffer(this._frameUBO, 0, d);
   }
   render(scene, camera, ctx = {}) {
-    if (this.disposed) throw new MassiveEngineError("\u30EC\u30F3\u30C0\u30E9\u306F\u7834\u68C4\u6E08\u307F\u3067\u3059\u3002", "E_DISPOSED");
+    if (this.disposed) throw new MassiveEngineError2("\u30EC\u30F3\u30C0\u30E9\u306F\u7834\u68C4\u6E08\u307F\u3067\u3059\u3002", "E_DISPOSED");
     if (!this.ready || this.lost) return false;
     const W = this.canvas.width, H = this.canvas.height;
     if (!(W > 0 && H > 0)) return false;
     const st = this.stats;
-    for (const k of Object.keys(st)) if (typeof st[k] === "number" && k !== "pipelines" && k !== "bindGroups" && k !== "programs") st[k] = 0;
+    for (const k of Object.keys(st)) if (typeof st[k] === "number" && k !== "pipelines" && k !== "bindGroups" && k !== "programs" && !k.startsWith("compute") && !k.startsWith("storage") && !k.startsWith("readback")) st[k] = 0;
     const t0 = now();
     scene.updateMatrices();
     camera.updateCamera(W / Math.max(1, H));
@@ -4856,19 +10103,25 @@ var WebGPUBackend = class extends RendererBackend {
     opaque.sort((a, b) => (a.renderOrder || 0) - (b.renderOrder || 0) || a.material.id - b.material.id || a.geometry.id - b.geometry.id);
     transp.sort((a, b) => (a.renderOrder || 0) - (b.renderOrder || 0) || dist(b) - dist(a));
     const total = opaque.length + transp.length;
-    this._ensureObjectCapacity(Math.max(1, total));
-    let encoder, pass, swap;
+    const gpuGroupReserve = this._gpuDriven && this._gpuDriven.scene ? this._gpuDriven.scene.groupCount : 0;
+    this._ensureObjectCapacity(Math.max(1, total + gpuGroupReserve));
+    let encoder, pass, swap, cullPlan = /* @__PURE__ */ new Map(), skinPlan = /* @__PURE__ */ new Map(), meshletPlan = /* @__PURE__ */ new Map();
     try {
       encoder = this.device.createCommandEncoder({ label: "massive-frame" });
       swap = this.context.getCurrentTexture();
       this._ensureDepth(W, H);
       this._ensureColorTarget(W, H);
+      if (this._hzb) this._ensureHZB(W, H);
+      skinPlan = this._prepareSkinning(encoder, opaque.concat(transp));
+      meshletPlan = this._prepareMeshlets(encoder, opaque.concat(transp), camera);
+      this._prepareGPUDriven(encoder, camera);
+      cullPlan = this._prepareInstancedCulling(encoder, lists.instanced, camera);
       pass = encoder.beginRenderPass({
         colorAttachments: [{ view: this._colorView, clearValue: { r: scene.background[0], g: scene.background[1], b: scene.background[2], a: 1 }, loadOp: "clear", storeOp: "store" }],
         depthStencilAttachment: { view: this._depthView, depthClearValue: 1, depthLoadOp: "clear", depthStoreOp: "store" }
       });
     } catch (e) {
-      throw new MassiveEngineError("WebGPU \u306E\u30EC\u30F3\u30C0\u30FC\u30D1\u30B9\u958B\u59CB\u306B\u5931\u6557: " + (e && e.message ? e.message : e), "E_WEBGPU_RENDER", e);
+      throw new MassiveEngineError2("WebGPU \u306E\u30EC\u30F3\u30C0\u30FC\u30D1\u30B9\u958B\u59CB\u306B\u5931\u6557: " + (e && e.message ? e.message : e), "E_WEBGPU_RENDER", e);
     }
     this._writeFrame(camera, scene, dirs, pts, ambient, ctx.time || 0);
     pass.setBindGroup(0, this._frameBG);
@@ -4876,6 +10129,24 @@ var WebGPUBackend = class extends RendererBackend {
     const draw = (o, transparent) => {
       const mat = o.material, instanced = o.type === "InstancedMesh";
       const g = this._geometry(o.geometry);
+      const mp = !instanced ? meshletPlan.get(o) : null;
+      if (mp) {
+        const rs = this._meshletRenderState(mp.entry, o, g, mat, transparent);
+        pass.setPipeline(rs.pipeline);
+        pass.setBindGroup(0, this._frameBG);
+        pass.setBindGroup(1, this._objectBG, [slot * this._objectStride]);
+        pass.setBindGroup(2, this._textureBindGroup(mat.map));
+        pass.setBindGroup(3, rs.bindGroup);
+        if (mp.mode === "gpu") pass.drawIndirect(mp.entry.visibility.args.handle, 0);
+        else pass.draw(mp.entry.hierarchy.maxTrianglesPerMeshlet * 3, mp.visible);
+        this._writeObject(o, slot);
+        slot++;
+        st.drawCalls++;
+        st.meshletDraws++;
+        if (mp.mode === "gpu") st.indirectDraws++;
+        else st.instances += mp.visible;
+        return;
+      }
       const flags = { instanced, uv: !!g.uv, vcolor: !!(mat.vertexColors && g.color) };
       const entry = this._pipeline(flags, { blend: transparent ? mat.blending === "additive" ? "additive" : "alpha" : "none", doubleSided: mat.doubleSided, depthWrite: mat.depthWrite, depthTest: mat.depthTest });
       pass.setPipeline(entry.pipeline);
@@ -4885,33 +10156,72 @@ var WebGPUBackend = class extends RendererBackend {
       pass.setVertexBuffer(entry.slots.normal, g.normal);
       if (flags.uv) pass.setVertexBuffer(entry.slots.uv, g.uv);
       if (flags.vcolor) pass.setVertexBuffer(entry.slots.color, g.color);
+      const plan = instanced ? cullPlan.get(o) : null;
       if (instanced) {
-        const ig = this._instanced(o);
-        pass.setVertexBuffer(entry.slots.matrix, ig.matrix);
-        pass.setVertexBuffer(entry.slots.instColor, ig.color);
+        const src = plan ? plan.cull : this._instanced(o);
+        pass.setVertexBuffer(entry.slots.matrix, plan ? src.outMatrix : src.matrix);
+        pass.setVertexBuffer(entry.slots.instColor, plan ? src.outColor : src.color);
       }
+      const skin = !instanced ? skinPlan.get(o) : null;
+      if (skin) {
+        skin.integration.apply(pass, entry.slots);
+        st.skinnedMeshes++;
+        st.skinningDispatches++;
+      }
+      let drawn = instanced ? o.count : 1;
       if (g.index) {
         pass.setIndexBuffer(g.index, g.indexFormat);
-        if (instanced) pass.drawIndexed(g.indexCount, o.count);
-        else pass.drawIndexed(g.indexCount);
-      } else if (instanced) pass.draw(g.vertexCount, o.count);
-      else pass.draw(g.vertexCount);
+        if (instanced && plan && plan.mode === "gpu") {
+          pass.drawIndexedIndirect(plan.cull.args, 0);
+          drawn = -1;
+        } else if (instanced) {
+          const n = plan ? plan.visible : o.count;
+          pass.drawIndexed(g.indexCount, n);
+          drawn = n;
+        } else pass.drawIndexed(g.indexCount);
+      } else if (instanced && plan && plan.mode === "gpu") {
+        pass.drawIndirect(plan.cull.args, 0);
+        drawn = -1;
+      } else if (instanced) {
+        const n = plan ? plan.visible : o.count;
+        pass.draw(g.vertexCount, n);
+        drawn = n;
+      } else pass.draw(g.vertexCount);
       this._writeObject(o, slot);
       slot++;
       st.drawCalls++;
-      st.triangles += g.triangleCount * (instanced ? o.count : 1);
-      st.vertices += g.vertexCount * (instanced ? o.count : 1);
-      if (instanced) st.instances += o.count;
+      if (instanced) {
+        if (drawn < 0) {
+          st.indirectDraws++;
+          st.gpuCulledMeshes++;
+        } else {
+          st.instances += drawn;
+          st.triangles += g.triangleCount * drawn;
+          st.vertices += g.vertexCount * drawn;
+          if (plan) st.culledInstances += o.count - drawn;
+        }
+      } else {
+        st.triangles += g.triangleCount;
+        st.vertices += g.vertexCount;
+      }
     };
     for (const o of opaque) draw(o, false);
     for (const o of transp) draw(o, true);
+    for (const sys of this._particleSystems) {
+      if (!sys.visible || sys.disposed) continue;
+      st.drawCalls += sys._encodeRender(pass, camera);
+      st.particleSystems = (st.particleSystems || 0) + 1;
+      st.particleInstances = (st.particleInstances || 0) + sys.capacity;
+    }
+    const gpuDrivenGroups = this._encodeGPUDrivenDraws(pass, slot);
     pass.end();
+    if (this._hzbWanted()) this._buildHZB(encoder, camera);
     const blit = encoder.beginRenderPass({ colorAttachments: [{ view: swap.createView(), clearValue: { r: 0, g: 0, b: 0, a: 1 }, loadOp: "clear", storeOp: "store" }] });
     blit.setPipeline(this._blitPipeline);
     blit.setBindGroup(0, this._colorBindGroup);
     blit.draw(3);
     blit.end();
-    const used = slot;
+    const used = slot + gpuDrivenGroups;
     if (used > 0) this.device.queue.writeBuffer(this._objectUBO, 0, this._objectData.subarray(0, used * (this._objectStride / 4)));
     this.device.queue.submit([encoder.finish()]);
     st.programs = this._shaderModules.size;
@@ -4951,14 +10261,14 @@ var WebGPUBackend = class extends RendererBackend {
   }
   /* ================================================================ 読み戻し */
   readPixels() {
-    throw new MassiveEngineError("WebGPU \u306E\u8AAD\u307F\u623B\u3057\u306F\u975E\u540C\u671F\u3067\u3059\u3002readPixelsAsync() \u3092\u4F7F\u3063\u3066\u304F\u3060\u3055\u3044\u3002", "E_BACKEND_UNSUPPORTED");
+    throw new MassiveEngineError2("WebGPU \u306E\u8AAD\u307F\u623B\u3057\u306F\u975E\u540C\u671F\u3067\u3059\u3002readPixelsAsync() \u3092\u4F7F\u3063\u3066\u304F\u3060\u3055\u3044\u3002", "E_BACKEND_UNSUPPORTED");
   }
   async readPixelsAsync(x = 0, y = 0, w = this.canvas.width, h = this.canvas.height) {
-    if (!this.ready || this.lost) throw new MassiveEngineError("WebGPU \u30D0\u30C3\u30AF\u30A8\u30F3\u30C9\u304C\u5229\u7528\u3067\u304D\u307E\u305B\u3093\u3002", "E_BACKEND_NOT_READY");
+    if (!this.ready || this.lost) throw new MassiveEngineError2("WebGPU \u30D0\u30C3\u30AF\u30A8\u30F3\u30C9\u304C\u5229\u7528\u3067\u304D\u307E\u305B\u3093\u3002", "E_BACKEND_NOT_READY");
     const tex = this._colorTexture;
-    if (!tex) throw new MassiveEngineError("\u63CF\u753B\u3057\u3066\u304B\u3089 captureAsync() \u3092\u547C\u3093\u3067\u304F\u3060\u3055\u3044\u3002", "E_BACKEND_STATE");
+    if (!tex) throw new MassiveEngineError2("\u63CF\u753B\u3057\u3066\u304B\u3089 captureAsync() \u3092\u547C\u3093\u3067\u304F\u3060\u3055\u3044\u3002", "E_BACKEND_STATE");
     const bytesPerRow = Math.ceil(w * 4 / 256) * 256;
-    const buffer = this.device.createBuffer({ size: bytesPerRow * h, usage: U().COPY_DST | U().MAP_READ });
+    const buffer = this.device.createBuffer({ size: bytesPerRow * h, usage: U3().COPY_DST | U3().MAP_READ });
     const encoder = this.device.createCommandEncoder({ label: "readback" });
     encoder.copyTextureToBuffer({ texture: tex, origin: { x, y } }, { buffer, bytesPerRow }, { width: w, height: h });
     this.device.queue.submit([encoder.finish()]);
@@ -4973,6 +10283,291 @@ var WebGPUBackend = class extends RendererBackend {
       out[i + 2] = t;
     }
     return out;
+  }
+  /* ================================================================ GPU Skinning 接続（P3-D） */
+  _registerSkinning(system) {
+    if (!system || typeof system._encodeCompute !== "function") throw new TypeError("_registerSkinning: _encodeCompute \u3092\u6301\u3064\u30B7\u30B9\u30C6\u30E0\u304C\u5FC5\u8981\u3067\u3059\u3002");
+    this._skinningSystems.add(system);
+    return system;
+  }
+  _unregisterSkinning(system) {
+    return this._skinningSystems.delete(system);
+  }
+  get skinningSystemCount() {
+    return this._skinningSystems.size;
+  }
+  /** RenderPass の前に GPU Skinning の Compute をエンコードし、mesh → system の計画を返す。 */
+  _prepareSkinning(encoder, objects) {
+    const plan = /* @__PURE__ */ new Map();
+    if (!this._skinningSystems.size) return plan;
+    const drawable = new Set(objects);
+    for (const sys of this._skinningSystems) {
+      if (sys.disposed || sys.effectiveMode !== "gpu" || !drawable.has(sys.mesh)) continue;
+      if (sys._encodeCompute(encoder, this)) plan.set(sys.mesh, sys);
+    }
+    return plan;
+  }
+  /* ================================================================ GPU Particle 接続（P3-B） */
+  /** GPU Particle System を描画対象として登録する（システム側が呼ぶ）。 */
+  _registerParticleSystem(system) {
+    if (!system || typeof system._encodeRender !== "function") throw new TypeError("_registerParticleSystem: _encodeRender \u3092\u6301\u3064\u30B7\u30B9\u30C6\u30E0\u304C\u5FC5\u8981\u3067\u3059\u3002");
+    this._particleSystems.add(system);
+    return system;
+  }
+  _unregisterParticleSystem(system) {
+    return this._particleSystems.delete(system);
+  }
+  get particleSystemCount() {
+    return this._particleSystems.size;
+  }
+  /* ================================================================ GPU Compute（P3-A） */
+  _computeLimits() {
+    const L = this.device.limits || {};
+    return {
+      maxX: L.maxComputeWorkgroupSizeX || 256,
+      maxY: L.maxComputeWorkgroupSizeY || 256,
+      maxZ: L.maxComputeWorkgroupSizeZ || 64,
+      maxInvocations: L.maxComputeInvocationsPerWorkgroup || 256,
+      maxWorkgroups: L.maxComputeWorkgroupsPerDimension || 65535,
+      maxStorageBinding: L.maxStorageBufferBindingSize || 134217728,
+      storageAlignment: L.minStorageBufferOffsetAlignment || 256,
+      maxBindGroups: L.maxBindGroups || 4,
+      maxBufferSize: L.maxBufferSize || 0
+    };
+  }
+  _validateWorkgroupSize(size) {
+    const l = this._computeLimits();
+    if (!size.every((n) => Number.isInteger(n) && n >= 1)) throw new MassiveEngineError2("workgroupSize \u306F 1 \u4EE5\u4E0A\u306E\u6574\u6570 [x, y, z] \u304C\u5FC5\u8981\u3067\u3059: " + size.join("x"), "E_COMPUTE_PIPELINE");
+    if (size[0] > l.maxX || size[1] > l.maxY || size[2] > l.maxZ) throw new MassiveEngineError2("workgroupSize " + size.join("x") + " \u306F GPU \u306E\u4E0A\u9650 (" + l.maxX + "x" + l.maxY + "x" + l.maxZ + ") \u3092\u8D85\u3048\u3066\u3044\u307E\u3059\u3002", "E_COMPUTE_PIPELINE");
+    const invocations = size[0] * size[1] * size[2];
+    if (invocations > l.maxInvocations) throw new MassiveEngineError2("workgroupSize " + size.join("x") + " = " + invocations + " invocations \u306F GPU \u306E\u4E0A\u9650 (" + l.maxInvocations + ") \u3092\u8D85\u3048\u3066\u3044\u307E\u3059\u3002", "E_COMPUTE_PIPELINE");
+  }
+  _refreshStorageStats() {
+    let bytes = 0, count = 0;
+    for (const b of this._storageBuffers) if (!b.disposed) {
+      count++;
+      bytes += b.size;
+    }
+    this.stats.storageBuffers = count;
+    this.stats.storageBytes = bytes;
+  }
+  _releaseStorageBuffer(storage) {
+    if (this._storageBuffers.delete(storage)) this._refreshStorageStats();
+  }
+  /** 既存 createBuffer({usage:'storage'}) を包んだ StorageBuffer を作る（二重実装しない）。 */
+  createStorageBuffer({ data = null, size = 0, readOnly = false, label = "" } = {}) {
+    this._checkAlive();
+    if (data && data.byteLength % 4 !== 0) throw new RangeError("createStorageBuffer: data \u306E byteLength \u306F 4 \u306E\u500D\u6570\u304C\u5FC5\u8981\u3067\u3059\u3002");
+    const bytes = align4(data ? data.byteLength : size);
+    if (!(bytes > 0)) throw new RangeError("createStorageBuffer: data \u304B size \u304C\u5FC5\u8981\u3067\u3059\u3002");
+    const resource = this.createBuffer({ data, size: bytes, usage: ["storage", "copy-dst", "copy-src"], label: label || "storage-buffer" });
+    const storage = new StorageBuffer(this, resource, { readOnly, label });
+    this._storageBuffers.add(storage);
+    this._refreshStorageStats();
+    return storage;
+  }
+  writeStorageBuffer(storage, data, offset = 0) {
+    this._checkAlive();
+    if (!storage || storage.disposed) throw new MassiveEngineError2("StorageBuffer \u306F\u7834\u68C4\u6E08\u307F\u3067\u3059\u3002", "E_DISPOSED");
+    if (!data || data.byteLength === void 0) throw new TypeError("writeStorageBuffer: ArrayBuffer / TypedArray \u304C\u5FC5\u8981\u3067\u3059\u3002");
+    const bytes = data.byteLength;
+    if (!(bytes > 0) || bytes % 4 !== 0) throw new RangeError("writeStorageBuffer: \u66F8\u304D\u8FBC\u307F\u30B5\u30A4\u30BA\u306F 4 \u306E\u500D\u6570\u3067\u3042\u308B\u5FC5\u8981\u304C\u3042\u308A\u307E\u3059\u3002");
+    if (!Number.isInteger(offset) || offset < 0 || offset % 4 !== 0) throw new RangeError("writeStorageBuffer: offset \u306F 4 \u306E\u500D\u6570\u3067\u3042\u308B\u5FC5\u8981\u304C\u3042\u308A\u307E\u3059\u3002");
+    if (offset + bytes > storage.size) throw new MassiveEngineError2("writeStorageBuffer: \u66F8\u304D\u8FBC\u307F\u7BC4\u56F2 (" + (offset + bytes) + ") \u304C\u30D0\u30C3\u30D5\u30A1\u30B5\u30A4\u30BA (" + storage.size + ") \u3092\u8D85\u3048\u3066\u3044\u307E\u3059\u3002", "E_BUFFER_LIMIT");
+    this.device.queue.writeBuffer(storage.handle, offset, data);
+    this.stats.computeUploadBytes += bytes;
+    return storage;
+  }
+  async _mapRead(buffer) {
+    let lostInfo = null;
+    const lost = this.device.lost.then((info) => {
+      lostInfo = info;
+    });
+    try {
+      await Promise.race([buffer.mapAsync(typeof GPUMapMode !== "undefined" ? GPUMapMode.READ : 1), lost]);
+    } catch (e) {
+      if (lostInfo || this.lost || e && e.name === "AbortError") throw new MassiveEngineError2("WebGPU \u30C7\u30D0\u30A4\u30B9\u304C\u5931\u308F\u308C\u305F\u305F\u3081\u8AAD\u307F\u623B\u3057\u3067\u304D\u307E\u305B\u3093\u3002", "E_DEVICE_LOST");
+      throw new MassiveEngineError2("\u30D0\u30C3\u30D5\u30A1\u306E mapAsync \u306B\u5931\u6557: " + (e && e.message ? e.message : e), "E_BUFFER_MAP", e);
+    }
+    if (lostInfo || this.lost) throw new MassiveEngineError2("WebGPU \u30C7\u30D0\u30A4\u30B9\u304C\u5931\u308F\u308C\u305F\u305F\u3081\u8AAD\u307F\u623B\u3057\u3067\u304D\u307E\u305B\u3093\u3002", "E_DEVICE_LOST");
+  }
+  async readStorageBuffer(storage, { offset = 0, size = 0 } = {}) {
+    this._checkAlive();
+    if (!storage || storage.disposed) throw new MassiveEngineError2("StorageBuffer \u306F\u7834\u68C4\u6E08\u307F\u3067\u3059\u3002", "E_DISPOSED");
+    const total = size || storage.size - offset;
+    if (!Number.isInteger(offset) || offset < 0 || offset % 4 !== 0) throw new RangeError("readStorageBuffer: offset \u306F 4 \u306E\u500D\u6570\u3067\u3042\u308B\u5FC5\u8981\u304C\u3042\u308A\u307E\u3059\u3002");
+    if (!Number.isInteger(total) || total <= 0 || total % 4 !== 0) throw new RangeError("readStorageBuffer: \u8AAD\u307F\u623B\u3057\u30B5\u30A4\u30BA\u306F 4 \u306E\u500D\u6570\u306E\u6B63\u6570\u3067\u3042\u308B\u5FC5\u8981\u304C\u3042\u308A\u307E\u3059\u3002");
+    if (offset + total > storage.size) throw new MassiveEngineError2("readStorageBuffer: \u8AAD\u307F\u623B\u3057\u7BC4\u56F2\u304C\u30D0\u30C3\u30D5\u30A1\u30B5\u30A4\u30BA\u3092\u8D85\u3048\u3066\u3044\u307E\u3059\u3002", "E_BUFFER_LIMIT");
+    const staging = this.device.createBuffer({ size: total, usage: U3().MAP_READ | U3().COPY_DST, label: "compute-readback" });
+    try {
+      const encoder = this.device.createCommandEncoder({ label: "compute-readback" });
+      encoder.copyBufferToBuffer(storage.handle, offset, staging, 0, total);
+      this.device.queue.submit([encoder.finish()]);
+      await this._mapRead(staging);
+      const out = new Uint8Array(staging.getMappedRange()).slice();
+      staging.unmap();
+      this.stats.readbacks++;
+      this.stats.readbackBytes += total;
+      return out;
+    } finally {
+      try {
+        staging.destroy();
+      } catch (_) {
+      }
+    }
+  }
+  copyStorageBuffer(src, dst, { size = 0, srcOffset = 0, dstOffset = 0 } = {}) {
+    this._checkAlive();
+    if (!src || src.disposed) throw new MassiveEngineError2("\u30B3\u30D4\u30FC\u5143 StorageBuffer \u306F\u7834\u68C4\u6E08\u307F\u3067\u3059\u3002", "E_DISPOSED");
+    if (!dst || dst.disposed) throw new MassiveEngineError2("\u30B3\u30D4\u30FC\u5148 StorageBuffer \u306F\u7834\u68C4\u6E08\u307F\u3067\u3059\u3002", "E_DISPOSED");
+    if (dst.readOnly) throw new MassiveEngineError2("read-only StorageBuffer \u3078\u306F\u30B3\u30D4\u30FC\u3067\u304D\u307E\u305B\u3093\u3002", "E_BUFFER_STATE");
+    const total = size || Math.min(src.size - srcOffset, dst.size - dstOffset);
+    if (!Number.isInteger(srcOffset) || srcOffset < 0 || srcOffset % 4 !== 0) throw new RangeError("copyStorageBuffer: srcOffset \u306F 4 \u306E\u500D\u6570\u3067\u3042\u308B\u5FC5\u8981\u304C\u3042\u308A\u307E\u3059\u3002");
+    if (!Number.isInteger(dstOffset) || dstOffset < 0 || dstOffset % 4 !== 0) throw new RangeError("copyStorageBuffer: dstOffset \u306F 4 \u306E\u500D\u6570\u3067\u3042\u308B\u5FC5\u8981\u304C\u3042\u308A\u307E\u3059\u3002");
+    if (!Number.isInteger(total) || total <= 0 || total % 4 !== 0) throw new RangeError("copyStorageBuffer: \u30B3\u30D4\u30FC\u30B5\u30A4\u30BA\u306F 4 \u306E\u500D\u6570\u306E\u6B63\u6570\u3067\u3042\u308B\u5FC5\u8981\u304C\u3042\u308A\u307E\u3059\u3002");
+    if (srcOffset + total > src.size || dstOffset + total > dst.size) throw new MassiveEngineError2("copyStorageBuffer: \u30B3\u30D4\u30FC\u7BC4\u56F2\u304C\u30D0\u30C3\u30D5\u30A1\u30B5\u30A4\u30BA\u3092\u8D85\u3048\u3066\u3044\u307E\u3059\u3002", "E_BUFFER_LIMIT");
+    const encoder = this.device.createCommandEncoder({ label: "compute-copy" });
+    encoder.copyBufferToBuffer(src.handle, srcOffset, dst.handle, dstOffset, total);
+    this.device.queue.submit([encoder.finish()]);
+    return dst;
+  }
+  resizeStorageBuffer(storage, newSize) {
+    this._checkAlive();
+    if (!storage || storage.disposed) throw new MassiveEngineError2("StorageBuffer \u306F\u7834\u68C4\u6E08\u307F\u3067\u3059\u3002", "E_DISPOSED");
+    if (!Number.isInteger(newSize) || newSize <= 0 || newSize % 4 !== 0) throw new RangeError("resizeStorageBuffer: newSize \u306F 4 \u306E\u500D\u6570\u306E\u6B63\u6570\u3067\u3042\u308B\u5FC5\u8981\u304C\u3042\u308A\u307E\u3059\u3002");
+    const l = this._computeLimits();
+    if (l.maxBufferSize && newSize > l.maxBufferSize) throw new MassiveEngineError2("resizeStorageBuffer: " + newSize + " bytes \u306F maxBufferSize (" + l.maxBufferSize + ") \u3092\u8D85\u3048\u3066\u3044\u307E\u3059\u3002", "E_BUFFER_LIMIT");
+    if (newSize === storage.size) return storage;
+    const old = storage.resource;
+    const resource = this.createBuffer({ size: newSize, usage: ["storage", "copy-dst", "copy-src"], label: (storage.label || "storage") + ":resize" });
+    const copySize = Math.min(old.bytes, newSize);
+    const encoder = this.device.createCommandEncoder({ label: "compute-resize" });
+    encoder.copyBufferToBuffer(old.handle, 0, resource.handle, 0, copySize);
+    this.device.queue.submit([encoder.finish()]);
+    storage.resource = resource;
+    old.dispose();
+    this._refreshStorageStats();
+    return storage;
+  }
+  async createComputePipeline({ code, entryPoint = COMPUTE_DEFAULT_ENTRY_POINT, workgroupSize = null, label = "", constants = null } = {}) {
+    this._checkAlive();
+    validateComputeDescriptor({ code, entryPoint });
+    const declared = parseWorkgroupSize(code);
+    const wg = normalizeWorkgroupSize(workgroupSize) || declared || COMPUTE_DEFAULT_WORKGROUP_SIZE.slice();
+    this._validateWorkgroupSize(wg);
+    const constantsKey = constants ? JSON.stringify(Object.keys(constants).sort().map((k) => [k, constants[k]])) : "";
+    const key = [hashString(code), code.length, entryPoint, wg.join("x"), constantsKey].join("|");
+    const cached = this._computePipelines.get(key);
+    if (cached && !cached.disposed) {
+      cached.refs++;
+      return new ComputePipeline(this, cached);
+    }
+    const module = this.device.createShaderModule({ code, label: label || "compute-shader" });
+    if (typeof module.getCompilationInfo === "function") {
+      const info = await module.getCompilationInfo();
+      const messages = Array.from(info.messages || [], (m) => ({ type: m.type, message: m.message, line: m.lineNum, column: m.linePos }));
+      const errors = messages.filter((m) => m.type === "error");
+      if (errors.length) throw new MassiveEngineError2("WGSL \u30B3\u30F3\u30D4\u30E5\u30FC\u30C8\u30B7\u30A7\u30FC\u30C0\u306E\u30B3\u30F3\u30D1\u30A4\u30EB\u30A8\u30E9\u30FC [" + (label || "compute") + "]: " + errors.map((m) => m.line + ":" + m.column + " " + m.message).join(" | "), "E_WGSL");
+    }
+    const desc = { layout: "auto", compute: { module, entryPoint } };
+    if (constants) desc.compute.constants = constants;
+    let handle;
+    try {
+      handle = this.device.createComputePipelineAsync ? await this.device.createComputePipelineAsync(desc) : this.device.createComputePipeline(desc);
+    } catch (e) {
+      if (e instanceof MassiveEngineError2) throw e;
+      throw new MassiveEngineError2("Compute pipeline \u306E\u4F5C\u6210\u306B\u5931\u6557: " + (e && e.message ? e.message : e), "E_COMPUTE_PIPELINE", e);
+    }
+    if (!handle) throw new MassiveEngineError2("Compute pipeline \u3092\u53D6\u5F97\u3067\u304D\u307E\u305B\u3093\u3067\u3057\u305F\u3002", "E_COMPUTE_PIPELINE");
+    const entry = new ComputePipelineEntry(this, key, handle, { layout: handle.getBindGroupLayout ? handle.getBindGroupLayout(0) : null, code, entryPoint, workgroupSize: wg, constants });
+    this._computePipelines.set(key, entry);
+    this.stats.computePipelines = this._computePipelines.size;
+    return new ComputePipeline(this, entry);
+  }
+  _releaseComputePipeline(entry) {
+    if (!entry || entry.disposed) return false;
+    entry.refs--;
+    if (entry.refs > 0) return false;
+    entry.disposed = true;
+    this._computePipelines.delete(entry.key);
+    this.stats.computePipelines = this._computePipelines.size;
+    return true;
+  }
+  createComputeBindGroup(pipeline, entries, { group = 0, label = "" } = {}) {
+    this._checkAlive();
+    if (!pipeline || pipeline.disposed || !pipeline.valid) throw new MassiveEngineError2("ComputePipeline \u304C\u7121\u52B9\u3067\u3059\u3002", "E_COMPUTE_PIPELINE");
+    if (pipeline.backend !== this) throw new MassiveEngineError2("ComputePipeline \u306F\u5225\u306E\u30D0\u30C3\u30AF\u30A8\u30F3\u30C9\u306E\u3082\u306E\u3067\u3059\u3002", "E_COMPUTE_PIPELINE");
+    const l = this._computeLimits();
+    if (!Number.isInteger(group) || group < 0 || group >= l.maxBindGroups) throw new MassiveEngineError2("createComputeBindGroup: group \u306F 0\u301C" + (l.maxBindGroups - 1) + " \u3067\u3059\u3002", "E_COMPUTE_BIND_GROUP");
+    if (!Array.isArray(entries) || !entries.length) throw new MassiveEngineError2("createComputeBindGroup: entries \u304C\u5FC5\u8981\u3067\u3059\u3002", "E_COMPUTE_BIND_GROUP");
+    const seen = /* @__PURE__ */ new Set(), out = [];
+    for (const e of entries) {
+      if (!e || !Number.isInteger(e.binding) || e.binding < 0) throw new MassiveEngineError2("createComputeBindGroup: binding \u306F 0 \u4EE5\u4E0A\u306E\u6574\u6570\u304C\u5FC5\u8981\u3067\u3059\u3002", "E_COMPUTE_BIND_GROUP");
+      if (seen.has(e.binding)) throw new MassiveEngineError2("createComputeBindGroup: binding " + e.binding + " \u304C\u91CD\u8907\u3057\u3066\u3044\u307E\u3059\u3002", "E_COMPUTE_BIND_GROUP");
+      seen.add(e.binding);
+      const res = e.resource || e.buffer;
+      if (!res) throw new MassiveEngineError2("createComputeBindGroup: binding " + e.binding + " \u306B resource \u304C\u3042\u308A\u307E\u305B\u3093\u3002", "E_COMPUTE_BIND_GROUP");
+      const wrapped = !!(res.resource && res.backend);
+      const resource = wrapped ? res.resource : res;
+      const bufferLike = wrapped || !!(resource && (resource.handle || resource.buffer || typeof resource.size === "number" || resource.bytes !== void 0));
+      if (!bufferLike) {
+        out.push({ binding: e.binding, resource: res });
+        continue;
+      }
+      const handle2 = wrapped ? res.handle : resource.handle || resource;
+      if (!handle2) throw new MassiveEngineError2("createComputeBindGroup: binding " + e.binding + " \u306E GPU \u30CF\u30F3\u30C9\u30EB\u304C\u3042\u308A\u307E\u305B\u3093\u3002", "E_COMPUTE_BIND_GROUP");
+      if (resource.disposed) throw new MassiveEngineError2("createComputeBindGroup: binding " + e.binding + " \u306E\u30D0\u30C3\u30D5\u30A1\u306F\u7834\u68C4\u6E08\u307F\u3067\u3059\u3002", "E_DISPOSED");
+      if (resource.lost) throw new MassiveEngineError2("createComputeBindGroup: binding " + e.binding + " \u306E\u30D0\u30C3\u30D5\u30A1\u306F\u30C7\u30D0\u30A4\u30B9\u30ED\u30B9\u30C8\u3067\u7121\u52B9\u3067\u3059\u3002", "E_DEVICE_LOST");
+      const capacity = wrapped ? res.size : resource.bytes !== void 0 ? resource.bytes : resource.size;
+      const offset = e.offset === void 0 ? 0 : e.offset;
+      if (!Number.isInteger(offset) || offset < 0 || offset % l.storageAlignment !== 0) throw new MassiveEngineError2("createComputeBindGroup: binding " + e.binding + " \u306E offset \u306F " + l.storageAlignment + " \u306E\u500D\u6570\u304C\u5FC5\u8981\u3067\u3059\u3002", "E_COMPUTE_BIND_GROUP");
+      const size = e.size === void 0 ? capacity !== void 0 ? capacity - offset : void 0 : e.size;
+      if (!Number.isInteger(size) || size <= 0 || size % 4 !== 0) throw new MassiveEngineError2("createComputeBindGroup: binding " + e.binding + " \u306E size \u306F 4 \u306E\u500D\u6570\u306E\u6B63\u6570\u304C\u5FC5\u8981\u3067\u3059\u3002", "E_COMPUTE_BIND_GROUP");
+      if (capacity !== void 0 && offset + size > capacity) throw new MassiveEngineError2("createComputeBindGroup: binding " + e.binding + " \u306E\u7BC4\u56F2\u304C\u30D0\u30C3\u30D5\u30A1\u30B5\u30A4\u30BA\u3092\u8D85\u3048\u3066\u3044\u307E\u3059\u3002", "E_BUFFER_LIMIT");
+      if (size > l.maxStorageBinding) throw new MassiveEngineError2("createComputeBindGroup: binding " + e.binding + " \u306E size " + size + " \u306F maxStorageBufferBindingSize (" + l.maxStorageBinding + ") \u3092\u8D85\u3048\u3066\u3044\u307E\u3059\u3002", "E_BUFFER_LIMIT");
+      out.push({ binding: e.binding, resource: { buffer: handle2, offset, size } });
+    }
+    let layout;
+    try {
+      layout = pipeline.handle.getBindGroupLayout ? pipeline.handle.getBindGroupLayout(group) : pipeline._entry.layout;
+    } catch (e) {
+      throw new MassiveEngineError2("createComputeBindGroup: group " + group + " \u306E\u30EC\u30A4\u30A2\u30A6\u30C8\u3092\u53D6\u5F97\u3067\u304D\u307E\u305B\u3093: " + (e && e.message ? e.message : e), "E_COMPUTE_BIND_GROUP", e);
+    }
+    if (!layout) throw new MassiveEngineError2("createComputeBindGroup: group " + group + " \u306E\u30EC\u30A4\u30A2\u30A6\u30C8\u304C\u3042\u308A\u307E\u305B\u3093\u3002", "E_COMPUTE_BIND_GROUP");
+    const handle = this.device.createBindGroup({ layout, entries: out, label: label || "compute-bind-group" });
+    return new ComputeBindGroup(pipeline, handle, { group, entries: out, label });
+  }
+  dispatchCompute(pipeline, { bindGroups = [], workgroups = [1, 1, 1] } = {}) {
+    this._checkAlive();
+    if (!pipeline || pipeline.disposed || !pipeline.valid) throw new MassiveEngineError2("ComputePipeline \u304C\u7121\u52B9\u3067\u3059\u3002", "E_COMPUTE_PIPELINE");
+    if (pipeline.backend !== this) throw new MassiveEngineError2("ComputePipeline \u306F\u5225\u306E\u30D0\u30C3\u30AF\u30A8\u30F3\u30C9\u306E\u3082\u306E\u3067\u3059\u3002", "E_COMPUTE_PIPELINE");
+    const l = this._computeLimits();
+    const raw = Array.isArray(workgroups) ? workgroups : [workgroups, 1, 1];
+    if (raw.length < 1 || raw.length > 3) throw new RangeError("dispatchCompute: workgroups \u306F [x, y, z] \u3067\u3059\u3002");
+    const wg = [raw[0], raw[1] === void 0 ? 1 : raw[1], raw[2] === void 0 ? 1 : raw[2]];
+    for (let i = 0; i < 3; i++) if (!Number.isInteger(wg[i]) || wg[i] < 1 || wg[i] > l.maxWorkgroups) throw new RangeError("dispatchCompute: workgroups[" + i + "] \u306F 1\u301C" + l.maxWorkgroups + " \u306E\u6574\u6570\u304C\u5FC5\u8981\u3067\u3059\u3002");
+    if (!Array.isArray(bindGroups)) throw new TypeError("dispatchCompute: bindGroups \u306F\u914D\u5217\u3067\u3059\u3002");
+    const groups = /* @__PURE__ */ new Set();
+    for (const bg of bindGroups) {
+      if (!bg || bg.disposed || !bg.valid) throw new MassiveEngineError2("dispatchCompute: \u7121\u52B9\u306A BindGroup \u3067\u3059\u3002", "E_COMPUTE_DISPATCH");
+      if (bg.pipeline !== pipeline) throw new MassiveEngineError2("dispatchCompute: \u5225\u306E\u30D1\u30A4\u30D7\u30E9\u30A4\u30F3\u306E BindGroup \u306F\u4F7F\u3048\u307E\u305B\u3093\u3002", "E_COMPUTE_DISPATCH");
+      if (groups.has(bg.group)) throw new MassiveEngineError2("dispatchCompute: group " + bg.group + " \u304C\u91CD\u8907\u3057\u3066\u3044\u307E\u3059\u3002", "E_COMPUTE_DISPATCH");
+      groups.add(bg.group);
+    }
+    const encoder = this.device.createCommandEncoder({ label: "compute-dispatch" });
+    const pass = encoder.beginComputePass({ label: "compute" });
+    pass.setPipeline(pipeline.handle);
+    for (const bg of bindGroups) pass.setBindGroup(bg.group, bg.handle);
+    pass.dispatchWorkgroups(wg[0], wg[1], wg[2]);
+    pass.end();
+    this.device.queue.submit([encoder.finish()]);
+    const invocations = wg[0] * wg[1] * wg[2] * pipeline.workgroupSize[0] * pipeline.workgroupSize[1] * pipeline.workgroupSize[2];
+    this.stats.computePasses++;
+    this.stats.computeDispatches++;
+    this.stats.computeInvocations += invocations;
+    pipeline.stats.dispatches++;
+    pipeline.stats.invocations += invocations;
+    return { workgroups: wg.slice(), invocations };
   }
   /* ================================================================ 破棄 */
   dispose() {
@@ -5010,6 +10605,47 @@ var WebGPUBackend = class extends RendererBackend {
     this._shaderModules.clear();
     this._samplers.clear();
     this._textureBGs.clear();
+    this._destroyHZB();
+    for (const m of Array.from(this._meshletCache.keys())) this._freeMeshlet(m);
+    this._meshletCache.clear();
+    if (this._meshletPipelines) {
+      this._meshletPipelines.cluster.dispose();
+      this._meshletPipelines.meshlet.dispose();
+      this._meshletPipelines = null;
+    }
+    if (this._gpuDrivenQuerySet) {
+      this._gpuDrivenQuerySet.destroy();
+      this._gpuDrivenQuerySet = null;
+    }
+    if (this._gpuDrivenResolve) {
+      this._gpuDrivenResolve.destroy();
+      this._gpuDrivenResolve = null;
+    }
+    this._gpuDriven = null;
+    this._gpuDrivenPipelines = null;
+    this._gpuDrivenBG = null;
+    this._gpuDrivenRenderCache.clear();
+    if (this._hzbPlaceholder) {
+      this._hzbPlaceholder.texture.destroy();
+      this._hzbPlaceholder = null;
+    }
+    if (this._hzbPipeline) {
+      this._hzbPipeline.depthToLevel.dispose();
+      this._hzbPipeline.downsample.dispose();
+      this._hzbPipeline = null;
+    }
+    if (this._cullingPipeline) {
+      this._cullingPipeline.dispose();
+      this._cullingPipeline = null;
+    }
+    for (const p of this._computePipelines.values()) p.disposed = true;
+    this._computePipelines.clear();
+    this._storageBuffers.clear();
+    this._particleSystems.clear();
+    this._skinningSystems.clear();
+    this.stats.computePipelines = 0;
+    this.stats.storageBuffers = 0;
+    this.stats.storageBytes = 0;
     if (this.device) {
       try {
         this.device.destroy();
@@ -5127,17 +10763,17 @@ var BackendManager = class extends Emitter {
    * @param {{backend?:string, allowFallback?:boolean, preference?:string[]}} o
    */
   create({ backend = "auto", allowFallback = false, preference = null } = {}) {
-    if (this._disposed) throw new MassiveEngineError("BackendManager \u306F\u7834\u68C4\u6E08\u307F\u3067\u3059\u3002", "E_DISPOSED");
+    if (this._disposed) throw new MassiveEngineError2("BackendManager \u306F\u7834\u68C4\u6E08\u307F\u3067\u3059\u3002", "E_DISPOSED");
     const requested = backend || "auto";
     if (this.backend) {
-      if (requested !== "auto" && requested !== this.requestedBackend) throw new MassiveEngineError("\u30D0\u30C3\u30AF\u30A8\u30F3\u30C9\u306F\u65E2\u306B " + this.backendName + " \u3067\u521D\u671F\u5316\u6E08\u307F\u3067\u3059\u3002\u5B9F\u884C\u4E2D\u306E\u5207\u308A\u66FF\u3048\u306F\u3067\u304D\u307E\u305B\u3093\u3002", "E_BACKEND_STATE");
+      if (requested !== "auto" && requested !== this.requestedBackend) throw new MassiveEngineError2("\u30D0\u30C3\u30AF\u30A8\u30F3\u30C9\u306F\u65E2\u306B " + this.backendName + " \u3067\u521D\u671F\u5316\u6E08\u307F\u3067\u3059\u3002\u5B9F\u884C\u4E2D\u306E\u5207\u308A\u66FF\u3048\u306F\u3067\u304D\u307E\u305B\u3093\u3002", "E_BACKEND_STATE");
       return this.backend;
     }
-    if (requested !== "auto" && !this._defs.has(requested)) throw new MassiveEngineError("\u672A\u77E5\u306E\u30D0\u30C3\u30AF\u30A8\u30F3\u30C9: " + requested + "\uFF08auto / webgl2 / webgpu / native\uFF09", "E_BACKEND_INVALID");
+    if (requested !== "auto" && !this._defs.has(requested)) throw new MassiveEngineError2("\u672A\u77E5\u306E\u30D0\u30C3\u30AF\u30A8\u30F3\u30C9: " + requested + "\uFF08auto / webgl2 / webgpu / native\uFF09", "E_BACKEND_INVALID");
     this.requestedBackend = requested;
     const tryCreate = (name) => {
       const factory = this._factories.get(name);
-      if (!factory) return { error: new MassiveEngineError("\u30D0\u30C3\u30AF\u30A8\u30F3\u30C9 " + name + " \u306E\u30D5\u30A1\u30AF\u30C8\u30EA\u304C\u767B\u9332\u3055\u308C\u3066\u3044\u307E\u305B\u3093\u3002", "E_BACKEND_UNAVAILABLE") };
+      if (!factory) return { error: new MassiveEngineError2("\u30D0\u30C3\u30AF\u30A8\u30F3\u30C9 " + name + " \u306E\u30D5\u30A1\u30AF\u30C8\u30EA\u304C\u767B\u9332\u3055\u308C\u3066\u3044\u307E\u305B\u3093\u3002", "E_BACKEND_UNAVAILABLE") };
       try {
         return { inst: factory(this.canvas, this.options) };
       } catch (error) {
@@ -5161,20 +10797,20 @@ var BackendManager = class extends Emitter {
       }
       if (!chosen) {
         const w2 = errors.get("webgl2");
-        if (w2 instanceof MassiveEngineError) throw w2;
-        throw new MassiveEngineError("\u5229\u7528\u53EF\u80FD\u306A\u63CF\u753B\u30D0\u30C3\u30AF\u30A8\u30F3\u30C9\u304C\u3042\u308A\u307E\u305B\u3093\u3002", "E_BACKEND_UNAVAILABLE", lastError);
+        if (w2 instanceof MassiveEngineError2) throw w2;
+        throw new MassiveEngineError2("\u5229\u7528\u53EF\u80FD\u306A\u63CF\u753B\u30D0\u30C3\u30AF\u30A8\u30F3\u30C9\u304C\u3042\u308A\u307E\u305B\u3093\u3002", "E_BACKEND_UNAVAILABLE", lastError);
       }
     } else if (!this.isImplemented(requested)) {
       const reason = this._defs.get(requested).reason || requested + " \u306F\u672A\u5B9F\u88C5\u3067\u3059\u3002";
       if (allowFallback) {
         const fbName = order.find((n) => n !== requested && this.isImplemented(n)) || "webgl2";
         const r = tryCreate(fbName);
-        if (!r.inst) throw new MassiveEngineError(reason + " \u30D5\u30A9\u30FC\u30EB\u30D0\u30C3\u30AF\u5148\u306E " + fbName + " \u3082\u5229\u7528\u3067\u304D\u307E\u305B\u3093\u3002", "E_BACKEND_UNAVAILABLE", r.error);
+        if (!r.inst) throw new MassiveEngineError2(reason + " \u30D5\u30A9\u30FC\u30EB\u30D0\u30C3\u30AF\u5148\u306E " + fbName + " \u3082\u5229\u7528\u3067\u304D\u307E\u305B\u3093\u3002", "E_BACKEND_UNAVAILABLE", r.error);
         chosen = fbName;
         inst = r.inst;
         this.fallbackUsed = true;
         this.emit("fallback", { requested, used: fbName, reason });
-      } else throw new MassiveEngineError(reason + " \u660E\u793A\u7684\u306B\u8A31\u53EF\u3059\u308B\u5834\u5408\u3060\u3051 allowFallback:true \u3092\u6307\u5B9A\u3057\u3066\u304F\u3060\u3055\u3044\u3002", "E_BACKEND_UNAVAILABLE");
+      } else throw new MassiveEngineError2(reason + " \u660E\u793A\u7684\u306B\u8A31\u53EF\u3059\u308B\u5834\u5408\u3060\u3051 allowFallback:true \u3092\u6307\u5B9A\u3057\u3066\u304F\u3060\u3055\u3044\u3002", "E_BACKEND_UNAVAILABLE");
     } else {
       const r = tryCreate(requested);
       if (r.inst) {
@@ -5183,13 +10819,13 @@ var BackendManager = class extends Emitter {
       } else if (allowFallback) {
         const fbName = order.find((n) => n !== requested && this.isImplemented(n)) || "webgl2";
         const f = tryCreate(fbName);
-        if (!f.inst) throw new MassiveEngineError("\u30D0\u30C3\u30AF\u30A8\u30F3\u30C9 " + requested + " \u3082 " + fbName + " \u3082\u5229\u7528\u3067\u304D\u307E\u305B\u3093\u3002", "E_BACKEND_UNAVAILABLE", r.error);
+        if (!f.inst) throw new MassiveEngineError2("\u30D0\u30C3\u30AF\u30A8\u30F3\u30C9 " + requested + " \u3082 " + fbName + " \u3082\u5229\u7528\u3067\u304D\u307E\u305B\u3093\u3002", "E_BACKEND_UNAVAILABLE", r.error);
         chosen = fbName;
         inst = f.inst;
         this.fallbackUsed = true;
         this.emit("fallback", { requested, used: fbName, reason: "\u30D0\u30C3\u30AF\u30A8\u30F3\u30C9 " + requested + " \u306F\u5229\u7528\u3067\u304D\u307E\u305B\u3093\u3002" });
-      } else if (r.error instanceof MassiveEngineError) throw r.error;
-      else throw new MassiveEngineError("\u30D0\u30C3\u30AF\u30A8\u30F3\u30C9 " + requested + " \u3092\u521D\u671F\u5316\u3067\u304D\u307E\u305B\u3093\u3002", "E_BACKEND_UNAVAILABLE", r.error);
+      } else if (r.error instanceof MassiveEngineError2) throw r.error;
+      else throw new MassiveEngineError2("\u30D0\u30C3\u30AF\u30A8\u30F3\u30C9 " + requested + " \u3092\u521D\u671F\u5316\u3067\u304D\u307E\u305B\u3093\u3002", "E_BACKEND_UNAVAILABLE", r.error);
     }
     assertRendererBackend(inst, { name: chosen });
     if (typeof inst.initialize === "function") inst.initialize({ canvas: this.canvas, options: this.options });
@@ -6266,8 +11902,8 @@ var PhysicsWorld = class _PhysicsWorld {
     };
   }
   static fromJSON(j) {
-    if (!j || j.format !== "massive-engine-physics") throw new MassiveEngineError("\u7269\u7406JSON\u306E\u5F62\u5F0F\u304C\u4E0D\u6B63\u3067\u3059\u3002", "E_SCENE_FORMAT");
-    if (j.version !== 1) throw new MassiveEngineError("\u672A\u5BFE\u5FDC\u306E\u7269\u7406JSON\u30D0\u30FC\u30B8\u30E7\u30F3: " + j.version, "E_SCENE_FORMAT");
+    if (!j || j.format !== "massive-engine-physics") throw new MassiveEngineError2("\u7269\u7406JSON\u306E\u5F62\u5F0F\u304C\u4E0D\u6B63\u3067\u3059\u3002", "E_SCENE_FORMAT");
+    if (j.version !== 1) throw new MassiveEngineError2("\u672A\u5BFE\u5FDC\u306E\u7269\u7406JSON\u30D0\u30FC\u30B8\u30E7\u30F3: " + j.version, "E_SCENE_FORMAT");
     const w = new _PhysicsWorld(j.options), n = j.count;
     w._ensure(n);
     w.count = n;
@@ -6294,7 +11930,7 @@ var worker_source_default = '(()=>{var N=()=>typeof performance<"u"&&performance
 // src/physics-worker-client.js
 var PhysicsWorkerClient = class {
   constructor(options = {}, { onError, onWarning } = {}) {
-    if (typeof Worker === "undefined" || typeof Blob === "undefined" || typeof URL === "undefined") throw new MassiveEngineError("Web Worker \u304C\u5229\u7528\u3067\u304D\u306A\u3044\u74B0\u5883\u3067\u3059\u3002", "E_WORKER_UNAVAILABLE");
+    if (typeof Worker === "undefined" || typeof Blob === "undefined" || typeof URL === "undefined") throw new MassiveEngineError2("Web Worker \u304C\u5229\u7528\u3067\u304D\u306A\u3044\u74B0\u5883\u3067\u3059\u3002", "E_WORKER_UNAVAILABLE");
     const opts = Object.assign({}, options);
     delete opts.onContact;
     delete opts.onWarning;
@@ -6324,7 +11960,7 @@ var PhysicsWorkerClient = class {
     });
     this.worker.onmessage = (e) => this._message(e.data);
     this.worker.onerror = (e) => {
-      const err = new MassiveEngineError("\u7269\u7406\u30EF\u30FC\u30AB\u30FC\u3067\u30A8\u30E9\u30FC: " + (e.message || "unknown"), "E_WORKER");
+      const err = new MassiveEngineError2("\u7269\u7406\u30EF\u30FC\u30AB\u30FC\u3067\u30A8\u30E9\u30FC: " + (e.message || "unknown"), "E_WORKER");
       this._fail(err);
       if (this._onError) this._onError(err);
     };
@@ -6357,7 +11993,7 @@ var PhysicsWorkerClient = class {
         if (this._onWarning) this._onWarning(m.message);
         break;
       case "error": {
-        const err = new MassiveEngineError("\u7269\u7406\u30EF\u30FC\u30AB\u30FC: " + m.message, "E_WORKER");
+        const err = new MassiveEngineError2("\u7269\u7406\u30EF\u30FC\u30AB\u30FC: " + m.message, "E_WORKER");
         this._busy = false;
         if (this._onError) this._onError(err);
         break;
@@ -6492,7 +12128,7 @@ var Texture = class _Texture {
   static fromURL(url, options = {}) {
     const tex = new _Texture(null, Object.assign({ url }, options));
     if (typeof Image === "undefined") {
-      tex.error = new MassiveEngineError("Image \u304C\u5229\u7528\u3067\u304D\u306A\u3044\u74B0\u5883\u3067\u3059\u3002", "E_TEXTURE_LOAD");
+      tex.error = new MassiveEngineError2("Image \u304C\u5229\u7528\u3067\u304D\u306A\u3044\u74B0\u5883\u3067\u3059\u3002", "E_TEXTURE_LOAD");
       tex.loaded = Promise.reject(tex.error);
       tex.loaded.catch(() => {
       });
@@ -6511,7 +12147,7 @@ var Texture = class _Texture {
         }
       };
       img.onerror = () => {
-        tex.error = new MassiveEngineError("\u30C6\u30AF\u30B9\u30C1\u30E3\u3092\u8AAD\u307F\u8FBC\u3081\u307E\u305B\u3093: " + url, "E_TEXTURE_LOAD");
+        tex.error = new MassiveEngineError2("\u30C6\u30AF\u30B9\u30C1\u30E3\u3092\u8AAD\u307F\u8FBC\u3081\u307E\u305B\u3093: " + url, "E_TEXTURE_LOAD");
         reject(tex.error);
       };
       img.src = url;
@@ -6554,8 +12190,8 @@ var AssetManager = class {
   }
   /** 登録（参照数 0 で開始）。同名は replace:true でのみ上書き可能。 */
   add(name, resource, { replace = false } = {}) {
-    if (this.disposed) throw new MassiveEngineError("AssetManager \u306F\u7834\u68C4\u6E08\u307F\u3067\u3059\u3002", "E_DISPOSED");
-    if (this._e.has(name) && !replace) throw new MassiveEngineError("\u540C\u540D\u306E\u30A2\u30BB\u30C3\u30C8\u304C\u65E2\u306B\u767B\u9332\u3055\u308C\u3066\u3044\u307E\u3059: " + name, "E_ASSET_EXISTS");
+    if (this.disposed) throw new MassiveEngineError2("AssetManager \u306F\u7834\u68C4\u6E08\u307F\u3067\u3059\u3002", "E_DISPOSED");
+    if (this._e.has(name) && !replace) throw new MassiveEngineError2("\u540C\u540D\u306E\u30A2\u30BB\u30C3\u30C8\u304C\u65E2\u306B\u767B\u9332\u3055\u308C\u3066\u3044\u307E\u3059: " + name, "E_ASSET_EXISTS");
     if (this._e.has(name) && replace) this.remove(name);
     this._e.set(name, { resource, refs: 0, kind: this._kind(resource) });
     return resource;
@@ -6580,7 +12216,7 @@ var AssetManager = class {
   }
   acquire(name) {
     const r = this.get(name);
-    if (!r) throw new MassiveEngineError("\u672A\u767B\u9332\u306E\u30A2\u30BB\u30C3\u30C8: " + name, "E_ASSET_MISSING");
+    if (!r) throw new MassiveEngineError2("\u672A\u767B\u9332\u306E\u30A2\u30BB\u30C3\u30C8: " + name, "E_ASSET_MISSING");
     this._e.get(name).refs++;
     return r;
   }
@@ -6622,7 +12258,7 @@ var AssetManager = class {
   }
   async loadJSON(url) {
     const r = await fetch(url);
-    if (!r.ok) throw new MassiveEngineError("\u8AAD\u307F\u8FBC\u307F\u5931\u6557 " + r.status + ": " + url, "E_ASSET_LOAD");
+    if (!r.ok) throw new MassiveEngineError2("\u8AAD\u307F\u8FBC\u307F\u5931\u6557 " + r.status + ": " + url, "E_ASSET_LOAD");
     return r.json();
   }
   /** 参照 0 のアセットを解放して返す個数 */
@@ -6905,7 +12541,7 @@ function raycast(scene, ray, opts = {}) {
 var SCENE_FORMAT = "massive-engine-scene";
 var SCENE_VERSION = 1;
 var arr = (a) => Array.from(a);
-var bad = (msg, path) => new MassiveEngineError("\u30B7\u30FC\u30F3JSON\u304C\u4E0D\u6B63\u3067\u3059" + (path ? " (" + path + ")" : "") + ": " + msg, "E_SCENE_FORMAT");
+var bad = (msg, path) => new MassiveEngineError2("\u30B7\u30FC\u30F3JSON\u304C\u4E0D\u6B63\u3067\u3059" + (path ? " (" + path + ")" : "") + ": " + msg, "E_SCENE_FORMAT");
 function serializeScene(root, extra = {}) {
   const geos = /* @__PURE__ */ new Map(), mats = /* @__PURE__ */ new Map(), texs = /* @__PURE__ */ new Map(), warnings = [];
   const out = { format: SCENE_FORMAT, version: SCENE_VERSION, assets: { geometries: {}, materials: {}, textures: {} }, root: null };
@@ -7011,6 +12647,17 @@ function serializeScene(root, extra = {}) {
         j.color = arr(n.color);
         j.intensity = n.intensity;
         j.range = n.range;
+        j.castShadow = n.castShadow;
+        break;
+      case "SpotLight":
+        j.color = arr(n.color);
+        j.intensity = n.intensity;
+        j.range = n.range;
+        j.angle = n.angle;
+        j.penumbra = n.penumbra;
+        j.direction = arr(n.direction);
+        j.castShadow = n.castShadow;
+        j.shadow = Object.assign({}, n.shadow);
         break;
       case "PerspectiveCamera":
         j.fov = n.fov;
@@ -7129,6 +12776,10 @@ function deserializeScene(json, { textureFactory } = {}) {
         break;
       case "PointLight":
         n = new PointLight(j.color, j.intensity, j.range);
+        n.castShadow = !!j.castShadow;
+        break;
+      case "SpotLight":
+        n = new SpotLight(j.color, j.intensity, j.range, { angle: j.angle, penumbra: j.penumbra, direction: j.direction, castShadow: j.castShadow, shadow: j.shadow });
         break;
       case "PerspectiveCamera":
         n = new PerspectiveCamera(j.fov, j.near, j.far);
@@ -7185,10 +12836,10 @@ var ParticleField = class {
     const n = Number(requested);
     if (!Number.isFinite(n)) throw new TypeError("count must be a finite number.");
     const count = Math.max(100, Math.min(1e5, Math.round(n / 100) * 100)), cols = Math.ceil(Math.sqrt(count)), rows = Math.ceil(count / cols), sp = 0.62;
-    const W = cols * sp, D = rows * sp;
+    const W = cols * sp, D2 = rows * sp;
     this._clear();
     this.count = count;
-    const opts = { gravity: [0, 0, 0], bounds: { min: [-W / 2, -1, -D / 2], max: [W / 2, 1, D / 2] }, planar: true, cellSize: this.gridCellSize, restitution: 0.12, boundsRestitution: 1, positionCorrection: 0.78, slop: 1e-3, timeScale: this.speed, maxSpeed: 20, maxSubSteps: 3, friction: 0 };
+    const opts = { gravity: [0, 0, 0], bounds: { min: [-W / 2, -1, -D2 / 2], max: [W / 2, 1, D2 / 2] }, planar: true, cellSize: this.gridCellSize, restitution: 0.12, boundsRestitution: 1, positionCorrection: 0.78, slop: 1e-3, timeScale: this.speed, maxSpeed: 20, maxSubSteps: 3, friction: 0 };
     const eng = this.engine;
     eng.disablePhysics();
     this.world = eng.enablePhysics(opts, { worker: false });
@@ -7214,15 +12865,15 @@ var ParticleField = class {
     this.mesh.markInstancesDirty(0, count);
     this.world.bindInstanced(this.mesh, 0, count);
     this.mesh.setPosition(0, 0, 0);
-    this.grid = createGridHelper(Math.max(W, D), Math.max(1, Math.round(Math.max(W, D) / Math.max(1, Math.ceil(Math.max(W, D) / 80)))), "#336a8c", 0.4);
+    this.grid = createGridHelper(Math.max(W, D2), Math.max(1, Math.round(Math.max(W, D2) / Math.max(1, Math.ceil(Math.max(W, D2) / 80)))), "#336a8c", 0.4);
     this.grid.setPosition(0, -0.31, 0);
     eng.scene.add(this.grid, this.mesh);
     if (eng.controls) {
       eng.controls.minPitch = 0.1;
       eng.controls.maxPitch = 1.42;
-      eng.controls.maxDistance = Math.max(W, D) * 4;
+      eng.controls.maxDistance = Math.max(W, D2) * 4;
       eng.controls.target.set([0, 0, 0]);
-      eng.controls.distance = Math.max(16, Math.max(W, D) * 1.15);
+      eng.controls.distance = Math.max(16, Math.max(W, D2) * 1.15);
       eng.controls.yaw = 0.68;
       eng.controls.pitch = 0.78;
       eng.controls.update();
@@ -9195,26 +14846,26 @@ var DynamicTree = class {
       return C;
     }
     if (bal < -1) {
-      const D = c12[B], E = c2[B];
+      const D2 = c12[B], E = c2[B];
       c12[B] = A;
       par[B] = par[A];
       par[A] = B;
       this._replaceInParent(A, B);
-      if (h[D] > h[E]) {
-        c2[B] = D;
+      if (h[D2] > h[E]) {
+        c2[B] = D2;
         c12[A] = E;
         par[E] = A;
         this._union(A, C, E);
-        this._union(B, A, D);
+        this._union(B, A, D2);
         h[A] = 1 + Math.max(h[C], h[E]);
-        h[B] = 1 + Math.max(h[A], h[D]);
+        h[B] = 1 + Math.max(h[A], h[D2]);
       } else {
         c2[B] = E;
-        c12[A] = D;
-        par[D] = A;
-        this._union(A, C, D);
+        c12[A] = D2;
+        par[D2] = A;
+        this._union(A, C, D2);
         this._union(B, A, E);
-        h[A] = 1 + Math.max(h[C], h[D]);
+        h[A] = 1 + Math.max(h[C], h[D2]);
         h[B] = 1 + Math.max(h[A], h[E]);
       }
       return B;
@@ -9706,7 +15357,7 @@ var CollisionWorld = class {
         fin(par[3], "plane.offset");
       }
     }
-    if (d.continuous && type !== SHAPE_SPHERE2) throw new MassiveEngineError("continuous \u306F\u7403(sphere)\u306E\u885D\u7A81\u4F53\u3067\u306E\u307F\u4F7F\u3048\u307E\u3059\u3002", "E_CCD_SHAPE");
+    if (d.continuous && type !== SHAPE_SPHERE2) throw new MassiveEngineError2("continuous \u306F\u7403(sphere)\u306E\u885D\u7A81\u4F53\u3067\u306E\u307F\u4F7F\u3048\u307E\u3059\u3002", "E_CCD_SHAPE");
     const h = this.alloc.alloc(), i = h % HANDLE_INDEX_LIMIT;
     this._ensure(this.alloc.capacity);
     this.type[i] = type;
@@ -9842,7 +15493,7 @@ var CollisionWorld = class {
   setRotation(h, x, y, z, w) {
     const i = this._idx(h);
     const t = this.type[i];
-    if (t === SHAPE_PLANE) throw new MassiveEngineError("\u5E73\u9762\u306E\u56DE\u8EE2\u306F normal/offset \u3067\u6307\u5B9A\u3057\u3066\u304F\u3060\u3055\u3044\u3002", "E_PLANE_ROT");
+    if (t === SHAPE_PLANE) throw new MassiveEngineError2("\u5E73\u9762\u306E\u56DE\u8EE2\u306F normal/offset \u3067\u6307\u5B9A\u3057\u3066\u304F\u3060\u3055\u3044\u3002", "E_PLANE_ROT");
     this.quat[i * 4] = x;
     this.quat[i * 4 + 1] = y;
     this.quat[i * 4 + 2] = z;
@@ -11247,11 +16898,11 @@ function parseSTL(data, { name = "", weld = false } = {}) {
       else if (p[0] === "vertex") {
         pos.push(+p[1], +p[2], +p[3]);
         nor.push(fn[0], fn[1], fn[2]);
-      } else if (p[0] !== "solid" && p[0] !== "endsolid" && p[0] !== "outer" && p[0] !== "endloop" && p[0] !== "endfacet") throw new MassiveEngineError("STL: \u672A\u77E5\u306E\u884C: " + l.slice(0, 60), "E_STL");
+      } else if (p[0] !== "solid" && p[0] !== "endsolid" && p[0] !== "outer" && p[0] !== "endloop" && p[0] !== "endfacet") throw new MassiveEngineError2("STL: \u672A\u77E5\u306E\u884C: " + l.slice(0, 60), "E_STL");
     }
   }
-  if (!pos.length || pos.length % 9) throw new MassiveEngineError("STL: \u4E09\u89D2\u5F62\u304C\u898B\u3064\u304B\u308A\u307E\u305B\u3093\u3002", "E_STL");
-  for (let i = 0; i < pos.length; i++) if (!Number.isFinite(pos[i])) throw new MassiveEngineError("STL: \u975E\u6709\u9650\u306E\u5EA7\u6A19\u3002", "E_STL");
+  if (!pos.length || pos.length % 9) throw new MassiveEngineError2("STL: \u4E09\u89D2\u5F62\u304C\u898B\u3064\u304B\u308A\u307E\u305B\u3093\u3002", "E_STL");
+  for (let i = 0; i < pos.length; i++) if (!Number.isFinite(pos[i])) throw new MassiveEngineError2("STL: \u975E\u6709\u9650\u306E\u5EA7\u6A19\u3002", "E_STL");
   if (!weld) return { name, positions: pos, normals: nor, indices: null };
   const map = /* @__PURE__ */ new Map(), P = [], N = [], idx = [];
   for (let i = 0; i < pos.length; i += 3) {
@@ -11334,18 +16985,18 @@ function bytesOf(data) {
   if (typeof data === "string") return new TextEncoder().encode(data);
   if (data instanceof ArrayBuffer) return new Uint8Array(data);
   if (ArrayBuffer.isView(data)) return new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
-  throw new MassiveEngineError("PLY: string / ArrayBuffer / TypedArray \u304C\u5FC5\u8981\u3067\u3059\u3002", "E_PLY");
+  throw new MassiveEngineError2("PLY: string / ArrayBuffer / TypedArray \u304C\u5FC5\u8981\u3067\u3059\u3002", "E_PLY");
 }
 function parsePLY(data, { name = "" } = {}) {
   const bytes = bytesOf(data);
   const headerEnd = (() => {
     const s = new TextDecoder().decode(bytes.subarray(0, Math.min(bytes.length, 1 << 20)));
     const i = s.search(/end_header\r?\n/);
-    if (i < 0) throw new MassiveEngineError("PLY: end_header \u304C\u898B\u3064\u304B\u308A\u307E\u305B\u3093\u3002", "E_PLY");
+    if (i < 0) throw new MassiveEngineError2("PLY: end_header \u304C\u898B\u3064\u304B\u308A\u307E\u305B\u3093\u3002", "E_PLY");
     return i + s.slice(i).match(/^end_header\r?\n/)[0].length;
   })();
   const header = new TextDecoder().decode(bytes.subarray(0, headerEnd)).split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
-  if (header[0] !== "ply") throw new MassiveEngineError("PLY: \u5148\u982D\u304C ply \u3067\u306F\u3042\u308A\u307E\u305B\u3093\u3002", "E_PLY");
+  if (header[0] !== "ply") throw new MassiveEngineError2("PLY: \u5148\u982D\u304C ply \u3067\u306F\u3042\u308A\u307E\u305B\u3093\u3002", "E_PLY");
   let format = "", elements = [], cur = null;
   for (const line of header.slice(1)) {
     const p = line.split(/\s+/);
@@ -11358,13 +17009,13 @@ function parsePLY(data, { name = "" } = {}) {
       else cur.props.push({ list: false, type: p[1], name: p[2] });
     }
   }
-  if (format !== "ascii" && format !== "binary_little_endian" && format !== "binary_big_endian") throw new MassiveEngineError("PLY: \u672A\u5BFE\u5FDC\u306E format: " + format, "E_PLY");
+  if (format !== "ascii" && format !== "binary_little_endian" && format !== "binary_big_endian") throw new MassiveEngineError2("PLY: \u672A\u5BFE\u5FDC\u306E format: " + format, "E_PLY");
   const le = format !== "binary_big_endian";
   const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   let offset = headerEnd;
   const readScalar = (type) => {
     const t = TYPES[type];
-    if (!t) throw new MassiveEngineError("PLY: \u672A\u77E5\u306E\u578B: " + type, "E_PLY");
+    if (!t) throw new MassiveEngineError2("PLY: \u672A\u77E5\u306E\u578B: " + type, "E_PLY");
     const v = dv[t[0]](offset, le);
     offset += t[1];
     return v;
@@ -11385,7 +17036,7 @@ function parsePLY(data, { name = "" } = {}) {
         } else vals[prop.name] = readNext(prop.type);
       }
       if (el.name === "vertex") {
-        if (!("x" in vals && "y" in vals && "z" in vals)) throw new MassiveEngineError("PLY: vertex \u306B x/y/z \u304C\u5FC5\u8981\u3067\u3059\u3002", "E_PLY");
+        if (!("x" in vals && "y" in vals && "z" in vals)) throw new MassiveEngineError2("PLY: vertex \u306B x/y/z \u304C\u5FC5\u8981\u3067\u3059\u3002", "E_PLY");
         out.positions.push(vals.x, vals.y, vals.z);
         out.normals.push(vals.nx === void 0 ? 0 : vals.nx, vals.ny === void 0 ? 0 : vals.ny, vals.nz === void 0 ? 0 : vals.nz);
         out.uvs.push(vals.u !== void 0 ? vals.u : vals.s !== void 0 ? vals.s : 0, vals.v !== void 0 ? vals.v : vals.t !== void 0 ? vals.t : 0);
@@ -11397,12 +17048,840 @@ function parsePLY(data, { name = "" } = {}) {
       }
     }
   }
-  if (!out.positions.length) throw new MassiveEngineError("PLY: \u9802\u70B9\u304C\u3042\u308A\u307E\u305B\u3093\u3002", "E_PLY");
+  if (!out.positions.length) throw new MassiveEngineError2("PLY: \u9802\u70B9\u304C\u3042\u308A\u307E\u305B\u3093\u3002", "E_PLY");
   const vc = out.positions.length / 3;
-  for (const i of out.indices) if (i < 0 || i >= vc) throw new MassiveEngineError("PLY: \u9762\u306E\u30A4\u30F3\u30C7\u30C3\u30AF\u30B9\u304C\u7BC4\u56F2\u5916: " + i, "E_PLY");
+  for (const i of out.indices) if (i < 0 || i >= vc) throw new MassiveEngineError2("PLY: \u9762\u306E\u30A4\u30F3\u30C7\u30C3\u30AF\u30B9\u304C\u7BC4\u56F2\u5916: " + i, "E_PLY");
   const hasN = out.normals.some((v) => v !== 0), hasUV = out.uvs.some((v) => v !== 0), hasC = out.colors.some((v) => v !== 1);
   return { name, positions: out.positions, indices: out.indices.length ? out.indices : null, normals: hasN ? out.normals : null, uvs: hasUV ? out.uvs : null, colors: hasC ? out.colors : null };
 }
+
+// src/ik.js
+var EPS2 = 1e-9;
+var _a = new Float64Array(3);
+var _b = new Float64Array(3);
+function worldQuat(node, out) {
+  const m = node.updateWorldMatrix();
+  const sx = Math.hypot(m[0], m[1], m[2]) || 1, sy = Math.hypot(m[4], m[5], m[6]) || 1, sz = Math.hypot(m[8], m[9], m[10]) || 1;
+  return quat.fromBasis(out, m[0] / sx, m[1] / sx, m[2] / sx, m[4] / sy, m[5] / sy, m[6] / sy, m[8] / sz, m[9] / sz, m[10] / sz);
+}
+var _qWorld = quat.create();
+var _qParent = quat.create();
+var _qDelta = quat.create();
+var _qTmp = quat.create();
+var _qLocal = quat.create();
+var _euler = new Float64Array(3);
+var _dirA = vec3.create();
+var _dirB = vec3.create();
+var _axis = new Float64Array(3);
+function rotateBoneWorld(bone, axis, angle, weight = 1) {
+  if (!(angle > EPS2) || weight <= 0) return 0;
+  const l = Math.hypot(axis[0], axis[1], axis[2]);
+  if (l < EPS2) return 0;
+  angle = Math.min(Math.PI, angle) * Math.min(1, weight);
+  quat.fromAxisAngle(_qDelta, axis[0] / l, axis[1] / l, axis[2] / l, angle);
+  worldQuat(bone, _qWorld);
+  quat.multiply(_qTmp, _qDelta, _qWorld);
+  if (bone.parent) {
+    worldQuat(bone.parent, _qParent);
+    quat.conjugate(_qParent, _qParent);
+    quat.multiply(_qLocal, _qParent, _qTmp);
+  } else quat.copy(_qLocal, _qTmp);
+  quat.normalize(_qLocal, _qLocal);
+  bone.setQuaternion(_qLocal[0], _qLocal[1], _qLocal[2], _qLocal[3]);
+  bone.updateWorldMatrix();
+  return angle;
+}
+function applyLimit(bone, limit) {
+  if (!limit) return;
+  const q = bone.quaternion;
+  quat.toEuler(_euler, q);
+  let hit = false;
+  for (let k = 0; k < 3; k++) {
+    const lo = limit.min ? limit.min[k] : -Infinity, hi = limit.max ? limit.max[k] : Infinity;
+    if (_euler[k] < lo) {
+      _euler[k] = lo;
+      hit = true;
+    } else if (_euler[k] > hi) {
+      _euler[k] = hi;
+      hit = true;
+    }
+  }
+  if (hit) {
+    quat.fromEuler(_qTmp, _euler[0], _euler[1], _euler[2]);
+    bone.setQuaternion(_qTmp[0], _qTmp[1], _qTmp[2], _qTmp[3]);
+    bone.updateWorldMatrix();
+  }
+}
+function validateChain(chain, min) {
+  if (!Array.isArray(chain) || chain.length < min) throw new TypeError("IK: chain \u306F " + min + " \u500B\u4EE5\u4E0A\u306E Bone \u914D\u5217\u304C\u5FC5\u8981\u3067\u3059\u3002");
+  for (const b of chain) if (!b || typeof b.getWorldPosition !== "function" || typeof b.setQuaternion !== "function") throw new TypeError("IK: chain \u306E\u8981\u7D20\u306F Bone/Node \u3067\u3042\u308B\u5FC5\u8981\u304C\u3042\u308A\u307E\u3059\u3002");
+}
+var CCDSolver = class {
+  constructor({ chain, target, iterations = 10, tolerance = 0.01, maxAngle = Math.PI, weight = 1, limits = null } = {}) {
+    validateChain(chain, 2);
+    if (!target || target.length < 3) throw new TypeError("IK: target \u306F [x,y,z] \u304C\u5FC5\u8981\u3067\u3059\u3002");
+    if (!(iterations > 0) || !(tolerance >= 0)) throw new RangeError("IK: iterations \u306F\u6B63\u3001tolerance \u306F 0 \u4EE5\u4E0A\u304C\u5FC5\u8981\u3067\u3059\u3002");
+    this.chain = chain;
+    this.target = Float64Array.from(target.slice(0, 3));
+    this.iterations = Math.max(1, Math.floor(iterations));
+    this.tolerance = tolerance;
+    this.maxAngle = maxAngle;
+    this.weight = weight;
+    this.limits = limits;
+    this.lastIterations = 0;
+    this.lastError = Infinity;
+  }
+  setTarget(x, y, z) {
+    if (Array.isArray(x) || ArrayBuffer.isView(x)) {
+      this.target[0] = x[0];
+      this.target[1] = x[1];
+      this.target[2] = x[2];
+    } else {
+      this.target[0] = x;
+      this.target[1] = y;
+      this.target[2] = z;
+    }
+    return this;
+  }
+  solve() {
+    const end = this.chain[this.chain.length - 1], T = this.target;
+    let it = 0, err = Infinity;
+    for (; it < this.iterations; it++) {
+      for (let k = this.chain.length - 2; k >= 0; k--) {
+        const bone = this.chain[k], origin = bone.getWorldPosition(_a), ep2 = end.getWorldPosition(_b);
+        vec3.sub(_dirA, ep2, origin);
+        vec3.sub(_dirB, T, origin);
+        const la = vec3.length(_dirA), lb = vec3.length(_dirB);
+        if (la < EPS2 || lb < EPS2) continue;
+        vec3.scale(_dirA, _dirA, 1 / la);
+        vec3.scale(_dirB, _dirB, 1 / lb);
+        let dot = vec3.dot(_dirA, _dirB);
+        dot = Math.max(-1, Math.min(1, dot));
+        const angle = Math.acos(dot);
+        if (angle < 1e-7) continue;
+        vec3.cross(_axis, _dirA, _dirB);
+        if (Math.hypot(_axis[0], _axis[1], _axis[2]) < EPS2) continue;
+        rotateBoneWorld(bone, _axis, Math.min(angle, this.maxAngle), this.weight);
+        if (this.limits) applyLimit(bone, this.limits[k]);
+      }
+      const ep = end.getWorldPosition(_a);
+      err = Math.hypot(ep[0] - T[0], ep[1] - T[1], ep[2] - T[2]);
+      if (err <= this.tolerance) {
+        it++;
+        break;
+      }
+    }
+    this.lastIterations = it;
+    this.lastError = err;
+    return { iterations: it, error: err, converged: err <= this.tolerance };
+  }
+};
+var TwoBoneIK = class {
+  constructor({ root, mid, end, target, poleTarget = null, weight = 1, limits = null } = {}) {
+    validateChain([root, mid, end], 3);
+    if (!target || target.length < 3) throw new TypeError("IK: target \u306F [x,y,z] \u304C\u5FC5\u8981\u3067\u3059\u3002");
+    this.root = root;
+    this.mid = mid;
+    this.end = end;
+    this.target = Float64Array.from(target.slice(0, 3));
+    this.poleTarget = poleTarget ? Float64Array.from(poleTarget.slice(0, 3)) : null;
+    this.weight = weight;
+    this.limits = limits;
+    this.lastError = Infinity;
+  }
+  setTarget(x, y, z) {
+    if (Array.isArray(x) || ArrayBuffer.isView(x)) {
+      this.target.set(x.slice(0, 3));
+    } else {
+      this.target[0] = x;
+      this.target[1] = y;
+      this.target[2] = z;
+    }
+    return this;
+  }
+  solve() {
+    const A = this.root.getWorldPosition(), B = this.mid.getWorldPosition(), C = this.end.getWorldPosition(), T = this.target;
+    const L1 = Math.hypot(B[0] - A[0], B[1] - A[1], B[2] - A[2]), L2 = Math.hypot(C[0] - B[0], C[1] - B[1], C[2] - B[2]);
+    const toT = [T[0] - A[0], T[1] - A[1], T[2] - A[2]];
+    let d = Math.hypot(...toT);
+    if (L1 < EPS2 || L2 < EPS2 || d < EPS2) {
+      this.lastError = d;
+      return { error: d, converged: d <= 1e-6 };
+    }
+    const dirAT = [toT[0] / d, toT[1] / d, toT[2] / d];
+    d = Math.max(Math.abs(L1 - L2) + 1e-6, Math.min(L1 + L2 - 1e-6, d));
+    const cosA = Math.max(-1, Math.min(1, (L1 * L1 + d * d - L2 * L2) / (2 * L1 * d))), angleA = Math.acos(cosA);
+    let pole = this.poleTarget ? [this.poleTarget[0] - A[0], this.poleTarget[1] - A[1], this.poleTarget[2] - A[2]] : [B[0] - A[0], B[1] - A[1], B[2] - A[2]];
+    let n = [dirAT[1] * pole[2] - dirAT[2] * pole[1], dirAT[2] * pole[0] - dirAT[0] * pole[2], dirAT[0] * pole[1] - dirAT[1] * pole[0]];
+    let nl = Math.hypot(...n);
+    if (nl < 1e-8) {
+      const alt = Math.abs(dirAT[0]) < 0.9 ? [1, 0, 0] : [0, 1, 0];
+      n = [dirAT[1] * alt[2] - dirAT[2] * alt[1], dirAT[2] * alt[0] - dirAT[0] * alt[2], dirAT[0] * alt[1] - dirAT[1] * alt[0]];
+      nl = Math.hypot(...n) || 1;
+    }
+    n = [n[0] / nl, n[1] / nl, n[2] / nl];
+    const cos = Math.cos(angleA), sin = Math.sin(angleA), cross = [n[1] * dirAT[2] - n[2] * dirAT[1], n[2] * dirAT[0] - n[0] * dirAT[2], n[0] * dirAT[1] - n[1] * dirAT[0]], dot = n[0] * dirAT[0] + n[1] * dirAT[1] + n[2] * dirAT[2];
+    const wantAB = [dirAT[0] * cos + cross[0] * sin + n[0] * dot * (1 - cos), dirAT[1] * cos + cross[1] * sin + n[1] * dot * (1 - cos), dirAT[2] * cos + cross[2] * sin + n[2] * dot * (1 - cos)];
+    const curAB = [B[0] - A[0], B[1] - A[1], B[2] - A[2]];
+    this._aim(this.root, curAB, wantAB);
+    if (this.limits) {
+      applyLimit(this.root, this.limits[0]);
+    }
+    const B2 = this.mid.getWorldPosition(), C2 = this.end.getWorldPosition(), wantBC = [T[0] - B2[0], T[1] - B2[1], T[2] - B2[2]], curBC = [C2[0] - B2[0], C2[1] - B2[1], C2[2] - B2[2]];
+    this._aim(this.mid, curBC, wantBC);
+    if (this.limits) {
+      applyLimit(this.mid, this.limits[1]);
+    }
+    const E = this.end.getWorldPosition(), err = Math.hypot(E[0] - T[0], E[1] - T[1], E[2] - T[2]);
+    this.lastError = err;
+    return { error: err, converged: err <= 1e-4 };
+  }
+  _aim(bone, from, to) {
+    const lf = Math.hypot(...from), lt = Math.hypot(...to);
+    if (lf < EPS2 || lt < EPS2) return;
+    const a = [from[0] / lf, from[1] / lf, from[2] / lf], b = [to[0] / lt, to[1] / lt, to[2] / lt];
+    let dot = Math.max(-1, Math.min(1, a[0] * b[0] + a[1] * b[1] + a[2] * b[2])), axis = [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+    const al = Math.hypot(...axis);
+    if (al < EPS2) return;
+    rotateBoneWorld(bone, axis, Math.acos(dot), this.weight);
+  }
+};
+
+// src/skeleton.js
+var Bone = class extends Group {
+  constructor(name = "bone") {
+    super(name);
+    this.type = "Bone";
+    this.index = -1;
+  }
+};
+var Skeleton = class _Skeleton {
+  constructor(root) {
+    if (!(root instanceof Bone)) throw new TypeError("Skeleton root must be a Bone");
+    this.root = root;
+    this.bones = [];
+    this.byName = /* @__PURE__ */ new Map();
+    this._skinBindings = /* @__PURE__ */ new Set();
+    this.updateHierarchy();
+  }
+  updateHierarchy() {
+    this.bones.length = 0;
+    this.byName.clear();
+    const walk = (b) => {
+      b.index = this.bones.length;
+      this.bones.push(b);
+      if (b.name) this.byName.set(b.name, b);
+      for (const c of b.children) if (c instanceof Bone) walk(c);
+    };
+    walk(this.root);
+    return this;
+  }
+  getBone(name) {
+    return this.byName.get(name) || null;
+  }
+  setPose(name, { position, rotation, scale } = {}) {
+    const b = this.getBone(name);
+    if (!b) return false;
+    if (position) b.setPosition(...position);
+    if (rotation) b.setQuaternion(...rotation);
+    if (scale) b.setScale(...scale);
+    return true;
+  }
+  /** Bind four-weight vertex influences and perform CPU skinning into a private geometry buffer. */
+  bindMesh(mesh, { indices, weights } = {}) {
+    if (!mesh?.geometry || !indices || !weights) throw new TypeError("bindMesh requires a Mesh and four indices/weights per vertex");
+    const count = mesh.geometry.vertexCount;
+    if (indices.length !== count * 4 || weights.length !== count * 4) throw new RangeError("Skin index/weight arrays must contain four entries per vertex");
+    for (let i = 0; i < indices.length; i++) if (!Number.isInteger(indices[i]) || indices[i] < 0 || indices[i] >= this.bones.length || !Number.isFinite(weights[i]) || weights[i] < 0) throw new RangeError("Skin influence references an invalid bone or weight");
+    const ids = Uint32Array.from(indices), ws = Float32Array.from(weights), original = mesh.geometry, geometry = new original.constructor({ name: original.name + "-skinned", mode: original.mode, positions: original.positions.slice(), normals: original.normals?.slice(), uvs: original.uvs?.slice(), colors: original.colors?.slice(), morph: original.morph?.slice(), indices: original.indices?.slice() });
+    const meshInv = mat4.create(), boneInv = [];
+    mesh.updateWorldMatrix();
+    if (!mat4.invert(meshInv, mesh.worldMatrix)) {
+      geometry.dispose();
+      throw new RangeError("Cannot skin under a singular mesh transform");
+    }
+    for (const bone of this.bones) {
+      bone.updateWorldMatrix();
+      const rel = mat4.create();
+      mat4.multiply(rel, meshInv, bone.worldMatrix);
+      const inv = mat4.create();
+      if (!mat4.invert(inv, rel)) {
+        geometry.dispose();
+        throw new RangeError("Cannot bind a bone with a singular transform");
+      }
+      boneInv.push(inv);
+    }
+    const nb = this.bones.length;
+    const boneBounds = new Float32Array(nb * 6), boneInfluence = new Uint8Array(nb);
+    for (let i = 0; i < nb; i++) {
+      boneBounds[i * 6] = boneBounds[i * 6 + 1] = boneBounds[i * 6 + 2] = Infinity;
+      boneBounds[i * 6 + 3] = boneBounds[i * 6 + 4] = boneBounds[i * 6 + 5] = -Infinity;
+    }
+    const bp = geometry.positions;
+    for (let v = 0; v < bp.length / 3; v++) for (let k = 0; k < 4; k++) {
+      const j = ids[v * 4 + k], w = ws[v * 4 + k];
+      if (!(w > 0) || j < 0 || j >= nb) continue;
+      boneInfluence[j] = 1;
+      const o = v * 3, b = j * 6;
+      for (let c = 0; c < 3; c++) {
+        const val = bp[o + c];
+        if (val < boneBounds[b + c]) boneBounds[b + c] = val;
+        if (val > boneBounds[b + 3 + c]) boneBounds[b + 3 + c] = val;
+      }
+    }
+    const binding = { mesh, geometry, indices: ids, weights: ws, basePositions: geometry.positions.slice(), baseNormals: geometry.normals?.slice() || null, boneInv, boneBounds, boneInfluence, disposed: false, gpuSkinning: null };
+    mesh.geometry = geometry;
+    mesh.markDirty();
+    this._skinBindings.add(binding);
+    const dispose = () => {
+      if (binding.disposed) return;
+      binding.disposed = true;
+      this._skinBindings.delete(binding);
+      if (mesh.geometry === geometry) mesh.geometry = original;
+      geometry.dispose();
+      mesh.markDirty();
+    };
+    return { dispose, binding };
+  }
+  /**
+   * ボーン名のチェーンで IK を解く。solver: 'ccd'（汎用）| 'two-bone'（3 関節・poleTarget 対応）。
+   * 解いた後、既定で CPU スキニングを更新する。
+   */
+  solveIK({ chain, target, poleTarget = null, solver = "ccd", iterations = 10, tolerance = 0.01, maxAngle = Math.PI, weight = 1, limits = null, updateSkins = true } = {}) {
+    if (!Array.isArray(chain) || chain.length < 2) throw new TypeError("Skeleton.solveIK: chain \u306F\u30DC\u30FC\u30F3\u540D\uFF08\u307E\u305F\u306F Bone\uFF092 \u500B\u4EE5\u4E0A\u306E\u914D\u5217\u304C\u5FC5\u8981\u3067\u3059\u3002");
+    const bones = chain.map((n) => typeof n === "string" ? this.getBone(n) : n);
+    if (bones.some((b) => !b)) throw new RangeError("Skeleton.solveIK: \u672A\u77E5\u306E\u30DC\u30FC\u30F3: " + chain.join(","));
+    let s;
+    if (solver === "two-bone") {
+      if (bones.length !== 3) throw new RangeError("Skeleton.solveIK: 'two-bone' \u306F 3 \u30DC\u30FC\u30F3\u304C\u5FC5\u8981\u3067\u3059\u3002");
+      s = new TwoBoneIK({ root: bones[0], mid: bones[1], end: bones[2], target, poleTarget, weight, limits });
+    } else if (solver === "ccd") s = new CCDSolver({ chain: bones, target, iterations, tolerance, maxAngle, weight, limits });
+    else throw new RangeError("Skeleton.solveIK: solver \u306F 'ccd' | 'two-bone' \u306E\u3044\u305A\u308C\u304B\u3002");
+    const r = s.solve();
+    if (updateSkins) this.updateSkins();
+    return r;
+  }
+  /**
+   * mesh ローカル空間の Joint Matrix を計算する（CPU スキニングと GPU スキニングで共通）。
+   * skin = inverse(meshWorld) * boneWorld * inverseBind。
+   * out を渡すと再利用する（ボーン数分の Float32Array が必要）。
+   */
+  computeJointMatrices(binding, out = null) {
+    if (!binding || binding.disposed) throw new MassiveEngineError2("Skeleton binding \u306F\u7834\u68C4\u6E08\u307F\u3067\u3059\u3002", "E_DISPOSED");
+    const mesh = binding.mesh;
+    mesh.updateWorldMatrix();
+    const invMesh = mat4.create();
+    if (!mat4.invert(invMesh, mesh.worldMatrix)) throw new RangeError("Cannot skin under a singular mesh transform");
+    const n = this.bones.length;
+    const matrices = out && out.length >= n * 16 ? out : new Float32Array(n * 16);
+    for (let i = 0; i < n; i++) {
+      const bone = this.bones[i];
+      bone.updateWorldMatrix();
+      const rel = mat4.create(), skin = mat4.create();
+      mat4.multiply(rel, invMesh, bone.worldMatrix);
+      mat4.multiply(skin, rel, binding.boneInv[i]);
+      matrices.set(skin, i * 16);
+    }
+    return { matrices, jointCount: n };
+  }
+  /**
+   * GPU Skinning 用の保守的な mesh ローカル境界。ボーンごとの影響 AABB を Joint Matrix で変換して合成する。
+   * 頂点の readback をせず O(bones) で計算でき、LBS の凸結合を必ず含む（取りこぼさない）。
+   * matrices を省略すると現在のポーズから計算する。
+   */
+  computeSkinnedBounds(binding, matrices = null) {
+    if (!binding || binding.disposed) throw new MassiveEngineError2("Skeleton binding \u306F\u7834\u68C4\u6E08\u307F\u3067\u3059\u3002", "E_DISPOSED");
+    const m = matrices || this.computeJointMatrices(binding).matrices;
+    const bb = binding.boneBounds, inf = binding.boneInfluence;
+    const min = [Infinity, Infinity, Infinity], max = [-Infinity, -Infinity, -Infinity];
+    for (let i = 0; i < this.bones.length; i++) {
+      if (!inf[i]) continue;
+      const o = i * 16, bx = bb[i * 6], by = bb[i * 6 + 1], bz = bb[i * 6 + 2], ex = bb[i * 6 + 3], ey = bb[i * 6 + 4], ez = bb[i * 6 + 5];
+      for (let k = 0; k < 8; k++) {
+        const x = k & 1 ? ex : bx, y = k & 2 ? ey : by, z = k & 4 ? ez : bz;
+        const wx = m[o] * x + m[o + 4] * y + m[o + 8] * z + m[o + 12];
+        const wy = m[o + 1] * x + m[o + 5] * y + m[o + 9] * z + m[o + 13];
+        const wz = m[o + 2] * x + m[o + 6] * y + m[o + 10] * z + m[o + 14];
+        if (wx < min[0]) min[0] = wx;
+        if (wx > max[0]) max[0] = wx;
+        if (wy < min[1]) min[1] = wy;
+        if (wy > max[1]) max[1] = wy;
+        if (wz < min[2]) min[2] = wz;
+        if (wz > max[2]) max[2] = wz;
+      }
+    }
+    if (!(max[0] >= min[0])) return null;
+    const center = [(min[0] + max[0]) / 2, (min[1] + max[1]) / 2, (min[2] + max[2]) / 2];
+    return { min, max, center, radius: Math.hypot(max[0] - min[0], max[1] - min[1], max[2] - min[2]) / 2 };
+  }
+  updateSkins() {
+    for (const b of this._skinBindings) {
+      if (b.disposed || b.mesh.geometry !== b.geometry) continue;
+      if (b.gpuSkinning) continue;
+      const mesh = b.mesh;
+      let matrices;
+      try {
+        matrices = this.computeJointMatrices(b).matrices;
+      } catch (_) {
+        continue;
+      }
+      const p = b.geometry.positions, n = b.geometry.normals, base = b.basePositions, bn = b.baseNormals;
+      for (let v = 0; v < p.length / 3; v++) {
+        let sum = 0, px = 0, py = 0, pz = 0, nx = 0, ny = 0, nz = 0;
+        for (let k = 0; k < 4; k++) {
+          const j = v * 4 + k, w = b.weights[j];
+          if (w <= 0) continue;
+          const m = matrices.subarray(b.indices[j] * 16, b.indices[j] * 16 + 16), o2 = v * 3, x = base[o2], y = base[o2 + 1], z = base[o2 + 2];
+          sum += w;
+          px += (m[0] * x + m[4] * y + m[8] * z + m[12]) * w;
+          py += (m[1] * x + m[5] * y + m[9] * z + m[13]) * w;
+          pz += (m[2] * x + m[6] * y + m[10] * z + m[14]) * w;
+          if (bn) {
+            const ax = bn[o2], ay = bn[o2 + 1], az = bn[o2 + 2];
+            nx += (m[0] * ax + m[4] * ay + m[8] * az) * w;
+            ny += (m[1] * ax + m[5] * ay + m[9] * az) * w;
+            nz += (m[2] * ax + m[6] * ay + m[10] * az) * w;
+          }
+        }
+        const o = v * 3;
+        if (sum <= 1e-8) {
+          p[o] = base[o];
+          p[o + 1] = base[o + 1];
+          p[o + 2] = base[o + 2];
+          if (n && bn) {
+            n[o] = bn[o];
+            n[o + 1] = bn[o + 1];
+            n[o + 2] = bn[o + 2];
+          }
+        } else {
+          p[o] = px / sum;
+          p[o + 1] = py / sum;
+          p[o + 2] = pz / sum;
+          if (n && bn) {
+            const l = Math.hypot(nx, ny, nz) || 1;
+            n[o] = nx / l;
+            n[o + 1] = ny / l;
+            n[o + 2] = nz / l;
+          }
+        }
+      }
+      b.geometry.needsUpdate();
+      mesh.markDirty();
+    }
+    return this;
+  }
+  serialize() {
+    return { version: 1, bones: this.bones.map((b) => ({ name: b.name, parent: b.parent instanceof Bone ? b.parent.name : null, position: Array.from(b.position), rotation: Array.from(b.quaternion), scale: Array.from(b.scale) })) };
+  }
+  static restore(data) {
+    if (!data || data.version !== 1 || !Array.isArray(data.bones)) throw new TypeError("Invalid skeleton data");
+    const map = /* @__PURE__ */ new Map();
+    for (const d of data.bones) {
+      const b = new Bone(d.name);
+      b.position.set(d.position);
+      b.quaternion.set(d.rotation);
+      b.scale.set(d.scale);
+      map.set(d.name, b);
+    }
+    for (const d of data.bones) if (d.parent && map.has(d.parent)) map.get(d.parent).add(map.get(d.name));
+    return new _Skeleton(map.get(data.bones[0]?.name));
+  }
+};
+var SkeletalAnimator = class {
+  constructor(skeleton) {
+    if (!(skeleton instanceof Skeleton)) throw new TypeError("SkeletalAnimator requires Skeleton");
+    this.skeleton = skeleton;
+    this.clips = /* @__PURE__ */ new Map();
+    this.current = null;
+    this.time = 0;
+    this.speed = 1;
+    this.loop = true;
+    this.playing = false;
+    this.onEvent = null;
+    this._fadeFrom = null;
+    this._fadeDuration = 0;
+    this._fadeElapsed = 0;
+  }
+  addClip(name, clip) {
+    if (!clip || !(clip.duration > 0) || !Number.isFinite(clip.duration) || !Array.isArray(clip.tracks)) throw new TypeError("Clip requires positive finite duration and tracks");
+    for (const e of clip.events || []) if (!Number.isFinite(e.time) || e.time < 0 || e.time > clip.duration) throw new RangeError("Animation event time is outside its clip");
+    this.clips.set(name, clip);
+    return this;
+  }
+  play(name, { restart = true, loop = true, speed = 1, fade: fade2 = 0 } = {}) {
+    const c = this.clips.get(name);
+    if (!c) throw new RangeError("Unknown animation clip " + name);
+    if (!Number.isFinite(speed) || speed < 0 || !Number.isFinite(fade2) || fade2 < 0) throw new RangeError("speed and fade must be finite and non-negative");
+    if (fade2 > 0) {
+      this._fadeFrom = new Map(this.skeleton.bones.map((b) => [b.name, { position: Array.from(b.position), rotation: Array.from(b.quaternion), scale: Array.from(b.scale) }]));
+      this._fadeDuration = fade2;
+      this._fadeElapsed = 0;
+    } else {
+      this._fadeFrom = null;
+      this._fadeDuration = 0;
+    }
+    this.current = c;
+    this.name = name;
+    this.loop = loop;
+    this.speed = speed;
+    if (restart) {
+      this.time = 0;
+      this._emitEventsAt(0);
+    }
+    this.playing = true;
+    return this;
+  }
+  stop() {
+    this.playing = false;
+    this._fadeFrom = null;
+    return this;
+  }
+  update(dt) {
+    if (!Number.isFinite(dt) || dt < 0) throw new RangeError("SkeletalAnimator.update dt must be non-negative");
+    if (this.playing && this.current) {
+      this._advanceEvents(dt * this.speed);
+      const d = this.current.duration;
+      this._fadeElapsed += dt;
+      const blend = this._fadeFrom ? Math.min(1, this._fadeElapsed / this._fadeDuration) : 1;
+      for (const t of this.current.tracks) {
+        const bone = this.skeleton.getBone(t.bone);
+        if (!bone) continue;
+        const from = this._fadeFrom?.get(t.bone);
+        for (const prop of ["position", "rotation", "scale"]) if (t[prop]) {
+          const v = sampleKeys(t[prop], this.time, prop === "rotation");
+          let result = v;
+          if (from && blend < 1) {
+            if (prop === "rotation") {
+              result = [0, 0, 0, 1];
+              quat.slerp(result, from.rotation, v, blend);
+            } else result = v.map((x, i) => from[prop][i] + (x - from[prop][i]) * blend);
+          }
+          if (prop === "position") bone.setPosition(...result);
+          else if (prop === "scale") bone.setScale(...result);
+          else bone.setQuaternion(...result);
+        }
+      }
+      if (blend >= 1) this._fadeFrom = null;
+    }
+    this.skeleton.updateSkins();
+    return this;
+  }
+  _advanceEvents(delta) {
+    const d = this.current.duration, events = this.current.events || [];
+    if (!delta) return;
+    if (!this.loop) {
+      const end = Math.min(d, this.time + delta);
+      this._emitEventsBetween(this.time, end, events);
+      this.time = end;
+      if (end >= d) this.playing = false;
+      return;
+    }
+    let left = delta, pos = this.time, guard = 0;
+    while (left > 1e-10 && guard++ < 1e3) {
+      const step = Math.min(left, d - pos), end = pos + step;
+      this._emitEventsBetween(pos, end, events);
+      left -= step;
+      pos = end;
+      if (pos >= d - 1e-10) {
+        pos = 0;
+        this._emitEventsAt(0, events);
+      }
+    }
+    this.time = pos;
+  }
+  _emitEventsBetween(from, to, events = this.current?.events || []) {
+    if (!this.onEvent) return;
+    for (const e of events) if (e.time > from && e.time <= to) this.onEvent({ name: e.name ?? e.event, payload: e.payload, clip: this.name, time: e.time });
+  }
+  _emitEventsAt(time, events = this.current?.events || []) {
+    if (!this.onEvent) return;
+    for (const e of events) if (e.time === time) this.onEvent({ name: e.name ?? e.event, payload: e.payload, clip: this.name, time: e.time });
+  }
+};
+function sampleKeys(keys, time, isQuat) {
+  if (!keys.length) return isQuat ? [0, 0, 0, 1] : [0, 0, 0];
+  let a = keys[0], b = keys[keys.length - 1];
+  for (let i = 1; i < keys.length; i++) if (keys[i].time >= time) {
+    a = keys[i - 1];
+    b = keys[i];
+    break;
+  }
+  if (b.step) return a.value.slice();
+  const t = b.time === a.time ? 0 : Math.max(0, Math.min(1, (time - a.time) / (b.time - a.time)));
+  if (isQuat) {
+    const q = [0, 0, 0, 1];
+    quat.slerp(q, a.value, b.value, t);
+    return q;
+  }
+  return a.value.map((v, i) => v + (b.value[i] - v) * t);
+}
+
+// src/animation.js
+var c1 = 1.70158;
+var c3 = c1 + 1;
+var c4 = 2 * Math.PI / 3;
+var bounceOut = (x) => {
+  const n = 7.5625, d = 2.75;
+  if (x < 1 / d) return n * x * x;
+  if (x < 2 / d) return n * (x -= 1.5 / d) * x + 0.75;
+  if (x < 2.5 / d) return n * (x -= 2.25 / d) * x + 0.9375;
+  return n * (x -= 2.625 / d) * x + 0.984375;
+};
+var Easing = {
+  linear: (t) => t,
+  easeIn: (t) => t * t,
+  easeOut: (t) => 1 - (1 - t) * (1 - t),
+  easeInOut: (t) => t < 0.5 ? 2 * t * t : 1 - Math.pow(-2 * t + 2, 2) / 2,
+  cubicIn: (t) => t * t * t,
+  cubicOut: (t) => 1 - Math.pow(1 - t, 3),
+  cubicInOut: (t) => t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2,
+  sineIn: (t) => 1 - Math.cos(t * Math.PI / 2),
+  sineOut: (t) => Math.sin(t * Math.PI / 2),
+  sineInOut: (t) => -(Math.cos(Math.PI * t) - 1) / 2,
+  expoOut: (t) => t === 1 ? 1 : 1 - Math.pow(2, -10 * t),
+  backOut: (t) => 1 + c3 * Math.pow(t - 1, 3) + c1 * Math.pow(t - 1, 2),
+  bounceOut,
+  elasticOut: (t) => t === 0 ? 0 : t === 1 ? 1 : Math.pow(2, -10 * t) * Math.sin((t * 10 - 0.75) * c4) + 1,
+  step: (t) => t < 1 ? 0 : 1
+};
+var getEase = (e) => typeof e === "function" ? e : e === void 0 ? Easing.linear : Easing[e] || (() => {
+  throw new MassiveEngineError2("\u672A\u77E5\u306E easing: " + e, "E_ANIM");
+})();
+var COMP = { position: 3, scale: 3, rotation: 4 };
+var Track = class {
+  constructor(path, keys) {
+    this.path = path;
+    this.comps = COMP[path] || 0;
+    if (!Array.isArray(keys) || keys.length === 0) throw new MassiveEngineError2("Track: keys \u304C\u7A7A\u3067\u3059\u3002", "E_ANIM");
+    const k = keys.slice().sort((a, b) => a.time - b.time);
+    if (!this.comps) this.comps = Array.isArray(k[0].value) ? k[0].value.length : 1;
+    this.times = new Float64Array(k.length);
+    this.values = new Float64Array(k.length * this.comps);
+    this.eases = [];
+    k.forEach((key, i) => {
+      const v = Array.isArray(key.value) || ArrayBuffer.isView(key.value) ? key.value : [key.value];
+      if (v.length !== this.comps) throw new MassiveEngineError2(`Track(${path}): value \u306F ${this.comps} \u8981\u7D20\u304C\u5FC5\u8981\u3067\u3059\u3002`, "E_ANIM");
+      if (!(key.time >= 0) || !isFinite(key.time)) throw new MassiveEngineError2("Track: time \u306F 0 \u4EE5\u4E0A\u306E\u6709\u9650\u6570\u3002", "E_ANIM");
+      this.times[i] = key.time;
+      for (let c = 0; c < this.comps; c++) this.values[i * this.comps + c] = v[c];
+      this.eases.push(getEase(key.easing));
+    });
+    this.end = this.times[k.length - 1];
+  }
+  /** 時刻 t の値を out（長さ comps）へ。範囲外は端の値。 */
+  sample(t, out) {
+    const n = this.times.length, C = this.comps, T = this.times, V = this.values;
+    if (n === 1 || t <= T[0]) {
+      for (let c = 0; c < C; c++) out[c] = V[c];
+      return out;
+    }
+    if (t >= T[n - 1]) {
+      for (let c = 0; c < C; c++) out[c] = V[(n - 1) * C + c];
+      return out;
+    }
+    let lo = 0, hi = n - 1;
+    while (hi - lo > 1) {
+      const m = lo + hi >> 1;
+      if (T[m] <= t) lo = m;
+      else hi = m;
+    }
+    const u = this.eases[lo]((t - T[lo]) / (T[hi] - T[lo])), a = lo * C, b = hi * C;
+    if (this.path === "rotation") {
+      let bx = V[b], by = V[b + 1], bz = V[b + 2], bw = V[b + 3], d = V[a] * bx + V[a + 1] * by + V[a + 2] * bz + V[a + 3] * bw;
+      if (d < 0) {
+        d = -d;
+        bx = -bx;
+        by = -by;
+        bz = -bz;
+        bw = -bw;
+      }
+      let s0, s1;
+      if (1 - d > 1e-6) {
+        const om = Math.acos(d > 1 ? 1 : d), so = Math.sin(om);
+        s0 = Math.sin((1 - u) * om) / so;
+        s1 = Math.sin(u * om) / so;
+      } else {
+        s0 = 1 - u;
+        s1 = u;
+      }
+      const x = s0 * V[a] + s1 * bx, y = s0 * V[a + 1] + s1 * by, z = s0 * V[a + 2] + s1 * bz, w = s0 * V[a + 3] + s1 * bw, l = Math.hypot(x, y, z, w) || 1;
+      out[0] = x / l;
+      out[1] = y / l;
+      out[2] = z / l;
+      out[3] = w / l;
+      return out;
+    }
+    for (let c = 0; c < C; c++) out[c] = V[a + c] + (V[b + c] - V[a + c]) * u;
+    return out;
+  }
+};
+var AnimationClip = class {
+  /** o: { duration(省略時は最後のキー時刻), loop:'repeat'|'once'|'pingpong', tracks:[{path, keys}], events:[{time,name,data}] } */
+  constructor(name, o = {}) {
+    this.name = name;
+    this.loop = o.loop || "repeat";
+    if (!["repeat", "once", "pingpong"].includes(this.loop)) throw new MassiveEngineError2("loop \u306F 'repeat' | 'once' | 'pingpong'", "E_ANIM");
+    this.tracks = (o.tracks || []).map((t) => t instanceof Track ? t : new Track(t.path, t.keys));
+    this.duration = o.duration !== void 0 ? o.duration : this.tracks.reduce((m, t) => Math.max(m, t.end), 0);
+    if (!(this.duration > 0)) throw new MassiveEngineError2("AnimationClip: duration \u306F\u6B63\u306E\u6570\u304C\u5FC5\u8981\u3067\u3059\u3002", "E_ANIM");
+    this.events = (o.events || []).map((e) => ({ time: e.time, name: e.name, data: e.data })).sort((a, b) => a.time - b.time);
+  }
+};
+var _tmp = new Float64Array(4);
+var Animator = class extends Emitter {
+  /** target: Node（position/quaternion/scale と markDirty を持つもの）。null なら values のみ更新。 */
+  constructor(target = null) {
+    super();
+    this.target = target;
+    this.clips = /* @__PURE__ */ new Map();
+    this.states = /* @__PURE__ */ new Map();
+    this.active = [];
+    this.values = {};
+    this.paused = false;
+    this.speed = 1;
+    this.currentState = null;
+    this._acc = /* @__PURE__ */ new Map();
+  }
+  addClip(clip) {
+    this.clips.set(clip.name, clip);
+    return this;
+  }
+  /** 状態を定義（名前 → クリップ + 再生設定）。 */
+  addState(name, clipName, { speed = 1, loop } = {}) {
+    if (!this.clips.has(clipName)) throw new MassiveEngineError2("\u672A\u767B\u9332\u306E\u30AF\u30EA\u30C3\u30D7: " + clipName, "E_ANIM");
+    this.states.set(name, { clip: clipName, speed, loop });
+    return this;
+  }
+  /** 状態へ遷移（fade 秒でクロスフェード）。 */
+  go(stateName, { fade: fade2 = 0.2 } = {}) {
+    const s = this.states.get(stateName);
+    if (!s) throw new MassiveEngineError2("\u672A\u5B9A\u7FA9\u306E\u72B6\u614B: " + stateName, "E_ANIM");
+    if (this.currentState === stateName) return this;
+    this.currentState = stateName;
+    return this.play(s.clip, { fade: fade2, speed: s.speed, loop: s.loop, exclusive: true });
+  }
+  play(clipName, { fade: fade2 = 0, speed = 1, loop, weight = 1, startTime = 0, exclusive = true } = {}) {
+    const clip = this.clips.get(clipName);
+    if (!clip) throw new MassiveEngineError2("\u672A\u767B\u9332\u306E\u30AF\u30EA\u30C3\u30D7: " + clipName, "E_ANIM");
+    if (exclusive) for (const a of this.active) {
+      a.fadeOut = fade2 > 0 ? 1 / fade2 : Infinity;
+    }
+    const ex = this.active.find((a) => a.clip === clip && a.fadeOut === 0);
+    if (ex) {
+      ex.speed = speed;
+      return this;
+    }
+    this.active.push({ clip, time: startTime, dir: 1, speed, loop: loop || clip.loop, weight: fade2 > 0 ? 0 : weight, target: weight, fadeIn: fade2 > 0 ? 1 / fade2 : Infinity, fadeOut: 0, done: false });
+    return this;
+  }
+  stop(clipName) {
+    if (!clipName) {
+      this.active.length = 0;
+      return this;
+    }
+    this.active = this.active.filter((a) => a.clip.name !== clipName);
+    return this;
+  }
+  pause() {
+    this.paused = true;
+    return this;
+  }
+  resume() {
+    this.paused = false;
+    return this;
+  }
+  isPlaying(clipName) {
+    return this.active.some((a) => a.clip.name === clipName && !a.done);
+  }
+  getTime(clipName) {
+    const a = this.active.find((x) => x.clip.name === clipName);
+    return a ? a.time : 0;
+  }
+  _advance(a, dt) {
+    const clip = a.clip, D2 = clip.duration, prev = a.time;
+    let t = prev + dt * a.speed * this.speed * a.dir, wrapped = 0;
+    if (a.loop === "repeat") {
+      if (t >= D2) {
+        wrapped = Math.floor(t / D2);
+        t -= wrapped * D2;
+      } else if (t < 0) {
+        wrapped = -Math.ceil(-t / D2);
+        t = (t % D2 + D2) % D2;
+      }
+    } else if (a.loop === "once") {
+      if (t >= D2) {
+        t = D2;
+        a.done = true;
+      } else if (t < 0) {
+        t = 0;
+        a.done = true;
+      }
+    } else {
+      if (t >= D2) {
+        t = 2 * D2 - t;
+        a.dir = -1;
+      } else if (t < 0) {
+        t = -t;
+        a.dir = 1;
+      }
+    }
+    if (clip.events.length && dt * a.speed * this.speed * a.dir >= 0 && a.loop !== "pingpong") {
+      for (const e of clip.events) {
+        const hit = wrapped > 0 ? e.time > prev || e.time <= t || wrapped > 1 : e.time > prev && e.time <= t;
+        if (hit) this.emit("event", { name: e.name, data: e.data, clip: clip.name, time: e.time });
+      }
+    } else if (clip.events.length && a.loop === "pingpong") {
+      const lo = Math.min(prev, t), hi = Math.max(prev, t);
+      for (const e of clip.events) if (e.time > lo && e.time <= hi) this.emit("event", { name: e.name, data: e.data, clip: clip.name, time: e.time });
+    }
+    if (wrapped !== 0) this.emit("loop", { clip: clip.name, count: Math.abs(wrapped) });
+    a.time = t;
+    if (a.done) this.emit("finished", { clip: clip.name });
+  }
+  update(dt) {
+    if (this.paused || !(dt > 0)) return this;
+    for (const a of this.active) {
+      this._advance(a, dt);
+      if (a.fadeOut > 0) a.weight = Math.max(0, a.weight - dt * a.fadeOut);
+      else if (a.weight < a.target) a.weight = Math.min(a.target, a.weight + dt * a.fadeIn);
+    }
+    this.active = this.active.filter((a) => !(a.fadeOut > 0 && a.weight <= 0) && !(a.done && a.loop === "once" && a.fadeOut === 0 && false));
+    this._apply();
+    return this;
+  }
+  _apply() {
+    const acc = this._acc;
+    acc.clear();
+    for (const a of this.active) {
+      const w = a.weight;
+      if (!(w > 0)) continue;
+      for (const tr of a.clip.tracks) {
+        let e = acc.get(tr.path);
+        if (!e) {
+          e = { w: 0, v: new Float64Array(tr.comps) };
+          acc.set(tr.path, e);
+        }
+        tr.sample(a.time, _tmp);
+        if (tr.path === "rotation" && e.w > 0 && e.v[0] * _tmp[0] + e.v[1] * _tmp[1] + e.v[2] * _tmp[2] + e.v[3] * _tmp[3] < 0) for (let c = 0; c < 4; c++) e.v[c] -= w * _tmp[c];
+        else for (let c = 0; c < tr.comps; c++) e.v[c] += w * _tmp[c];
+        e.w += w;
+      }
+    }
+    const T = this.target;
+    for (const [path, e] of acc) {
+      const v = e.v, inv = e.w > 0 ? 1 / e.w : 0;
+      for (let c = 0; c < v.length; c++) v[c] *= inv;
+      if (path === "rotation") {
+        const l = Math.hypot(v[0], v[1], v[2], v[3]) || 1;
+        if (T) T.setQuaternion(v[0] / l, v[1] / l, v[2] / l, v[3] / l);
+      } else if (path === "position") {
+        if (T) T.setPosition(v[0], v[1], v[2]);
+      } else if (path === "scale") {
+        if (T) T.setScale(v[0], v[1], v[2]);
+      } else if (path.startsWith("value:")) this.values[path.slice(6)] = v.length === 1 ? v[0] : Array.from(v);
+    }
+  }
+};
 
 // src/formats/gltf.js
 var COMPONENTS = {
@@ -11418,14 +17897,14 @@ function toBytes2(data) {
   if (data instanceof Uint8Array) return data;
   if (data instanceof ArrayBuffer) return new Uint8Array(data);
   if (ArrayBuffer.isView(data)) return new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
-  throw new MassiveEngineError("glTF: ArrayBuffer / TypedArray \u304C\u5FC5\u8981\u3067\u3059\u3002", "E_GLTF");
+  throw new MassiveEngineError2("glTF: ArrayBuffer / TypedArray \u304C\u5FC5\u8981\u3067\u3059\u3002", "E_GLTF");
 }
 function parseGLB(data) {
   const bytes = toBytes2(data), dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-  if (bytes.byteLength < 12) throw new MassiveEngineError("GLB: \u30C7\u30FC\u30BF\u304C\u77ED\u3059\u304E\u307E\u3059\u3002", "E_GLB");
-  if (dv.getUint32(0, true) !== 1179937895) throw new MassiveEngineError("GLB: \u30DE\u30B8\u30C3\u30AF\u304C glTF \u3067\u306F\u3042\u308A\u307E\u305B\u3093\u3002", "E_GLB");
+  if (bytes.byteLength < 12) throw new MassiveEngineError2("GLB: \u30C7\u30FC\u30BF\u304C\u77ED\u3059\u304E\u307E\u3059\u3002", "E_GLB");
+  if (dv.getUint32(0, true) !== 1179937895) throw new MassiveEngineError2("GLB: \u30DE\u30B8\u30C3\u30AF\u304C glTF \u3067\u306F\u3042\u308A\u307E\u305B\u3093\u3002", "E_GLB");
   const version = dv.getUint32(4, true), length = dv.getUint32(8, true);
-  if (version !== 2) throw new MassiveEngineError("GLB: \u30D0\u30FC\u30B8\u30E7\u30F3 2 \u306E\u307F\u5BFE\u5FDC\uFF08\u5B9F\u969B " + version + "\uFF09", "E_GLB");
+  if (version !== 2) throw new MassiveEngineError2("GLB: \u30D0\u30FC\u30B8\u30E7\u30F3 2 \u306E\u307F\u5BFE\u5FDC\uFF08\u5B9F\u969B " + version + "\uFF09", "E_GLB");
   let offset = 12, json = null, bin = null;
   while (offset + 8 <= Math.min(length, bytes.byteLength)) {
     const len = dv.getUint32(offset, true), type = dv.getUint32(offset + 4, true), chunk = bytes.subarray(offset + 8, offset + 8 + len);
@@ -11433,31 +17912,31 @@ function parseGLB(data) {
       try {
         json = JSON.parse(new TextDecoder().decode(chunk));
       } catch (e) {
-        throw new MassiveEngineError("GLB: JSON \u30C1\u30E3\u30F3\u30AF\u304C\u4E0D\u6B63: " + e.message, "E_GLB", e);
+        throw new MassiveEngineError2("GLB: JSON \u30C1\u30E3\u30F3\u30AF\u304C\u4E0D\u6B63: " + e.message, "E_GLB", e);
       }
     } else if (type === 5130562) bin = chunk;
     offset += 8 + len;
     if (offset % 4) offset += 4 - offset % 4;
   }
-  if (!json) throw new MassiveEngineError("GLB: JSON \u30C1\u30E3\u30F3\u30AF\u304C\u3042\u308A\u307E\u305B\u3093\u3002", "E_GLB");
+  if (!json) throw new MassiveEngineError2("GLB: JSON \u30C1\u30E3\u30F3\u30AF\u304C\u3042\u308A\u307E\u305B\u3093\u3002", "E_GLB");
   return { json, bin };
 }
 function readAccessor(json, buffers, index) {
   const acc = json.accessors && json.accessors[index];
-  if (!acc) throw new MassiveEngineError("glTF: accessor " + index + " \u304C\u3042\u308A\u307E\u305B\u3093\u3002", "E_GLTF");
-  if (acc.sparse) throw new MassiveEngineError("glTF: sparse accessor \u306F\u672A\u5BFE\u5FDC\u3067\u3059\uFF08accessor " + index + "\uFF09", "E_GLTF_UNSUPPORTED");
+  if (!acc) throw new MassiveEngineError2("glTF: accessor " + index + " \u304C\u3042\u308A\u307E\u305B\u3093\u3002", "E_GLTF");
+  if (acc.sparse) throw new MassiveEngineError2("glTF: sparse accessor \u306F\u672A\u5BFE\u5FDC\u3067\u3059\uFF08accessor " + index + "\uFF09", "E_GLTF_UNSUPPORTED");
   const comp = COMPONENTS[acc.componentType], comps = TYPE_COMPS[acc.type];
-  if (!comp || !comps) throw new MassiveEngineError("glTF: \u672A\u77E5\u306E accessor \u5F62\u5F0F " + acc.componentType + "/" + acc.type, "E_GLTF");
+  if (!comp || !comps) throw new MassiveEngineError2("glTF: \u672A\u77E5\u306E accessor \u5F62\u5F0F " + acc.componentType + "/" + acc.type, "E_GLTF");
   const out = new (acc.normalized ? Float32Array : comp.array)(acc.count * comps);
   if (acc.bufferView === void 0) return out;
   const bv = json.bufferViews[acc.bufferView];
   const buf = buffers[bv.buffer];
-  if (!buf) throw new MassiveEngineError("glTF: buffer " + bv.buffer + " \u3092\u89E3\u6C7A\u3067\u304D\u307E\u305B\u3093\u3002", "E_GLTF");
+  if (!buf) throw new MassiveEngineError2("glTF: buffer " + bv.buffer + " \u3092\u89E3\u6C7A\u3067\u304D\u307E\u305B\u3093\u3002", "E_GLTF");
   const dv = new DataView(buf.buffer, buf.byteOffset, buf.byteLength);
   const base = (bv.byteOffset || 0) + (acc.byteOffset || 0), stride = bv.byteStride || comps * comp.size;
   for (let i = 0; i < acc.count; i++) for (let c = 0; c < comps; c++) {
     const off = base + i * stride + c * comp.size;
-    if (off + comp.size > dv.byteLength) throw new MassiveEngineError("glTF: accessor \u304C\u30D0\u30C3\u30D5\u30A1\u7BC4\u56F2\u3092\u8D85\u3048\u3066\u3044\u307E\u3059\u3002", "E_GLTF");
+    if (off + comp.size > dv.byteLength) throw new MassiveEngineError2("glTF: accessor \u304C\u30D0\u30C3\u30D5\u30A1\u7BC4\u56F2\u3092\u8D85\u3048\u3066\u3044\u307E\u3059\u3002", "E_GLTF");
     let v = dv[comp.get](off, true);
     if (acc.normalized) v = comp.norm(v);
     out[i * comps + c] = v;
@@ -11513,11 +17992,16 @@ function toTriangles(mode, count, indices) {
     for (let i = 1; i + 1 < count; i++) out.push(at(0), at(i), at(i + 1));
     return Uint32Array.from(out);
   }
-  throw new MassiveEngineError("glTF: \u672A\u5BFE\u5FDC\u306E primitive mode " + mode + "\uFF08\u70B9\u30FB\u7DDA\u306F\u672A\u5BFE\u5FDC\uFF09", "E_GLTF_UNSUPPORTED");
+  throw new MassiveEngineError2("glTF: \u672A\u5BFE\u5FDC\u306E primitive mode " + mode + "\uFF08\u70B9\u30FB\u7DDA\u306F\u672A\u5BFE\u5FDC\uFF09", "E_GLTF_UNSUPPORTED");
 }
 function parseGLTF(json, bin = null, { buffers: extraBuffers = null, applyTransforms = true, scene: sceneOverride = null } = {}) {
   if (typeof json === "string") json = JSON.parse(json);
-  if (!json || json.asset === void 0 || !String(json.asset.version || "").startsWith("2")) throw new MassiveEngineError("glTF: asset.version 2.x \u304C\u5FC5\u8981\u3067\u3059\u3002", "E_GLTF");
+  if (!json || json.asset === void 0 || !String(json.asset.version || "").startsWith("2")) throw new MassiveEngineError2("glTF: asset.version 2.x \u304C\u5FC5\u8981\u3067\u3059\u3002", "E_GLTF");
+  const warnings = [];
+  const requiredExt = json.extensionsRequired || [];
+  if (requiredExt.length) throw new MassiveEngineError2("glTF: \u5FC5\u9808\u62E1\u5F35\u306F\u672A\u5BFE\u5FDC\u3067\u3059: " + requiredExt.join(", "), "E_GLTF_UNSUPPORTED");
+  const usedExt = json.extensionsUsed || [];
+  if (usedExt.length) warnings.push("extensionsUsed \u3092\u7121\u8996\u3057\u307E\u3057\u305F\uFF08\u898B\u305F\u76EE\u304C\u5909\u308F\u308B\u53EF\u80FD\u6027\uFF09: " + usedExt.join(", "));
   const buffers = resolveBuffers(json, bin, extraBuffers);
   const nodes = json.nodes || [];
   const sceneIndex = sceneOverride !== null ? sceneOverride : json.scene === void 0 ? 0 : json.scene;
@@ -11525,20 +18009,22 @@ function parseGLTF(json, bin = null, { buffers: extraBuffers = null, applyTransf
   const roots = scene && scene.nodes ? scene.nodes.slice() : nodes.map((_, i) => i).filter((i) => !nodes.some((n) => (n.children || []).includes(i)));
   const outNodes = [], meshes = [];
   const nrmMat = new Float64Array(9), inv = mat4.create();
-  const walk = (index, parentMatrix) => {
+  const walk = (index, parentMatrix, parentIndex = null) => {
     const n = nodes[index];
     if (!n) return;
     const local = nodeLocalMatrix(n), world = mat4.create();
     if (parentMatrix) mat4.multiply(world, parentMatrix, local);
     else mat4.copy(world, local);
-    outNodes.push({ index, name: n.name || "", parent: null, matrix: Array.from(world), mesh: n.mesh === void 0 ? null : n.mesh });
+    outNodes.push({ index, name: n.name || "", parent: parentIndex, matrix: Array.from(world), localMatrix: Array.from(local), mesh: n.mesh === void 0 ? null : n.mesh, skin: n.skin === void 0 ? null : n.skin });
     if (n.mesh !== void 0) {
       const mesh = (json.meshes || [])[n.mesh];
-      if (!mesh) throw new MassiveEngineError("glTF: mesh " + n.mesh + " \u304C\u3042\u308A\u307E\u305B\u3093\u3002", "E_GLTF");
+      if (!mesh) throw new MassiveEngineError2("glTF: mesh " + n.mesh + " \u304C\u3042\u308A\u307E\u305B\u3093\u3002", "E_GLTF");
       const prims = [];
       for (const prim of mesh.primitives || []) {
         const A = prim.attributes || {};
-        if (A.POSITION === void 0) throw new MassiveEngineError("glTF: POSITION \u306E\u306A\u3044 primitive \u306F\u672A\u5BFE\u5FDC\u3067\u3059\u3002", "E_GLTF");
+        if (prim.extensions && prim.extensions.KHR_draco_mesh_compression) throw new MassiveEngineError2("glTF: KHR_draco_mesh_compression \u306F\u672A\u5BFE\u5FDC\u3067\u3059\uFF08mesh " + n.mesh + "\uFF09", "E_GLTF_UNSUPPORTED");
+        if (prim.targets && prim.targets.length) warnings.push("\u30E2\u30FC\u30D5\u30BF\u30FC\u30B2\u30C3\u30C8\u3092\u30B9\u30AD\u30C3\u30D7\u3057\u307E\u3057\u305F\uFF08mesh " + n.mesh + " primitive\uFF09");
+        if (A.POSITION === void 0) throw new MassiveEngineError2("glTF: POSITION \u306E\u306A\u3044 primitive \u306F\u672A\u5BFE\u5FDC\u3067\u3059\u3002", "E_GLTF");
         const pos = readAccessor(json, buffers, A.POSITION);
         const nor = A.NORMAL !== void 0 ? readAccessor(json, buffers, A.NORMAL) : null;
         const uv = A.TEXCOORD_0 !== void 0 ? readAccessor(json, buffers, A.TEXCOORD_0) : null;
@@ -11555,6 +18041,8 @@ function parseGLTF(json, bin = null, { buffers: extraBuffers = null, applyTransf
         const idxAcc = prim.indices !== void 0 ? readAccessor(json, buffers, prim.indices) : null;
         const count = idxAcc ? idxAcc.length : pos.length / 3;
         const indices = toTriangles(prim.mode === void 0 ? 4 : prim.mode, count, idxAcc);
+        const joints = A.JOINTS_0 !== void 0 ? Uint32Array.from(readAccessor(json, buffers, A.JOINTS_0)) : null;
+        const weights = A.WEIGHTS_0 !== void 0 ? Float32Array.from(readAccessor(json, buffers, A.WEIGHTS_0)) : null;
         if (applyTransforms) {
           const P = new Float64Array(3);
           for (let i = 0; i < pos.length; i += 3) {
@@ -11579,22 +18067,252 @@ function parseGLTF(json, bin = null, { buffers: extraBuffers = null, applyTransf
             }
           }
         }
-        prims.push({ geometry: { positions: Array.from(pos), normals: nor ? Array.from(nor) : null, uvs: uv ? Array.from(uv) : null, colors: col ? Array.from(col) : null, indices: Array.from(indices) }, material: prim.material === void 0 ? null : prim.material, mode: prim.mode === void 0 ? 4 : prim.mode, attributes: Object.keys(A) });
+        prims.push({ geometry: { positions: Array.from(pos), normals: nor ? Array.from(nor) : null, uvs: uv ? Array.from(uv) : null, colors: col ? Array.from(col) : null, indices: Array.from(indices) }, joints, weights, material: prim.material === void 0 ? null : prim.material, mode: prim.mode === void 0 ? 4 : prim.mode, attributes: Object.keys(A) });
       }
-      meshes.push({ name: mesh.name || n.name || "mesh-" + n.mesh, node: index, nodeName: n.name || "", matrix: Array.from(world), primitives: prims });
+      meshes.push({ name: mesh.name || n.name || "mesh-" + n.mesh, node: index, nodeName: n.name || "", matrix: Array.from(world), skin: n.skin === void 0 ? null : n.skin, primitives: prims });
     }
-    for (const c of n.children || []) walk(c, world);
+    for (const c of n.children || []) walk(c, world, index);
   };
   for (const r of roots) walk(r, null);
-  return { json, scene: sceneIndex, scenes: json.scenes || [], nodes: outNodes, meshes, materials: json.materials || [], animations: json.animations || [], skins: json.skins || [] };
+  const skinDefinitions = (json.skins || []).map((s, i) => ({
+    index: i,
+    name: s.name || "skin-" + i,
+    joints: (s.joints || []).slice(),
+    skeleton: s.skeleton === void 0 ? null : s.skeleton,
+    inverseBindMatrices: s.inverseBindMatrices === void 0 ? null : Float32Array.from(readAccessor(json, buffers, s.inverseBindMatrices))
+  }));
+  const animationClips = [];
+  for (let ai = 0; ai < (json.animations || []).length; ai++) {
+    const anim = json.animations[ai], byNode = /* @__PURE__ */ new Map();
+    let duration = 0;
+    for (const ch of anim.channels || []) {
+      const sampler = anim.samplers && anim.samplers[ch.sampler];
+      const target = ch.target || {};
+      if (!sampler || target.node === void 0 || !["translation", "rotation", "scale"].includes(target.path)) continue;
+      const times = readAccessor(json, buffers, sampler.input);
+      const values = readAccessor(json, buffers, sampler.output);
+      const comps = target.path === "rotation" ? 4 : 3;
+      const interp = sampler.interpolation || "LINEAR";
+      const keys = [];
+      for (let k = 0; k < times.length; k++) {
+        const base = interp === "CUBICSPLINE" ? (k * 3 + 1) * comps : k * comps;
+        const key = { time: times[k], value: Array.from(values.slice(base, base + comps)) };
+        if (interp === "STEP") key.step = true;
+        keys.push(key);
+        if (times[k] > duration) duration = times[k];
+      }
+      if (!byNode.has(target.node)) byNode.set(target.node, {});
+      const entry = byNode.get(target.node);
+      (entry[target.path] || (entry[target.path] = [])).push(...keys);
+    }
+    const tracks = [];
+    for (const [nodeIndex, t] of byNode) {
+      const track = { bone: json.nodes && json.nodes[nodeIndex] && json.nodes[nodeIndex].name || "node-" + nodeIndex, node: nodeIndex };
+      if (t.translation) track.position = t.translation;
+      if (t.rotation) track.rotation = t.rotation;
+      if (t.scale) track.scale = t.scale;
+      tracks.push(track);
+    }
+    if (tracks.length) animationClips.push({ name: anim.name || "animation-" + ai, duration: duration || 1, tracks });
+  }
+  const images = (json.images || []).map((img, i) => {
+    let bytes = null, uri = img.uri || null, mimeType = img.mimeType || null;
+    if (uri && uri.startsWith("data:")) {
+      const comma = uri.indexOf(",");
+      if (comma < 0) throw new MassiveEngineError2("glTF: image \u306E data URI \u304C\u4E0D\u6B63\u3067\u3059\u3002", "E_GLTF");
+      const meta = uri.slice(0, comma), payload = uri.slice(comma + 1);
+      mimeType = (meta.match(/^data:([^;]+)/) || [])[1] || mimeType;
+      bytes = /;base64/.test(meta) ? base64ToBytes2(payload) : new TextEncoder().encode(decodeURIComponent(payload));
+      uri = null;
+    } else if (img.bufferView !== void 0) {
+      const bv = json.bufferViews[img.bufferView], buf = buffers[bv.buffer];
+      if (!buf) throw new MassiveEngineError2("glTF: image \u306E bufferView \u3092\u89E3\u6C7A\u3067\u304D\u307E\u305B\u3093\u3002", "E_GLTF");
+      bytes = buf.slice(bv.byteOffset || 0, (bv.byteOffset || 0) + bv.byteLength);
+    }
+    return { index: i, name: img.name || "", mimeType, uri, bufferView: img.bufferView === void 0 ? null : img.bufferView, bytes };
+  });
+  const samplers = (json.samplers || []).map((s, i) => ({ index: i, ...samplerOptions(s) }));
+  const textures = (json.textures || []).map((t, i) => ({ index: i, name: t.name || "", source: t.source === void 0 ? null : t.source, sampler: t.sampler === void 0 ? null : t.sampler, options: samplers[t.sampler] ? { wrapS: samplers[t.sampler].wrapS, wrapT: samplers[t.sampler].wrapT, minFilter: samplers[t.sampler].minFilter, magFilter: samplers[t.sampler].magFilter } : {} }));
+  return { json, scene: sceneIndex, scenes: json.scenes || [], nodes: outNodes, meshes, materials: json.materials || [], images, textures, samplers, animations: json.animations || [], animationClips, skins: json.skins || [], skinDefinitions, warnings };
+}
+function base64ToBytes2(payload) {
+  if (typeof atob === "function") {
+    const s = atob(payload);
+    const out = new Uint8Array(s.length);
+    for (let k = 0; k < s.length; k++) out[k] = s.charCodeAt(k);
+    return out;
+  }
+  return new Uint8Array(Buffer.from(payload, "base64"));
+}
+var WRAP_S = { 33071: "clamp", 33648: "mirror", 10497: "repeat" };
+function samplerOptions(s = {}) {
+  const min = s.minFilter;
+  return {
+    wrapS: WRAP_S[s.wrapS] || "repeat",
+    wrapT: WRAP_S[s.wrapT] || "repeat",
+    magFilter: s.magFilter === 9728 ? "nearest" : "linear",
+    minFilter: [9984, 9985, 9986, 9987].includes(min) ? "mipmap" : min === 9728 ? "nearest" : "linear"
+  };
+}
+function quatFromMat3(m00, m01, m02, m10, m11, m12, m20, m21, m22) {
+  const tr = m00 + m11 + m22;
+  let x, y, z, w;
+  if (tr > 0) {
+    const s = Math.sqrt(tr + 1) * 2;
+    w = 0.25 * s;
+    x = (m21 - m12) / s;
+    y = (m02 - m20) / s;
+    z = (m10 - m01) / s;
+  } else if (m00 > m11 && m00 > m22) {
+    const s = Math.sqrt(1 + m00 - m11 - m22) * 2;
+    w = (m21 - m12) / s;
+    x = 0.25 * s;
+    y = (m01 + m10) / s;
+    z = (m02 + m20) / s;
+  } else if (m11 > m22) {
+    const s = Math.sqrt(1 + m11 - m00 - m22) * 2;
+    w = (m02 - m20) / s;
+    x = (m01 + m10) / s;
+    y = 0.25 * s;
+    z = (m12 + m21) / s;
+  } else {
+    const s = Math.sqrt(1 + m22 - m00 - m11) * 2;
+    w = (m10 - m01) / s;
+    x = (m02 + m20) / s;
+    y = (m12 + m21) / s;
+    z = 0.25 * s;
+  }
+  return [x, y, z, w];
+}
+function decomposeNodeMatrix(m) {
+  const sx = Math.hypot(m[0], m[1], m[2]) || 1, sy = Math.hypot(m[4], m[5], m[6]) || 1, sz = Math.hypot(m[8], m[9], m[10]) || 1;
+  return {
+    position: [m[12], m[13], m[14]],
+    rotation: quatFromMat3(m[0] / sx, m[4] / sy, m[8] / sz, m[1] / sx, m[5] / sy, m[9] / sz, m[2] / sx, m[6] / sy, m[10] / sz),
+    scale: [sx, sy, sz]
+  };
+}
+function gltfSkinToSkeleton(json, skinIndex = 0, { bonePrefix = "" } = {}) {
+  const skin = (json.skins || [])[skinIndex];
+  if (!skin) throw new MassiveEngineError2("glTF: skin " + skinIndex + " \u304C\u3042\u308A\u307E\u305B\u3093\u3002", "E_GLTF");
+  const nodes = json.nodes || [], jointIndices = skin.joints || [];
+  if (!jointIndices.length) throw new MassiveEngineError2("glTF: skin \u306B joints \u304C\u3042\u308A\u307E\u305B\u3093\u3002", "E_GLTF");
+  const parentOf = new Int32Array(nodes.length).fill(-1);
+  for (let i = 0; i < nodes.length; i++) for (const c of nodes[i].children || []) if (c < parentOf.length) parentOf[c] = i;
+  const boneOf = /* @__PURE__ */ new Map();
+  for (const ji of jointIndices) {
+    const n = nodes[ji] || {};
+    const bone = new Bone(bonePrefix + (n.name || "joint-" + ji));
+    const trs = n.matrix ? decomposeNodeMatrix(n.matrix) : { position: n.translation || [0, 0, 0], rotation: n.rotation || [0, 0, 0, 1], scale: n.scale || [1, 1, 1] };
+    bone.setPosition(...trs.position);
+    bone.setQuaternion(...trs.rotation);
+    bone.setScale(...trs.scale);
+    boneOf.set(ji, bone);
+  }
+  const roots = [];
+  for (const ji of jointIndices) {
+    const bone = boneOf.get(ji);
+    let p = parentOf[ji], parentBone = null;
+    while (p !== -1) {
+      if (boneOf.has(p)) {
+        parentBone = boneOf.get(p);
+        break;
+      }
+      p = parentOf[p];
+    }
+    if (parentBone) parentBone.add(bone);
+    else roots.push(bone);
+  }
+  let root;
+  if (roots.length === 1) root = roots[0];
+  else {
+    root = new Bone(bonePrefix + "skin-root");
+    for (const b of roots) root.add(b);
+  }
+  const skeleton = new Skeleton(root);
+  return { skeleton, root, joints: skeleton.bones, jointNodes: jointIndices.slice(), inverseBindMatrices: skin.inverseBindMatrices === void 0 ? null : skin.inverseBindMatrices };
 }
 var hex = (c) => "#" + [c[0], c[1], c[2]].map((v) => Math.round(Math.max(0, Math.min(1, v)) * 255).toString(16).padStart(2, "0")).join("");
-function gltfMaterialToOptions(m = {}) {
-  const pbr = m.pbrMetallicRoughness || {}, base = pbr.baseColorFactor || [1, 1, 1, 1], em = m.emissiveFactor || [0, 0, 0];
+function gltfMaterialToOptions(m = {}, { pbr = false, textureResolver = null } = {}) {
+  const pbrData = m.pbrMetallicRoughness || {}, base = pbrData.baseColorFactor || [1, 1, 1, 1], em = m.emissiveFactor || [0, 0, 0];
   const o = { color: hex(base), opacity: base[3] === void 0 ? 1 : base[3], transparent: base[3] !== void 0 && base[3] < 1 || m.alphaMode === "BLEND", doubleSided: !!m.doubleSided };
   if (em.some((v) => v > 0)) o.emissive = hex(em);
+  o.metallic = pbrData.metallicFactor === void 0 ? 1 : pbrData.metallicFactor;
+  o.roughness = pbrData.roughnessFactor === void 0 ? 1 : pbrData.roughnessFactor;
+  if (pbr) o.pbr = true;
+  if (m.alphaMode === "MASK") o.alphaTest = m.alphaCutoff === void 0 ? 0.5 : m.alphaCutoff;
+  const tex = (slot) => slot && slot.index !== void 0 && textureResolver ? textureResolver(slot.index, slot.texCoord || 0) : null;
+  const baseTex = tex(pbrData.baseColorTexture);
+  if (baseTex) o.map = baseTex;
+  const nm = tex(m.normalTexture);
+  if (nm) {
+    o.normalMap = nm;
+    o.normalScale = m.normalTexture.scale === void 0 ? 1 : m.normalTexture.scale;
+  }
+  o.textureRefs = { baseColor: pbrData.baseColorTexture || null, metallicRoughness: pbrData.metallicRoughnessTexture || null, normal: m.normalTexture || null, emissive: m.emissiveTexture || null, occlusion: m.occlusionTexture || null };
   return o;
 }
+var GLTFAnimationPlayer = class {
+  constructor(doc, { resolveNode = null, loop = "repeat" } = {}) {
+    if (!doc || !Array.isArray(doc.animationClips)) throw new TypeError("GLTFAnimationPlayer: parseGLTF \u306E doc \u304C\u5FC5\u8981\u3067\u3059\u3002");
+    if (!["repeat", "once", "pingpong"].includes(loop)) throw new RangeError("GLTFAnimationPlayer: loop \u306F repeat / once / pingpong\u3002");
+    this.doc = doc;
+    this.resolveNode = typeof resolveNode === "function" ? resolveNode : () => null;
+    this.loop = loop;
+    this.animators = [];
+    this.current = null;
+    this.time = 0;
+    this.paused = false;
+    this.skippedTracks = 0;
+  }
+  get animations() {
+    return this.doc.animationClips.map((a) => a.name);
+  }
+  play(name) {
+    const anim = this.doc.animationClips.find((a, i) => a.name === name || String(i) === String(name));
+    if (!anim) throw new MassiveEngineError2("GLTFAnimationPlayer: \u30A2\u30CB\u30E1\u30FC\u30B7\u30E7\u30F3\u304C\u3042\u308A\u307E\u305B\u3093: " + name, "E_GLTF_ANIM");
+    this.stop();
+    this.current = anim;
+    this.time = 0;
+    this.skippedTracks = 0;
+    for (const tr of anim.tracks) {
+      const target = this.resolveNode(tr.node, tr.bone);
+      if (!target) {
+        this.skippedTracks++;
+        continue;
+      }
+      const tracks = [];
+      for (const path of ["position", "rotation", "scale"]) if (tr[path] && tr[path].length) tracks.push({ path, keys: tr[path].map((k) => ({ time: k.time, value: k.value, easing: k.step ? "step" : void 0 })) });
+      if (!tracks.length) continue;
+      const clip = new AnimationClip(anim.name + ":node" + tr.node, { duration: anim.duration, loop: this.loop, tracks });
+      const animator = new Animator(target);
+      animator.addClip(clip);
+      animator.play(clip.name);
+      this.animators.push(animator);
+    }
+    return this;
+  }
+  update(dt) {
+    if (this.paused || !(dt > 0)) return this;
+    this.time += dt;
+    for (const a of this.animators) a.update(dt);
+    return this;
+  }
+  pause() {
+    this.paused = true;
+    return this;
+  }
+  resume() {
+    this.paused = false;
+    return this;
+  }
+  stop() {
+    for (const a of this.animators) a.stop();
+    this.animators.length = 0;
+    this.current = null;
+    return this;
+  }
+};
 
 // src/formats/hdr.js
 function bytesOf2(data) {
@@ -11602,7 +18320,7 @@ function bytesOf2(data) {
   if (data instanceof Uint8Array) return data;
   if (data instanceof ArrayBuffer) return new Uint8Array(data);
   if (ArrayBuffer.isView(data)) return new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
-  throw new MassiveEngineError("HDR: string / ArrayBuffer / TypedArray \u304C\u5FC5\u8981\u3067\u3059\u3002", "E_HDR");
+  throw new MassiveEngineError2("HDR: string / ArrayBuffer / TypedArray \u304C\u5FC5\u8981\u3067\u3059\u3002", "E_HDR");
 }
 function parseHDR(data) {
   const bytes = bytesOf2(data);
@@ -11617,7 +18335,7 @@ function parseHDR(data) {
     return s;
   };
   const first = readLine();
-  if (!/^#\?(RADIANCE|RGBE|HDR)/.test(first)) throw new MassiveEngineError("HDR: Radiance \u5F62\u5F0F\u3067\u306F\u3042\u308A\u307E\u305B\u3093\u3002", "E_HDR");
+  if (!/^#\?(RADIANCE|RGBE|HDR)/.test(first)) throw new MassiveEngineError2("HDR: Radiance \u5F62\u5F0F\u3067\u306F\u3042\u308A\u307E\u305B\u3093\u3002", "E_HDR");
   let exposure = 1, gamma = 1, format = "";
   for (let guard = 0; guard < 1e3; guard++) {
     const line = readLine();
@@ -11626,11 +18344,11 @@ function parseHDR(data) {
     else if (line.startsWith("EXPOSURE=")) exposure *= parseFloat(line.slice(9));
     else if (line.startsWith("GAMMA=")) gamma = parseFloat(line.slice(6));
   }
-  if (format && format !== "32-bit_rle_rgbe") throw new MassiveEngineError("HDR: \u672A\u5BFE\u5FDC\u306E FORMAT: " + format, "E_HDR_UNSUPPORTED");
+  if (format && format !== "32-bit_rle_rgbe") throw new MassiveEngineError2("HDR: \u672A\u5BFE\u5FDC\u306E FORMAT: " + format, "E_HDR_UNSUPPORTED");
   const res = readLine().trim().match(/^([+-])([XY])\s+(\d+)\s+([+-])([XY])\s+(\d+)$/);
-  if (!res) throw new MassiveEngineError("HDR: \u89E3\u50CF\u5EA6\u884C\u304C\u4E0D\u6B63\u3067\u3059\u3002", "E_HDR");
+  if (!res) throw new MassiveEngineError2("HDR: \u89E3\u50CF\u5EA6\u884C\u304C\u4E0D\u6B63\u3067\u3059\u3002", "E_HDR");
   const h = +res[3], w = +res[6];
-  if (!(w > 0 && h > 0) || w * h > 1 << 28) throw new MassiveEngineError("HDR: \u89E3\u50CF\u5EA6\u304C\u4E0D\u6B63\u3067\u3059\u3002", "E_HDR");
+  if (!(w > 0 && h > 0) || w * h > 1 << 28) throw new MassiveEngineError2("HDR: \u89E3\u50CF\u5EA6\u304C\u4E0D\u6B63\u3067\u3059\u3002", "E_HDR");
   const flipY = res[1] === "-" && res[2] === "Y", flipX = res[4] === "-" && res[5] === "X";
   const rgbe = new Uint8Array(w * h * 4);
   const put = (x, y, r, g, b, e) => {
@@ -11649,7 +18367,7 @@ function parseHDR(data) {
       for (let c = 0; c < 4; c++) {
         let i = 0;
         while (i < w) {
-          if (p >= bytes.length) throw new MassiveEngineError("HDR: \u30C7\u30FC\u30BF\u304C\u9014\u4E2D\u3067\u7D42\u4E86\u3057\u307E\u3057\u305F\u3002", "E_HDR");
+          if (p >= bytes.length) throw new MassiveEngineError2("HDR: \u30C7\u30FC\u30BF\u304C\u9014\u4E2D\u3067\u7D42\u4E86\u3057\u307E\u3057\u305F\u3002", "E_HDR");
           const n = bytes[p++];
           if (n > 128) {
             const run = n - 128, v = bytes[p++];
@@ -11659,13 +18377,13 @@ function parseHDR(data) {
             for (let k = 0; k < n; k++) scan[(i + k) * 4 + c] = bytes[p++];
             i += n;
           }
-          if (i > w) throw new MassiveEngineError("HDR: \u8D70\u67FB\u7DDA\u306E\u9577\u3055\u304C\u4E0D\u6B63\u3067\u3059\u3002", "E_HDR");
+          if (i > w) throw new MassiveEngineError2("HDR: \u8D70\u67FB\u7DDA\u306E\u9577\u3055\u304C\u4E0D\u6B63\u3067\u3059\u3002", "E_HDR");
         }
       }
       for (let i = 0; i < w; i++) put(i, y, scan[i * 4], scan[i * 4 + 1], scan[i * 4 + 2], scan[i * 4 + 3]);
     } else {
       for (; x < w; x++) {
-        if (p + 4 > bytes.length) throw new MassiveEngineError("HDR: \u30C7\u30FC\u30BF\u304C\u9014\u4E2D\u3067\u7D42\u4E86\u3057\u307E\u3057\u305F\u3002", "E_HDR");
+        if (p + 4 > bytes.length) throw new MassiveEngineError2("HDR: \u30C7\u30FC\u30BF\u304C\u9014\u4E2D\u3067\u7D42\u4E86\u3057\u307E\u3057\u305F\u3002", "E_HDR");
         const r = bytes[p], g = bytes[p + 1], b = bytes[p + 2], e = bytes[p + 3];
         p += 4;
         if (r === 1 && g === 1 && b === 1) {
@@ -11696,7 +18414,7 @@ function parseOBJ(text, { name = "" } = {}) {
   const lines = String(text).split(/\r?\n/);
   const ref = (s, len) => {
     const k = parseInt(s, 10);
-    if (!Number.isFinite(k) || k === 0) throw new MassiveEngineError("OBJ: \u4E0D\u6B63\u306A\u9762\u30A4\u30F3\u30C7\u30C3\u30AF\u30B9: " + s, "E_OBJ");
+    if (!Number.isFinite(k) || k === 0) throw new MassiveEngineError2("OBJ: \u4E0D\u6B63\u306A\u9762\u30A4\u30F3\u30C7\u30C3\u30AF\u30B9: " + s, "E_OBJ");
     return k > 0 ? k - 1 : len + k;
   };
   for (let li = 0; li < lines.length; li++) {
@@ -11720,7 +18438,7 @@ function parseOBJ(text, { name = "" } = {}) {
           let id = map.get(key);
           if (id === void 0) {
             const a = key.split("/"), vi = ref(a[0], V.length / 3);
-            if (vi * 3 + 2 >= V.length) throw new MassiveEngineError("OBJ: \u9802\u70B9\u756A\u53F7\u304C\u7BC4\u56F2\u5916 (\u884C " + (li + 1) + ")", "E_OBJ");
+            if (vi * 3 + 2 >= V.length) throw new MassiveEngineError2("OBJ: \u9802\u70B9\u756A\u53F7\u304C\u7BC4\u56F2\u5916 (\u884C " + (li + 1) + ")", "E_OBJ");
             id = pos.length / 3;
             pos.push(V[vi * 3], V[vi * 3 + 1], V[vi * 3 + 2]);
             if (a[1]) {
@@ -11737,7 +18455,7 @@ function parseOBJ(text, { name = "" } = {}) {
           }
           face.push(id);
         }
-        if (face.length < 3) throw new MassiveEngineError("OBJ: \u9762\u306E\u9802\u70B9\u304C 3 \u672A\u6E80 (\u884C " + (li + 1) + ")", "E_OBJ");
+        if (face.length < 3) throw new MassiveEngineError2("OBJ: \u9762\u306E\u9802\u70B9\u304C 3 \u672A\u6E80 (\u884C " + (li + 1) + ")", "E_OBJ");
         for (let k = 1; k + 1 < face.length; k++) idx.push(face[0], face[k], face[k + 1]);
         break;
       }
@@ -11745,7 +18463,7 @@ function parseOBJ(text, { name = "" } = {}) {
         break;
     }
   }
-  if (!pos.length) throw new MassiveEngineError("OBJ: \u9762\u304C\u898B\u3064\u304B\u308A\u307E\u305B\u3093\u3002", "E_OBJ");
+  if (!pos.length) throw new MassiveEngineError2("OBJ: \u9762\u304C\u898B\u3064\u304B\u308A\u307E\u305B\u3093\u3002", "E_OBJ");
   return { name, positions: pos, indices: idx, uvs: hasUV ? uv : null, normals: hasN && !nor.some((v, i) => i % 3 === 0 && v === 0 && nor[i + 1] === 0 && nor[i + 2] === 0) ? nor : null };
 }
 function validateGeometry(g) {
@@ -11767,11 +18485,11 @@ function validateGeometry(g) {
 function mergeGeometries(geos, mats = null) {
   let vc = 0, ic = 0;
   for (const g of geos) {
-    if (g.mode !== "triangles") throw new MassiveEngineError("mergeGeometries: triangles \u306E\u307F\u5BFE\u5FDC", "E_MERGE");
+    if (g.mode !== "triangles") throw new MassiveEngineError2("mergeGeometries: triangles \u306E\u307F\u5BFE\u5FDC", "E_MERGE");
     vc += g.vertexCount;
     ic += g.triangleCount * 3;
   }
-  const P = new Float32Array(vc * 3), Nn = new Float32Array(vc * 3), U2 = new Float32Array(vc * 2), I = vc > 65535 ? new Uint32Array(ic) : new Uint16Array(ic);
+  const P = new Float32Array(vc * 3), Nn = new Float32Array(vc * 3), U6 = new Float32Array(vc * 2), I = vc > 65535 ? new Uint32Array(ic) : new Uint16Array(ic);
   let vo = 0, io = 0;
   geos.forEach((g, gi) => {
     const m = mats && mats[gi], n = g.vertexCount;
@@ -11794,8 +18512,8 @@ function mergeGeometries(geos, mats = null) {
         Nn[o + 2] = nz;
       }
       if (g.uvs) {
-        U2[(vo + i) * 2] = g.uvs[i * 2];
-        U2[(vo + i) * 2 + 1] = g.uvs[i * 2 + 1];
+        U6[(vo + i) * 2] = g.uvs[i * 2];
+        U6[(vo + i) * 2 + 1] = g.uvs[i * 2 + 1];
       }
     }
     const cnt = g.triangleCount * 3;
@@ -11803,7 +18521,7 @@ function mergeGeometries(geos, mats = null) {
     vo += n;
     io += cnt;
   });
-  return new Geometry({ positions: P, normals: Nn, uvs: U2, indices: I });
+  return new Geometry({ positions: P, normals: Nn, uvs: U6, indices: I });
 }
 var matKey = (o) => JSON.stringify([o.color === void 0 ? 16777215 : o.color, o.emissive || 0, o.opacity === void 0 ? 1 : o.opacity, o.transparent, o.unlit, o.specular, o.shininess, o.doubleSided, o.blending, o.vertexColors, o.depthWrite, o.alphaTest, o.map ? o.map.id : null]);
 var ResourceManager = class extends AssetManager {
@@ -11828,7 +18546,7 @@ var ResourceManager = class extends AssetManager {
   async _fetch(url, kind) {
     this.fetches++;
     const r = await fetch(url);
-    if (!r.ok) throw new MassiveEngineError("\u8AAD\u307F\u8FBC\u307F\u5931\u6557 " + r.status + ": " + url, "E_ASSET_LOAD");
+    if (!r.ok) throw new MassiveEngineError2("\u8AAD\u307F\u8FBC\u307F\u5931\u6557 " + r.status + ": " + url, "E_ASSET_LOAD");
     return kind === "text" ? r.text() : kind === "json" ? r.json() : r.arrayBuffer();
   }
   loadText(url) {
@@ -12279,7 +18997,7 @@ var DebugDraw = class {
 // src/rigid/manifold.js
 var MAX_MANIFOLD_POINTS = 4;
 var CAP = 16;
-var EPS2 = 1e-9;
+var EPS3 = 1e-9;
 var ContactOut = class {
   constructor() {
     this.nx = 0;
@@ -12329,9 +19047,9 @@ var _v2 = new Float64Array(3);
 function reduce(o) {
   const n = o.count;
   if (n <= MAX_MANIFOLD_POINTS) return;
-  const P = o.p, D = o.depth, I = o.id;
+  const P = o.p, D2 = o.depth, I = o.id;
   let i0 = 0;
-  for (let k = 1; k < n; k++) if (D[k] > D[i0]) i0 = k;
+  for (let k = 1; k < n; k++) if (D2[k] > D2[i0]) i0 = k;
   let i1 = -1, best = -1;
   for (let k = 0; k < n; k++) {
     if (k === i0) continue;
@@ -12377,14 +19095,14 @@ function reduce(o) {
     tp[s * 3] = P[k * 3];
     tp[s * 3 + 1] = P[k * 3 + 1];
     tp[s * 3 + 2] = P[k * 3 + 2];
-    td[s] = D[k];
+    td[s] = D2[k];
     ti[s] = I[k];
   }
   for (let s = 0; s < 4; s++) {
     P[s * 3] = tp[s * 3];
     P[s * 3 + 1] = tp[s * 3 + 1];
     P[s * 3 + 2] = tp[s * 3 + 2];
-    D[s] = td[s];
+    D2[s] = td[s];
     I[s] = ti[s];
   }
   o.count = 4;
@@ -12395,7 +19113,7 @@ function sphereSphere2(S, a, b, o, m) {
   if (!(d2 < rr * rr)) return;
   const d = Math.sqrt(d2);
   let nx = 1, ny = 0, nz = 0;
-  if (d > EPS2) {
+  if (d > EPS3) {
     nx = dx / d;
     ny = dy / d;
     nz = dz / d;
@@ -12466,7 +19184,7 @@ function sphereCapsule2(S, a, b, o, m) {
   if (!(d2 < lim * lim)) return;
   const d = Math.sqrt(d2);
   let nx, ny, nz;
-  if (d > EPS2) {
+  if (d > EPS3) {
     nx = dx / d;
     ny = dy / d;
     nz = dz / d;
@@ -12700,18 +19418,18 @@ function segBoxClosest(lcx, lcy, lcz, lux, luy, luz, hl, hx, hy, hz, res) {
   let bestD2 = Infinity, bestT = 0;
   for (let i = 0; i + 1 < arr2.length; i++) {
     const t0 = arr2[i], t1 = arr2[i + 1], tm = (t0 + t1) * 0.5;
-    let num = 0, den = 0;
+    let num3 = 0, den = 0;
     for (let k = 0; k < 3; k++) {
       const l = c[k] + u[k] * tm;
       if (l > h[k]) {
-        num += u[k] * (c[k] - h[k]);
+        num3 += u[k] * (c[k] - h[k]);
         den += u[k] * u[k];
       } else if (l < -h[k]) {
-        num += u[k] * (c[k] + h[k]);
+        num3 += u[k] * (c[k] + h[k]);
         den += u[k] * u[k];
       }
     }
-    let t = den > 1e-18 ? -num / den : tm;
+    let t = den > 1e-18 ? -num3 / den : tm;
     t = t < t0 ? t0 : t > t1 ? t1 : t;
     let d2 = 0;
     for (let k = 0; k < 3; k++) {
@@ -12786,7 +19504,7 @@ function capsuleCapsule2(S, a, b, o, m) {
         if (!(d22 < lim * lim)) continue;
         const d3 = Math.sqrt(d22);
         let nx2, ny2, nz2;
-        if (d3 > EPS2) {
+        if (d3 > EPS3) {
           nx2 = dx2 / d3;
           ny2 = dy2 / d3;
           nz2 = dz2 / d3;
@@ -12812,7 +19530,7 @@ function capsuleCapsule2(S, a, b, o, m) {
   if (!(d2 < lim * lim)) return;
   const d = Math.sqrt(d2);
   let nx, ny, nz;
-  if (d > EPS2) {
+  if (d > EPS3) {
     nx = dx / d;
     ny = dy / d;
     nz = dz / d;
@@ -13276,7 +19994,7 @@ var RigidBodyWorld = class {
    *  ccd(true|false|未指定=自動) allowSleep(既定 true) userData node
    */
   addBody(d = {}) {
-    if (this.disposed) throw new MassiveEngineError("RigidBodyWorld \u306F dispose \u6E08\u307F\u3067\u3059\u3002", "E_DISPOSED");
+    if (this.disposed) throw new MassiveEngineError2("RigidBodyWorld \u306F dispose \u6E08\u307F\u3067\u3059\u3002", "E_DISPOSED");
     const btype = d.type === void 0 ? BODY_DYNAMIC : TYPE_BY_NAME[d.type];
     if (btype === void 0) throw new RangeError("addBody: type \u306F static/dynamic/kinematic \u306E\u3044\u305A\u308C\u304B\u3002");
     const shape = SHAPE_BY_NAME2[d.shape === void 0 ? "sphere" : d.shape];
@@ -14948,8 +21666,36 @@ var EFFECT_DEFAULTS = {
   posterize: { enabled: false, levels: 6 },
   dithering: { enabled: false, strength: 0.12 },
   outline: { enabled: false, threshold: 0.12, color: [0, 0, 0] },
-  pixelation: { enabled: false, pixelSize: 3 }
+  pixelation: { enabled: false, pixelSize: 3 },
+  // P3: HDR の圧縮。mode は 'aces' | 'reinhard' | 'filmic'
+  toneMapping: { enabled: false, mode: "aces", exposure: 1 },
+  // P3: 明部抽出 + ぼかし + 合成。段階5: softKnee（抽出の膝）/ radius（ぼかし半径倍率）
+  bloom: { enabled: false, threshold: 0.8, intensity: 0.6, iterations: 3, ...DEFAULT_BLOOM_FINISH_SETTINGS },
+  // 画面空間 AO（深度テクスチャから算出する近似。最終色に掛ける）
+  ao: { enabled: false, strength: 1, radius: 0.6 },
+  // 段階5: カメラの仕上げ（既定はすべて OFF。設定の詳細は camera-finish.js）
+  antialias: { ...DEFAULT_ANTIALIAS_SETTINGS },
+  depthOfField: { ...DEFAULT_DEPTH_OF_FIELD_SETTINGS },
+  motionBlur: { ...DEFAULT_MOTION_BLUR_SETTINGS },
+  vignette: { ...DEFAULT_VIGNETTE_SETTINGS },
+  colorGrade: { ...DEFAULT_COLOR_GRADE_SETTINGS }
 };
+var TONEMAP_MODES = Object.freeze(["aces", "reinhard", "filmic"]);
+function toneMapRGB(rgb, mode = "aces", exposure = 1) {
+  const e = Number.isFinite(exposure) ? Math.max(0, exposure) : 1;
+  const x = [rgb[0] * e, rgb[1] * e, rgb[2] * e];
+  const clamp0 = (v) => v < 0 ? 0 : v;
+  if (mode === "reinhard") return x.map((v) => clamp0(v) / (1 + clamp0(v)));
+  if (mode === "filmic") return x.map((v) => {
+    const q = clamp0(v);
+    const t = q / (q + 2.2);
+    return t * (t * 1.4 + 0.1) / (t * 1.4 + 0.25);
+  });
+  return x.map((v) => {
+    const q = clamp0(v) * 0.6;
+    return Math.min(1, Math.max(0, q * (2.51 * q + 0.03) / (q * (2.43 * q + 0.59) + 0.14)));
+  });
+}
 var PostProcessPipeline = class {
   constructor(options = {}) {
     this.enabled = options.enabled !== false;
@@ -14973,7 +21719,52 @@ var PostProcessPipeline = class {
       if (!Array.isArray(next.color) || next.color.length !== 3 || next.color.some((v) => !Number.isFinite(v))) throw new TypeError("outline.color must be three finite values");
     }
     if (name === "pixelation") next.pixelSize = Math.max(1, Math.min(64, Math.round(finite(next.pixelSize, "pixelSize"))));
+    if (name === "toneMapping") {
+      if (!TONEMAP_MODES.includes(next.mode)) throw new RangeError("toneMapping.mode must be one of " + TONEMAP_MODES.join(", "));
+      next.exposure = clamp2(finite(next.exposure, "exposure"), 0, 16);
+    }
+    if (name === "bloom") {
+      next.threshold = clamp2(finite(next.threshold, "threshold"), 0, 10);
+      next.intensity = clamp2(finite(next.intensity, "intensity"), 0, 5);
+      next.iterations = Math.max(1, Math.min(6, Math.round(finite(next.iterations, "iterations"))));
+      next.softKnee = clamp2(finite(next.softKnee === void 0 ? DEFAULT_BLOOM_FINISH_SETTINGS.softKnee : next.softKnee, "softKnee"), 0, 1);
+      next.radius = clamp2(finite(next.radius === void 0 ? DEFAULT_BLOOM_FINISH_SETTINGS.radius : next.radius, "radius"), 0.25, 4);
+    }
+    if (name === "ao") {
+      next.strength = clamp2(finite(next.strength, "strength"), 0, 3);
+      next.radius = clamp2(finite(next.radius, "radius"), 0.05, 5);
+    }
+    if (name === "antialias") {
+      if (!ANTIALIAS_MODES.includes(next.mode)) throw new RangeError("antialias.mode must be one of " + ANTIALIAS_MODES.join(", "));
+      next.samples = Math.max(2, Math.min(8, Math.round(finite(next.samples, "samples"))));
+      next.strength = clamp2(finite(next.strength, "strength"), 0, 1);
+    }
+    if (name === "depthOfField") {
+      next.focusDistance = clamp2(finite(next.focusDistance, "focusDistance"), 0.1, 500);
+      next.focusRange = clamp2(finite(next.focusRange, "focusRange"), 0.1, 200);
+      next.aperture = clamp2(finite(next.aperture, "aperture"), 0.7, 22);
+      next.focalLength = clamp2(finite(next.focalLength, "focalLength"), 8, 200);
+      next.maxBlur = clamp2(finite(next.maxBlur, "maxBlur"), 0, 32);
+    }
+    if (name === "motionBlur") {
+      next.strength = clamp2(finite(next.strength, "strength"), 0, 2);
+      next.shutter = clamp2(finite(next.shutter, "shutter"), 0, 1);
+      next.samples = Math.max(4, Math.min(24, Math.round(finite(next.samples, "samples"))));
+    }
+    if (name === "vignette") {
+      next.strength = clamp2(finite(next.strength, "strength"), 0, 1);
+      next.radius = clamp2(finite(next.radius, "radius"), 0, 1.5);
+      next.softness = clamp2(finite(next.softness, "softness"), 0.01, 1);
+    }
+    if (name === "colorGrade") {
+      if (!COLOR_GRADE_PRESET_NAMES.includes(next.preset)) throw new RangeError("colorGrade.preset must be one of " + COLOR_GRADE_PRESET_NAMES.join(", "));
+      next.saturation = clamp2(finite(next.saturation, "saturation"), 0, 2);
+      next.contrast = clamp2(finite(next.contrast, "contrast"), 0, 2);
+      next.temperature = clamp2(finite(next.temperature, "temperature"), -1, 1);
+      next.tint = clamp2(finite(next.tint, "tint"), -1, 1);
+    }
     this.effects.set(name, next);
+    this.revision++;
     return this;
   }
   /** Register a fragment shader body that transforms vec4 color using uv and uniforms. */
@@ -14994,6 +21785,7 @@ var PostProcessPipeline = class {
     const s = this.customShaders.get(name);
     if (!s || !(uniform in s.uniforms)) throw new RangeError(`Unknown shader uniform: ${name}.${uniform}`);
     s.uniforms[uniform] = value;
+    this.revision++;
     return this;
   }
   removeShader(name) {
@@ -15295,6 +22087,6293 @@ var SoftwareOcclusionCuller = class {
   }
 };
 
+// src/gpu-particle-shaders.js
+var PARTICLE_STRUCT_BYTES = 80;
+var PARTICLE_ATTRIBUTES = Object.freeze([
+  { name: "position", offset: 0, components: 3 },
+  { name: "life", offset: 12, components: 1 },
+  { name: "velocity", offset: 16, components: 3 },
+  { name: "maxLife", offset: 28, components: 1 },
+  { name: "acceleration", offset: 32, components: 3 },
+  { name: "size", offset: 44, components: 1 },
+  { name: "color", offset: 48, components: 4 },
+  { name: "rotation", offset: 64, components: 1 },
+  { name: "angularVelocity", offset: 68, components: 1 },
+  { name: "active", offset: 72, components: 1 },
+  { name: "rng", offset: 76, components: 1 }
+]);
+var PARTICLE_STRUCT = `
+struct Particle {
+  position: vec3f,
+  life: f32,
+  velocity: vec3f,
+  maxLife: f32,
+  acceleration: vec3f,
+  size: f32,
+  color: vec4f,
+  rotation: f32,
+  angularVelocity: f32,
+  alive: u32,
+  rng: u32,
+};
+struct Control {
+  activeCount: atomic<u32>,
+  emitted: atomic<u32>,
+  reserved0: u32,
+  reserved1: u32,
+};
+`;
+var RNG = `
+fn pcg(v: u32) -> u32 {
+  let state = v * 747796405u + 2891336453u;
+  let word = ((state >> ((state >> 28u) + 4u)) ^ state) * 277803737u;
+  return (word >> 22u) ^ word;
+}
+fn rnd(state: ptr<function, u32>) -> f32 {
+  *state = pcg(*state);
+  return f32(*state) * (1.0 / 4294967296.0);
+}
+fn unitSphere(state: ptr<function, u32>) -> vec3f {
+  let z = rnd(state) * 2.0 - 1.0;
+  let a = rnd(state) * 6.28318530718;
+  let r = sqrt(max(0.0, 1.0 - z * z));
+  return vec3f(r * cos(a), z, r * sin(a));
+}
+`;
+function simulationShader(workgroupSize = 64) {
+  return `${PARTICLE_STRUCT}${RNG}
+struct SimParams {
+  dtTime: vec4f,       // x=dt, y=time, z=capacity, w=drag
+  spawn: vec4u,       // x=spawnCount, y=spawnBase, z=seed, w=shape (0 point / 1 sphere / 2 box / 3 cone)
+  gravity: vec4f,
+  emitterPos: vec4f,
+  emitterDir: vec4f,   // xyz=direction, w=spread angle (rad)
+  shapeA: vec4f,      // x=sphere radius, y=cone height
+  boxExtents: vec4f,
+  speedLife: vec4f,   // speed min/max, lifetime min/max
+  sizeRot: vec4f,     // size min/max, angular speed min/max
+  color: vec4f,
+  accel: vec4f,
+  reserved: vec4f,
+};
+@group(0) @binding(0) var<storage, read_write> particles: array<Particle>;
+@group(0) @binding(1) var<storage, read_write> control: Control;
+@group(0) @binding(2) var<uniform> params: SimParams;
+
+fn emitPosition(state: ptr<function, u32>) -> vec3f {
+  let shape = params.spawn.w;
+  let radius = params.shapeA.x;
+  if (shape == 1u) {
+    return params.emitterPos.xyz + unitSphere(state) * radius * pow(rnd(state), 0.3333333);
+  } else if (shape == 2u) {
+    let h = params.boxExtents.xyz;
+    return params.emitterPos.xyz + vec3f((rnd(state) * 2.0 - 1.0) * h.x, (rnd(state) * 2.0 - 1.0) * h.y, (rnd(state) * 2.0 - 1.0) * h.z);
+  } else if (shape == 3u) {
+    let axis = normalize(params.emitterDir.xyz);
+    let up = select(vec3f(0.0, 1.0, 0.0), vec3f(1.0, 0.0, 0.0), abs(axis.y) > 0.99);
+    let bx = normalize(cross(axis, up));
+    let by = cross(axis, bx);
+    let t = rnd(state);
+    let rr = radius * t;
+    let a = rnd(state) * 6.28318530718;
+    return params.emitterPos.xyz + axis * (t * params.shapeA.y) + (bx * cos(a) + by * sin(a)) * rr;
+  }
+  return params.emitterPos.xyz;
+}
+fn emitDirection(state: ptr<function, u32>) -> vec3f {
+  let base = normalize(params.emitterDir.xyz);
+  return normalize(base + unitSphere(state) * tan(params.emitterDir.w));
+}
+
+@compute @workgroup_size(${workgroupSize})
+fn main(@builtin(global_invocation_id) gid: vec3u) {
+  let idx = gid.x;
+  let maxParticles = arrayLength(&particles);
+  if (idx >= maxParticles) { return; }
+  let dt = params.dtTime.x;
+  var p = particles[idx];
+
+  if (p.alive == 1u) {
+    p.life = p.life - dt;
+    if (p.life <= 0.0) {
+      p.alive = 0u;
+      atomicSub(&control.activeCount, 1u);
+    }
+  }
+
+  if (p.alive == 0u && params.spawn.x > 0u) {
+    let base = params.spawn.y % maxParticles;
+    let d = (idx + maxParticles - base) % maxParticles;
+    if (d < params.spawn.x) {
+      let serial = params.spawn.y + d;
+      var rng = pcg(params.spawn.z ^ (serial * 747796405u) ^ (idx * 2891336453u) ^ 0x9e3779b9u);
+      let pos = emitPosition(&rng);
+      let dir = emitDirection(&rng);
+      let speed = mix(params.speedLife.x, params.speedLife.y, rnd(&rng));
+      let life = mix(params.speedLife.z, params.speedLife.w, rnd(&rng));
+      p.position = pos;
+      p.velocity = dir * speed;
+      p.acceleration = params.accel.xyz;
+      p.life = life;
+      p.maxLife = life;
+      p.size = mix(params.sizeRot.x, params.sizeRot.y, rnd(&rng));
+      p.color = params.color;
+      p.rotation = rnd(&rng) * 6.28318530718;
+      p.angularVelocity = mix(params.sizeRot.z, params.sizeRot.w, rnd(&rng));
+      p.alive = 1u;
+      p.rng = rng;
+      atomicAdd(&control.activeCount, 1u);
+      atomicAdd(&control.emitted, 1u);
+    }
+  }
+
+  if (p.alive == 1u) {
+    p.velocity = p.velocity + (params.gravity.xyz + p.acceleration) * dt;
+    p.velocity = p.velocity * max(0.0, 1.0 - params.dtTime.w * dt);
+    p.position = p.position + p.velocity * dt;
+    p.rotation = p.rotation + p.angularVelocity * dt;
+  }
+  particles[idx] = p;
+}
+`;
+}
+function clearShader(workgroupSize = 64) {
+  return `${PARTICLE_STRUCT}
+@group(0) @binding(0) var<storage, read_write> particles: array<Particle>;
+@group(0) @binding(1) var<storage, read_write> control: Control;
+@compute @workgroup_size(${workgroupSize})
+fn main(@builtin(global_invocation_id) gid: vec3u) {
+  let i = gid.x;
+  if (i >= arrayLength(&particles)) { return; }
+  particles[i].alive = 0u;
+  particles[i].life = 0.0;
+  if (i == 0u) {
+    atomicStore(&control.activeCount, 0u);
+    atomicStore(&control.emitted, 0u);
+  }
+}
+`;
+}
+function renderShader() {
+  return `${PARTICLE_STRUCT}
+struct RenderParams {
+  viewProjection: mat4x4f,
+  cameraRight: vec4f,
+  cameraUp: vec4f,
+  viewport: vec4f,
+};
+@group(0) @binding(0) var<uniform> params: RenderParams;
+@group(0) @binding(1) var<storage, read> particles: array<Particle>;
+@group(0) @binding(2) var samp: sampler;
+@group(0) @binding(3) var tex: texture_2d<f32>;
+
+struct VSOut {
+  @builtin(position) position: vec4f,
+  @location(0) uv: vec2f,
+  @location(1) color: vec4f,
+};
+
+@vertex
+fn vsMain(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> VSOut {
+  var out: VSOut;
+  let p = particles[ii];
+  if (p.alive == 0u || p.life <= 0.0) {
+    out.position = vec4f(2.0, 2.0, 2.0, 1.0);
+    out.uv = vec2f(0.0);
+    out.color = vec4f(0.0);
+    return out;
+  }
+  var corners = array<vec2f, 6>(
+    vec2f(-1.0, -1.0), vec2f(1.0, -1.0), vec2f(-1.0, 1.0),
+    vec2f(-1.0, 1.0), vec2f(1.0, -1.0), vec2f(1.0, 1.0)
+  );
+  let c0 = corners[vi];
+  let cs = cos(p.rotation);
+  let sn = sin(p.rotation);
+  let c = vec2f(c0.x * cs - c0.y * sn, c0.x * sn + c0.y * cs);
+  let world = p.position + params.cameraRight.xyz * (c.x * p.size) + params.cameraUp.xyz * (c.y * p.size);
+  out.position = params.viewProjection * vec4f(world, 1.0);
+  out.uv = c0 * 0.5 + 0.5;
+  let t = clamp(p.life / max(p.maxLife, 1e-5), 0.0, 1.0);
+  out.color = vec4f(p.color.rgb, p.color.a * t);
+  return out;
+}
+
+@fragment
+fn fsMain(in: VSOut) -> @location(0) vec4f {
+  let texel = textureSample(tex, samp, in.uv);
+  let alpha = texel.a * in.color.a;
+  if (alpha <= 0.002) { discard; }
+  return vec4f(in.color.rgb * texel.rgb, alpha);
+}
+`;
+}
+
+// src/gpu-particle-presets.js
+var PRESETS = {
+  fire: {
+    emitter: {
+      shape: "sphere",
+      radius: 0.18,
+      direction: [0, 1, 0],
+      angle: 0.35,
+      emissionRate: 320,
+      speed: [0.6, 1.6],
+      lifetime: [0.5, 1.2],
+      size: [0.05, 0.12],
+      color: [1, 0.52, 0.12, 1],
+      acceleration: [0, 1.5, 0],
+      rotationSpeed: [-4, 4],
+      seed: 101
+    },
+    simulation: { gravity: [0, 1.2, 0], drag: 0.4, workgroupSize: 64 },
+    material: { blending: "additive", depthWrite: false }
+  },
+  smoke: {
+    emitter: {
+      shape: "sphere",
+      radius: 0.3,
+      direction: [0, 1, 0],
+      angle: 0.5,
+      emissionRate: 120,
+      speed: [0.2, 0.6],
+      lifetime: [2, 4],
+      size: [0.18, 0.45],
+      color: [0.36, 0.37, 0.4, 0.35],
+      acceleration: [0, 0.15, 0],
+      rotationSpeed: [-0.6, 0.6],
+      seed: 202
+    },
+    simulation: { gravity: [0, 0.35, 0], drag: 0.55, workgroupSize: 64 },
+    material: { blending: "alpha", depthWrite: false }
+  },
+  sparks: {
+    emitter: {
+      shape: "point",
+      direction: [0, 1, 0],
+      angle: 1.2,
+      emissionRate: 420,
+      speed: [3, 7],
+      lifetime: [0.3, 0.9],
+      size: [0.02, 0.05],
+      color: [1, 0.85, 0.3, 1],
+      rotationSpeed: [-8, 8],
+      seed: 303
+    },
+    simulation: { gravity: [0, -9.81, 0], drag: 0.15, workgroupSize: 64 },
+    material: { blending: "additive", depthWrite: false }
+  },
+  magic: {
+    emitter: {
+      shape: "sphere",
+      radius: 0.45,
+      direction: [0, 1, 0],
+      angle: 0.8,
+      emissionRate: 260,
+      speed: [0.3, 1.2],
+      lifetime: [1, 2.5],
+      size: [0.04, 0.1],
+      color: [0.55, 0.35, 1, 1],
+      acceleration: [0, 0.6, 0],
+      rotationSpeed: [-2, 2],
+      seed: 404
+    },
+    simulation: { gravity: [0, 0.2, 0], drag: 0.2, workgroupSize: 64 },
+    material: { blending: "additive", depthWrite: false }
+  },
+  dust: {
+    emitter: {
+      shape: "box",
+      extents: [2, 0.2, 2],
+      direction: [0, 1, 0],
+      angle: 0.6,
+      emissionRate: 80,
+      speed: [0.05, 0.3],
+      lifetime: [3, 6],
+      size: [0.02, 0.06],
+      color: [0.8, 0.75, 0.6, 0.5],
+      rotationSpeed: [-0.5, 0.5],
+      seed: 505
+    },
+    simulation: { gravity: [0, -0.05, 0], drag: 0.3, workgroupSize: 64 },
+    material: { blending: "alpha", depthWrite: false }
+  },
+  rain: {
+    emitter: {
+      shape: "box",
+      extents: [3, 0.2, 3],
+      position: [0, 3, 0],
+      direction: [0, -1, 0],
+      angle: 0.05,
+      emissionRate: 800,
+      speed: [6, 10],
+      lifetime: [1, 2],
+      size: [0.02, 0.04],
+      color: [0.5, 0.7, 1, 0.6],
+      rotationSpeed: [0, 0],
+      seed: 606
+    },
+    simulation: { gravity: [0, -12, 0], drag: 0.05, workgroupSize: 64 },
+    material: { blending: "alpha", depthWrite: false }
+  }
+};
+function deepFreeze(o) {
+  if (o && typeof o === "object") {
+    for (const v of Object.values(o)) deepFreeze(v);
+    Object.freeze(o);
+  }
+  return o;
+}
+function clone(o) {
+  if (Array.isArray(o)) return o.slice();
+  if (o && typeof o === "object") {
+    const r = {};
+    for (const [k, v] of Object.entries(o)) r[k] = clone(v);
+    return r;
+  }
+  return o;
+}
+var PARTICLE_PRESET_NAMES = Object.freeze(Object.keys(PRESETS));
+var PARTICLE_PRESETS = deepFreeze(PRESETS);
+function getParticlePreset(name) {
+  if (!Object.prototype.hasOwnProperty.call(PRESETS, name)) throw new RangeError("\u672A\u77E5\u306E Particle \u30D7\u30EA\u30BB\u30C3\u30C8: " + name + "\uFF08" + PARTICLE_PRESET_NAMES.join(", ") + "\uFF09");
+  return clone(PRESETS[name]);
+}
+
+// src/gpu-particles.js
+var PARTICLE_STRIDE = PARTICLE_STRUCT_BYTES;
+var PARTICLE_SHAPES = Object.freeze(["point", "sphere", "box", "cone"]);
+var SHAPE_INDEX = Object.freeze({ point: 0, sphere: 1, box: 2, cone: 3 });
+var TAU = Math.PI * 2;
+var CONTROL_BYTES = 16;
+var SIM_PARAMS_BYTES = 192;
+var RENDER_PARAMS_BYTES = 112;
+var PARTICLE_DEFAULTS = Object.freeze({
+  maxParticles: 1024,
+  emitter: {
+    shape: "point",
+    position: [0, 0, 0],
+    direction: [0, 1, 0],
+    radius: 1,
+    extents: [1, 1, 1],
+    height: 1,
+    angle: 0,
+    emissionRate: 100,
+    burstCount: 0,
+    speed: [1, 2],
+    lifetime: [1, 2],
+    size: [0.05, 0.1],
+    color: [1, 1, 1, 1],
+    acceleration: [0, 0, 0],
+    rotationSpeed: [-1, 1],
+    seed: 12345
+  },
+  simulation: { gravity: [0, -9.81, 0], drag: 0, workgroupSize: 64, maxDelta: 0.05, fixedTimeStep: 0, maxSubSteps: 4 },
+  material: { texture: null, blending: "alpha", depthTest: true, depthWrite: false }
+});
+var isNum = (v) => typeof v === "number" && Number.isFinite(v);
+function num(v, name, { min = -Infinity, max = Infinity, integer = false } = {}) {
+  if (!isNum(v) || v < min || v > max || integer && !Number.isInteger(v)) throw new RangeError(`${name}: ${integer ? "\u6574\u6570" : "\u6570\u5024"} ${min}\u301C${max} \u304C\u5FC5\u8981\u3067\u3059\uFF08\u53D7\u4FE1: ${String(v)}\uFF09\u3002`);
+  return v;
+}
+function vec32(v, name) {
+  if (!v || v.length !== 3) throw new TypeError(name + ": [x, y, z] \u304C\u5FC5\u8981\u3067\u3059\u3002");
+  return [num(v[0], name + "[0]"), num(v[1], name + "[1]"), num(v[2], name + "[2]")];
+}
+function range2(v, name, { min = 0, positive = false } = {}) {
+  if (!v || v.length !== 2) throw new TypeError(name + ": [min, max] \u304C\u5FC5\u8981\u3067\u3059\u3002");
+  const a = num(v[0], name + "[0]", { min }), b = num(v[1], name + "[1]", { min });
+  if (b < a) throw new RangeError(name + ": max \u306F min \u4EE5\u4E0A\u304C\u5FC5\u8981\u3067\u3059\uFF08" + a + " > " + b + "\uFF09\u3002");
+  if (positive && !(b > 0)) throw new RangeError(name + ": \u6B63\u306E\u5024\u304C\u5FC5\u8981\u3067\u3059\u3002");
+  return [a, b];
+}
+function color4(v, name) {
+  if (typeof v === "number" || typeof v === "string") {
+    const c2 = parseColor(v);
+    return [c2[0], c2[1], c2[2], 1];
+  }
+  if (!v || v.length < 3) throw new TypeError(name + ": \u8272\uFF08\u6570\u5024 / hex / [r,g,b(,a)]\uFF09\u304C\u5FC5\u8981\u3067\u3059\u3002");
+  const c = [num(v[0], name + "[0]"), num(v[1], name + "[1]"), num(v[2], name + "[2]"), v.length > 3 ? num(v[3], name + "[3]") : 1];
+  return c;
+}
+function bool2(v, name) {
+  if (typeof v !== "boolean") throw new TypeError(name + ": boolean \u304C\u5FC5\u8981\u3067\u3059\u3002");
+  return v;
+}
+function mergeSection(base, extra) {
+  if (!extra) return base;
+  return Object.assign({}, base, extra);
+}
+function normalizeParticleConfig(input = {}, base = null) {
+  const src = input || {};
+  let merged = {
+    maxParticles: base && base.maxParticles !== void 0 ? base.maxParticles : PARTICLE_DEFAULTS.maxParticles,
+    emitter: mergeSection(base && base.emitter ? base.emitter : PARTICLE_DEFAULTS.emitter),
+    simulation: mergeSection(base && base.simulation ? base.simulation : PARTICLE_DEFAULTS.simulation),
+    material: mergeSection(base && base.material ? base.material : PARTICLE_DEFAULTS.material)
+  };
+  if (src.preset) {
+    const p = getParticlePreset(src.preset);
+    merged = {
+      maxParticles: p.maxParticles || merged.maxParticles,
+      emitter: mergeSection(merged.emitter, p.emitter),
+      simulation: mergeSection(merged.simulation, p.simulation),
+      material: mergeSection(merged.material, p.material)
+    };
+  }
+  merged = {
+    maxParticles: src.maxParticles === void 0 ? merged.maxParticles : src.maxParticles,
+    emitter: mergeSection(merged.emitter, src.emitter),
+    simulation: mergeSection(merged.simulation, src.simulation),
+    material: mergeSection(merged.material, src.material)
+  };
+  const e = merged.emitter, s = merged.simulation, m = merged.material;
+  const shape = String(e.shape || "point");
+  if (!PARTICLE_SHAPES.includes(shape)) throw new RangeError("emitter.shape: " + shape + " \u306F\u672A\u5BFE\u5FDC\u3067\u3059\uFF08" + PARTICLE_SHAPES.join(", ") + "\uFF09\u3002");
+  const out = {
+    maxParticles: num(merged.maxParticles, "maxParticles", { min: 1, max: 2147483647, integer: true }),
+    emitter: {
+      shape,
+      position: vec32(e.position, "emitter.position"),
+      direction: vec32(e.direction, "emitter.direction"),
+      radius: num(e.radius, "emitter.radius", { min: 0 }),
+      extents: vec32(e.extents, "emitter.extents"),
+      height: num(e.height, "emitter.height", { min: 0 }),
+      angle: num(e.angle, "emitter.angle", { min: 0, max: Math.PI / 2 }),
+      emissionRate: num(e.emissionRate, "emitter.emissionRate", { min: 0 }),
+      burstCount: num(e.burstCount, "emitter.burstCount", { min: 0, integer: true }),
+      speed: range2(e.speed, "emitter.speed", { min: 0 }),
+      lifetime: range2(e.lifetime, "emitter.lifetime", { positive: true }),
+      size: range2(e.size, "emitter.size", { min: 0 }),
+      color: color4(e.color, "emitter.color"),
+      acceleration: vec32(e.acceleration, "emitter.acceleration"),
+      rotationSpeed: range2(e.rotationSpeed, "emitter.rotationSpeed", { min: -Infinity }),
+      seed: num(e.seed, "emitter.seed", { min: 0, max: 4294967295, integer: true })
+    },
+    simulation: {
+      gravity: vec32(s.gravity, "simulation.gravity"),
+      drag: num(s.drag, "simulation.drag", { min: 0 }),
+      workgroupSize: num(s.workgroupSize, "simulation.workgroupSize", { min: 1, max: 1024, integer: true }),
+      maxDelta: num(s.maxDelta, "simulation.maxDelta", { min: 1e-4, max: 1 }),
+      fixedTimeStep: num(s.fixedTimeStep, "simulation.fixedTimeStep", { min: 0, max: 1 }),
+      maxSubSteps: num(s.maxSubSteps, "simulation.maxSubSteps", { min: 1, max: 64, integer: true })
+    },
+    material: {
+      texture: m.texture || null,
+      blending: m.blending === "additive" ? "additive" : m.blending === "alpha" || m.blending === "normal" ? "alpha" : (() => {
+        throw new RangeError("material.blending \u306F 'alpha' | 'additive'\u3002");
+      })(),
+      depthTest: bool2(m.depthTest, "material.depthTest"),
+      depthWrite: bool2(m.depthWrite, "material.depthWrite")
+    }
+  };
+  if (e.direction.every((v) => v === 0)) throw new RangeError("emitter.direction \u306F 0 \u30D9\u30AF\u30C8\u30EB\u306B\u3067\u304D\u307E\u305B\u3093\u3002");
+  return out;
+}
+var GPUParticleConfiguration = class _GPUParticleConfiguration {
+  constructor(input = {}, base = null) {
+    const n = normalizeParticleConfig(input, base);
+    this.maxParticles = n.maxParticles;
+    this.emitter = n.emitter;
+    this.simulation = n.simulation;
+    this.material = n.material;
+  }
+  with(partial) {
+    return new _GPUParticleConfiguration(partial, this);
+  }
+  toJSON() {
+    return { maxParticles: this.maxParticles, emitter: this.emitter, simulation: this.simulation, material: this.material };
+  }
+};
+function pcgHash(v) {
+  v >>>= 0;
+  const state = Math.imul(v, 747796405) + 2891336453 >>> 0;
+  const word = Math.imul((state >>> (state >>> 28) + 4 ^ state) >>> 0, 277803737) >>> 0;
+  return (word >>> 22 ^ word) >>> 0;
+}
+var ParticleRng = class {
+  constructor(seed) {
+    this.state = seed >>> 0;
+  }
+  nextU32() {
+    this.state = pcgHash(this.state);
+    return this.state;
+  }
+  next() {
+    return this.nextU32() / 4294967296;
+  }
+  unitSphere() {
+    const z = this.next() * 2 - 1, a = this.next() * TAU, r = Math.sqrt(Math.max(0, 1 - z * z));
+    return [r * Math.cos(a), z, r * Math.sin(a)];
+  }
+};
+var GPUParticleEmitter = class {
+  constructor(config) {
+    this.config = normalizeParticleConfig({ emitter: config }).emitter;
+  }
+  get shape() {
+    return this.config.shape;
+  }
+  get emissionRate() {
+    return this.config.emissionRate;
+  }
+  set emissionRate(v) {
+    this.config.emissionRate = num(v, "emissionRate", { min: 0 });
+  }
+  configure(partial) {
+    this.config = normalizeParticleConfig({ emitter: partial }, { emitter: this.config }).emitter;
+    return this;
+  }
+  samplePosition(rng) {
+    const c = this.config;
+    if (c.shape === "sphere") {
+      const s = rng.unitSphere(), r = c.radius * Math.pow(rng.next(), 0.3333333);
+      return [c.position[0] + s[0] * r, c.position[1] + s[1] * r, c.position[2] + s[2] * r];
+    }
+    if (c.shape === "box") return [0, 1, 2].map((i) => c.position[i] + (rng.next() * 2 - 1) * c.extents[i]);
+    if (c.shape === "cone") {
+      const axis = normalize3(c.direction), up = Math.abs(axis[1]) > 0.99 ? [1, 0, 0] : [0, 1, 0];
+      const bx = normalize3(cross3(axis, up)), by = cross3(axis, bx);
+      const t = rng.next(), rr = c.radius * t, a = rng.next() * TAU;
+      return [0, 1, 2].map((i) => c.position[i] + axis[i] * t * c.height + (bx[i] * Math.cos(a) + by[i] * Math.sin(a)) * rr);
+    }
+    return c.position.slice();
+  }
+  sampleDirection(rng) {
+    const base = normalize3(this.config.direction), s = rng.unitSphere(), t = Math.tan(this.config.angle);
+    return normalize3([base[0] + s[0] * t, base[1] + s[1] * t, base[2] + s[2] * t]);
+  }
+  /** WGSL と同じ順序・同じ PCG で 1 粒子分の初期状態を作る（決定性テスト用）。 */
+  sampleSpawn(index, serial, seedBase = this.config.seed) {
+    const c = this.config;
+    const seed = (seedBase ^ Math.imul(serial, 747796405) ^ Math.imul(index, 2891336453) ^ 2654435769) >>> 0;
+    const rng = new ParticleRng(pcgHash(seed));
+    const position = this.samplePosition(rng);
+    const direction = this.sampleDirection(rng);
+    const speed = c.speed[0] + (c.speed[1] - c.speed[0]) * rng.next();
+    const life = c.lifetime[0] + (c.lifetime[1] - c.lifetime[0]) * rng.next();
+    const size = c.size[0] + (c.size[1] - c.size[0]) * rng.next();
+    const rotation = rng.next() * TAU;
+    const angularVelocity = c.rotationSpeed[0] + (c.rotationSpeed[1] - c.rotationSpeed[0]) * rng.next();
+    return {
+      position,
+      velocity: [direction[0] * speed, direction[1] * speed, direction[2] * speed],
+      acceleration: c.acceleration.slice(),
+      life,
+      maxLife: life,
+      size,
+      color: c.color.slice(),
+      rotation,
+      angularVelocity,
+      active: 1,
+      rng: rng.state
+    };
+  }
+};
+var cross3 = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+var normalize3 = (a) => {
+  const l = Math.hypot(a[0], a[1], a[2]) || 1;
+  return [a[0] / l, a[1] / l, a[2] / l];
+};
+var GPUParticleBuffer = class {
+  constructor(backend, capacity, label = "particles") {
+    this.backend = backend;
+    this.capacity = capacity;
+    this.stride = PARTICLE_STRIDE;
+    this.storage = backend.createStorageBuffer({ size: capacity * PARTICLE_STRIDE, label: label + ":state" });
+    this.control = backend.createStorageBuffer({ size: CONTROL_BYTES, label: label + ":control" });
+  }
+  get bytes() {
+    return this.storage.size + this.control.size;
+  }
+  upload(data, offset = 0) {
+    return this.storage.write(data, { offset });
+  }
+  read(options = {}) {
+    return this.storage.read(options);
+  }
+  async readStats() {
+    const u = await this.control.readAs(Uint32Array, { size: 8 });
+    return { active: u[0], emitted: u[1] };
+  }
+  dispose() {
+    const a = this.storage.dispose(), b = this.control.dispose();
+    return a || b;
+  }
+};
+var GPUParticleSimulation = class {
+  constructor(backend, buffer, emitter, simulationConfig) {
+    this.backend = backend;
+    this.buffer = buffer;
+    this.emitter = emitter;
+    this.config = simulationConfig;
+    this.device = backend.device;
+    this.workgroupSize = simulationConfig.workgroupSize;
+    this.workgroups = Math.ceil(buffer.capacity / this.workgroupSize);
+    this._time = 0;
+    this._dispatches = 0;
+    this._invocations = 0;
+    this._params = new ArrayBuffer(SIM_PARAMS_BYTES);
+    this._f32 = new Float32Array(this._params);
+    this._u32 = new Uint32Array(this._params);
+    this._timing = null;
+    this._pipeline = null;
+    this._bindGroup = null;
+    this._clearPipeline = null;
+    this._clearBindGroup = null;
+  }
+  async initialize() {
+    const b = this.backend, wg = this.workgroupSize;
+    this._paramsBuffer = this.device.createBuffer({ size: SIM_PARAMS_BYTES, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST, label: "particle-sim-params" });
+    this._pipeline = await b.createComputePipeline({ code: simulationShader(wg), entryPoint: "main", label: "particle-simulate", workgroupSize: [wg, 1, 1] });
+    this._bindGroup = this._pipeline.createBindGroup([
+      { binding: 0, resource: this.buffer.storage },
+      { binding: 1, resource: this.buffer.control },
+      { binding: 2, resource: this._paramsBuffer }
+    ]);
+    this._clearPipeline = await b.createComputePipeline({ code: clearShader(wg), entryPoint: "main", label: "particle-clear", workgroupSize: [wg, 1, 1] });
+    this._clearBindGroup = this._clearPipeline.createBindGroup([
+      { binding: 0, resource: this.buffer.storage },
+      { binding: 1, resource: this.buffer.control }
+    ]);
+    return this;
+  }
+  _writeParams(dt, spawnCount, spawnBase) {
+    const e = this.emitter.config, s = this.config, f = this._f32, u = this._u32;
+    f[0] = dt;
+    f[1] = this._time;
+    f[2] = this.buffer.capacity;
+    f[3] = s.drag;
+    u[4] = spawnCount;
+    u[5] = spawnBase;
+    u[6] = e.seed;
+    u[7] = SHAPE_INDEX[e.shape];
+    f[8] = s.gravity[0];
+    f[9] = s.gravity[1];
+    f[10] = s.gravity[2];
+    f[11] = 0;
+    f[12] = e.position[0];
+    f[13] = e.position[1];
+    f[14] = e.position[2];
+    f[15] = 0;
+    f[16] = e.direction[0];
+    f[17] = e.direction[1];
+    f[18] = e.direction[2];
+    f[19] = e.angle;
+    f[20] = e.radius;
+    f[21] = e.height;
+    f[22] = 0;
+    f[23] = 0;
+    f[24] = e.extents[0];
+    f[25] = e.extents[1];
+    f[26] = e.extents[2];
+    f[27] = 0;
+    f[28] = e.speed[0];
+    f[29] = e.speed[1];
+    f[30] = e.lifetime[0];
+    f[31] = e.lifetime[1];
+    f[32] = e.size[0];
+    f[33] = e.size[1];
+    f[34] = e.rotationSpeed[0];
+    f[35] = e.rotationSpeed[1];
+    f[36] = e.color[0];
+    f[37] = e.color[1];
+    f[38] = e.color[2];
+    f[39] = e.color[3];
+    f[40] = e.acceleration[0];
+    f[41] = e.acceleration[1];
+    f[42] = e.acceleration[2];
+    f[43] = 0;
+    f[44] = f[45] = f[46] = f[47] = 0;
+    this.device.queue.writeBuffer(this._paramsBuffer, 0, this._params);
+  }
+  /** 1 フレーム分の更新。repeat は spawn なしの純粋な更新を同一パスで繰り返す（ベンチ用）。 */
+  dispatch(dt, spawnCount = 0, spawnBase = 0, { repeat = 1, timestamps = false } = {}) {
+    if (!Number.isInteger(repeat) || repeat < 1) throw new RangeError("dispatch: repeat \u306F 1 \u4EE5\u4E0A\u306E\u6574\u6570\u3067\u3059\u3002");
+    if (repeat > 1 && spawnCount > 0) throw new RangeError("dispatch: repeat > 1 \u306F spawnCount 0\uFF08\u7D14\u7C8B\u306A\u66F4\u65B0\uFF09\u3067\u306E\u307F\u4F7F\u3048\u307E\u3059\u3002");
+    if (this.backend.lost) throw new MassiveEngineError2("WebGPU \u30C7\u30D0\u30A4\u30B9\u304C\u5931\u308F\u308C\u307E\u3057\u305F\u3002", "E_DEVICE_LOST");
+    this._time += dt;
+    this._writeParams(dt, spawnCount, spawnBase);
+    const encoder = this.device.createCommandEncoder({ label: "particle-simulate" });
+    const desc = {};
+    if (timestamps && this._timing) desc.timestampWrites = { querySet: this._timing.querySet, beginningOfPassWriteIndex: 0, endOfPassWriteIndex: 1 };
+    const pass = encoder.beginComputePass(desc);
+    pass.setPipeline(this._pipeline.handle);
+    pass.setBindGroup(0, this._bindGroup.handle);
+    for (let i = 0; i < repeat; i++) pass.dispatchWorkgroups(this.workgroups, 1, 1);
+    pass.end();
+    if (timestamps && this._timing) {
+      encoder.resolveQuerySet(this._timing.querySet, 0, 2, this._timing.resolveBuffer, 0);
+      encoder.copyBufferToBuffer(this._timing.resolveBuffer, 0, this._timing.readBuffer, 0, 16);
+    }
+    this.device.queue.submit([encoder.finish()]);
+    this._dispatches += repeat;
+    this._invocations += repeat * this.workgroups * this.workgroupSize;
+    return { workgroups: [this.workgroups, 1, 1], repeats: repeat, invocations: repeat * this.workgroups * this.workgroupSize };
+  }
+  /** reset: 全粒子を非アクティブにし Control を 0 にする。 */
+  reset() {
+    const encoder = this.device.createCommandEncoder({ label: "particle-reset" });
+    const pass = encoder.beginComputePass();
+    pass.setPipeline(this._clearPipeline.handle);
+    pass.setBindGroup(0, this._clearBindGroup.handle);
+    pass.dispatchWorkgroups(this.workgroups, 1, 1);
+    pass.end();
+    this.device.queue.submit([encoder.finish()]);
+    return this;
+  }
+  /** GPU timestamp query（device が timestamp-query 対応時のみ）。 */
+  enableTiming() {
+    if (this._timing) return true;
+    if (!this.device.features || !this.device.features.has("timestamp-query")) return false;
+    const QUERY_RESOLVE = typeof GPUBufferUsage !== "undefined" ? GPUBufferUsage.QUERY_RESOLVE : 512;
+    this._timing = {
+      querySet: this.device.createQuerySet({ type: "timestamp", count: 2 }),
+      resolveBuffer: this.device.createBuffer({ size: 16, usage: QUERY_RESOLVE | GPUBufferUsage.COPY_SRC, label: "particle-timestamp-resolve" }),
+      readBuffer: this.device.createBuffer({ size: 16, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST, label: "particle-timestamp-read" })
+    };
+    return true;
+  }
+  get timingSupported() {
+    return !!this._timing;
+  }
+  /** 直近の timestamp パスの GPU 時間（ms）。timestamp 非対応なら null。 */
+  async readGpuTimeMs() {
+    if (!this._timing) return null;
+    await this._timing.readBuffer.mapAsync(GPUMapMode.READ);
+    const t = new BigUint64Array(this._timing.readBuffer.getMappedRange());
+    const begin = t[0], end = t[1];
+    this._timing.readBuffer.unmap();
+    if (end <= begin) return null;
+    return Number(end - begin) / 1e6;
+  }
+  get stats() {
+    return { dispatches: this._dispatches, invocations: this._invocations, workgroups: this.workgroups, workgroupSize: this.workgroupSize };
+  }
+  get paramsBytes() {
+    return SIM_PARAMS_BYTES;
+  }
+  get timingBytes() {
+    return this._timing ? 32 : 0;
+  }
+  dispose() {
+    if (this._paramsBuffer) this._paramsBuffer.destroy();
+    if (this._timing) {
+      this._timing.querySet.destroy();
+      this._timing.resolveBuffer.destroy();
+      this._timing.readBuffer.destroy();
+    }
+    if (this._bindGroup) this._bindGroup.dispose();
+    if (this._clearBindGroup) this._clearBindGroup.dispose();
+    if (this._pipeline) this._pipeline.dispose();
+    if (this._clearPipeline) this._clearPipeline.dispose();
+    this._timing = null;
+    this._paramsBuffer = null;
+  }
+};
+var GPUParticleMaterial = class {
+  constructor(config = {}) {
+    this.config = normalizeParticleConfig({ material: config }).material;
+  }
+  update(partial = {}) {
+    this.config = normalizeParticleConfig({ material: partial }, { material: this.config }).material;
+    return this.config;
+  }
+};
+var GPUParticleRenderer = class {
+  constructor(backend, buffer, material) {
+    this.backend = backend;
+    this.buffer = buffer;
+    this.material = material;
+    this.materialConfig = Object.assign({}, material.config);
+    this.device = backend.device;
+    this._params = new Float32Array(RENDER_PARAMS_BYTES / 4);
+    this._pipeline = null;
+    this._bindGroup = null;
+    this._paramsBuffer = null;
+    this._module = null;
+  }
+  initialize() {
+    this._paramsBuffer = this.device.createBuffer({ size: RENDER_PARAMS_BYTES, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST, label: "particle-render-params" });
+    this._module = this.device.createShaderModule({ code: renderShader(), label: "particle-render" });
+    this._buildPipeline();
+    return this;
+  }
+  _blendState() {
+    const additive = this.material.config.blending === "additive";
+    return {
+      color: { srcFactor: "src-alpha", dstFactor: additive ? "one" : "one-minus-src-alpha", operation: "add" },
+      alpha: { srcFactor: "one", dstFactor: additive ? "one" : "one-minus-src-alpha", operation: "add" }
+    };
+  }
+  _buildPipeline() {
+    const m = this.material.config;
+    this._pipeline = this.device.createRenderPipeline({
+      layout: "auto",
+      vertex: { module: this._module, entryPoint: "vsMain", buffers: [] },
+      fragment: { module: this._module, entryPoint: "fsMain", targets: [{ format: this.backend.format, blend: this._blendState() }] },
+      primitive: { topology: "triangle-list", cullMode: "none" },
+      depthStencil: { format: "depth24plus", depthWriteEnabled: !!m.depthWrite, depthCompare: m.depthTest ? "less-equal" : "always" },
+      multisample: { count: 1 }
+    });
+    this._rebuildBindGroup();
+  }
+  _rebuildBindGroup() {
+    const b = this.backend, tex = this.material.config.texture;
+    let view = b._whiteView, sampler = b._sampler(null);
+    if (tex) {
+      const g = b._texture(tex);
+      if (g) {
+        view = g.view;
+        sampler = b._sampler(tex);
+      }
+    }
+    this._bindGroup = this.device.createBindGroup({
+      layout: this._pipeline.getBindGroupLayout(0),
+      entries: [
+        { binding: 0, resource: { buffer: this._paramsBuffer } },
+        { binding: 1, resource: { buffer: this.buffer.storage.handle } },
+        { binding: 2, resource: sampler },
+        { binding: 3, resource: view }
+      ],
+      label: "particle-render-bg"
+    });
+  }
+  setMaterial(material) {
+    const before = this.materialConfig, after = material.config;
+    this.material = material;
+    this.materialConfig = Object.assign({}, after);
+    if (before.blending !== after.blending || before.depthTest !== after.depthTest || before.depthWrite !== after.depthWrite) this._buildPipeline();
+    else if (before.texture !== after.texture) this._rebuildBindGroup();
+    return this;
+  }
+  _writeParams(camera) {
+    const vp = camera.viewProjection, view = camera.view, d = this._params;
+    for (let i = 0; i < 16; i++) d[i] = vp[i];
+    d[16] = view[0];
+    d[17] = view[4];
+    d[18] = view[8];
+    d[19] = 0;
+    d[20] = view[1];
+    d[21] = view[5];
+    d[22] = view[9];
+    d[23] = 0;
+    d[24] = this.backend._size.width;
+    d[25] = this.backend._size.height;
+    d[26] = 1;
+    d[27] = 1;
+    this.device.queue.writeBuffer(this._paramsBuffer, 0, d);
+  }
+  /** 既存 RenderPass の内部で呼ばれる（CPU readback なし）。 */
+  encode(pass, camera) {
+    if (!this._pipeline || !this._bindGroup) return 0;
+    this._writeParams(camera);
+    pass.setPipeline(this._pipeline);
+    pass.setBindGroup(0, this._bindGroup);
+    pass.draw(6, this.buffer.capacity, 0, 0);
+    return 1;
+  }
+  get paramsBytes() {
+    return RENDER_PARAMS_BYTES;
+  }
+  dispose() {
+    if (this._paramsBuffer) this._paramsBuffer.destroy();
+    this._bindGroup = null;
+    this._pipeline = null;
+    this._module = null;
+  }
+};
+var GPUParticleSystem = class {
+  constructor(engine, configuration) {
+    this.engine = engine;
+    this.backend = engine.renderer;
+    this.configuration = configuration;
+    this.capacity = configuration.maxParticles;
+    this.emitter = new GPUParticleEmitter(configuration.emitter);
+    this.material = new GPUParticleMaterial(configuration.material);
+    this.buffer = null;
+    this.simulation = null;
+    this.renderer = null;
+    this.running = false;
+    this.visible = true;
+    this.disposed = false;
+    this._spawnBase = 0;
+    this._spawnAcc = 0;
+    this._burst = 0;
+    this._acc = 0;
+    this._time = 0;
+    this._unsubscribe = null;
+    this.stats = {
+      capacity: this.capacity,
+      active: 0,
+      emitted: 0,
+      frames: 0,
+      dispatches: 0,
+      invocations: 0,
+      uploadBytes: 0,
+      readbackBytes: 0,
+      gpuTimeMs: null,
+      lastDt: 0,
+      running: false,
+      visible: true
+    };
+  }
+  async _initialize() {
+    const b = this.backend, limits = b.device.limits || {}, bytes = this.capacity * PARTICLE_STRIDE;
+    if (limits.maxStorageBufferBindingSize && bytes > limits.maxStorageBufferBindingSize) throw new MassiveEngineError2("maxParticles=" + this.capacity + " \u306F maxStorageBufferBindingSize (" + limits.maxStorageBufferBindingSize + ") \u3092\u8D85\u3048\u307E\u3059\u3002", "E_BUFFER_LIMIT");
+    if (limits.maxBufferSize && bytes > limits.maxBufferSize) throw new MassiveEngineError2("maxParticles=" + this.capacity + " \u306F maxBufferSize (" + limits.maxBufferSize + ") \u3092\u8D85\u3048\u307E\u3059\u3002", "E_BUFFER_LIMIT");
+    try {
+      this.buffer = new GPUParticleBuffer(b, this.capacity);
+      this.simulation = new GPUParticleSimulation(b, this.buffer, this.emitter, this.configuration.simulation);
+      await this.simulation.initialize();
+      this.renderer = new GPUParticleRenderer(b, this.buffer, this.material);
+      this.renderer.initialize();
+      if (typeof b._registerParticleSystem !== "function") throw new MassiveEngineError2("\u30D0\u30C3\u30AF\u30A8\u30F3\u30C9\u304C GPU Particle \u63CF\u753B\u306B\u5BFE\u5FDC\u3057\u3066\u3044\u307E\u305B\u3093\u3002", "E_BACKEND_UNSUPPORTED");
+      b._registerParticleSystem(this);
+    } catch (e) {
+      this._releaseResources();
+      throw e;
+    }
+    return this;
+  }
+  _releaseResources() {
+    if (this.backend && typeof this.backend._unregisterParticleSystem === "function") this.backend._unregisterParticleSystem(this);
+    if (this.renderer) {
+      this.renderer.dispose();
+      this.renderer = null;
+    }
+    if (this.simulation) {
+      this.simulation.dispose();
+      this.simulation = null;
+    }
+    if (this.buffer) {
+      this.buffer.dispose();
+      this.buffer = null;
+    }
+  }
+  /* ---------------- 公開操作 ---------------- */
+  play() {
+    this._assertAlive();
+    this.running = true;
+    this.visible = true;
+    this.stats.running = true;
+    this.stats.visible = true;
+    return this;
+  }
+  pause() {
+    this._assertAlive();
+    this.running = false;
+    this.stats.running = false;
+    return this;
+  }
+  stop() {
+    this._assertAlive();
+    this.running = false;
+    this.visible = false;
+    this.stats.running = false;
+    this.stats.visible = false;
+    return this;
+  }
+  reset() {
+    this._assertAlive();
+    this.simulation.reset();
+    this._spawnBase = 0;
+    this._spawnAcc = 0;
+    this._burst = 0;
+    this._acc = 0;
+    this.stats.active = 0;
+    this.stats.emitted = 0;
+    return this;
+  }
+  burst(count = 1) {
+    this._assertAlive();
+    if (!Number.isInteger(count) || count < 0) throw new RangeError("burst: count \u306F 0 \u4EE5\u4E0A\u306E\u6574\u6570\u3067\u3059\u3002");
+    this._burst += count;
+    return this;
+  }
+  setEmissionRate(rate) {
+    this._assertAlive();
+    this.emitter.emissionRate = rate;
+    this.configuration.emitter.emissionRate = rate;
+    return this;
+  }
+  /** 設定の部分更新。maxParticles / workgroupSize は再作成が必要なため変更できない。 */
+  updateConfiguration(partial = {}) {
+    this._assertAlive();
+    if (partial.maxParticles !== void 0 && partial.maxParticles !== this.capacity) throw new MassiveEngineError2("maxParticles \u306E\u5909\u66F4\u306F\u30B7\u30B9\u30C6\u30E0\u306E\u518D\u4F5C\u6210\u304C\u5FC5\u8981\u3067\u3059\u3002", "E_PARTICLE_CONFIG");
+    if (partial.simulation && partial.simulation.workgroupSize !== void 0 && partial.simulation.workgroupSize !== this.simulation.workgroupSize) throw new MassiveEngineError2("workgroupSize \u306E\u5909\u66F4\u306F\u30B7\u30B9\u30C6\u30E0\u306E\u518D\u4F5C\u6210\u304C\u5FC5\u8981\u3067\u3059\u3002", "E_PARTICLE_CONFIG");
+    const next = this.configuration.with(partial);
+    const emitterChanged = JSON.stringify(next.emitter) !== JSON.stringify(this.configuration.emitter);
+    const materialChanged = JSON.stringify(next.material) !== JSON.stringify(this.configuration.material);
+    this.configuration = next;
+    this.simulation.config = next.simulation;
+    if (emitterChanged) this.emitter = new GPUParticleEmitter(next.emitter);
+    if (materialChanged) {
+      this.material.update(next.material);
+      this.renderer.setMaterial(this.material);
+    }
+    return this;
+  }
+  /* ---------------- 毎フレーム ---------------- */
+  update(dt, options = {}) {
+    if (this.disposed || !this.running || !(dt > 0)) return 0;
+    this.stats.frames++;
+    const s = this.configuration.simulation;
+    const clamped = Math.min(dt, s.maxDelta);
+    let steps = 0;
+    if (s.fixedTimeStep > 0) {
+      this._acc += Math.min(clamped, s.fixedTimeStep * s.maxSubSteps);
+      while (this._acc >= s.fixedTimeStep && steps < s.maxSubSteps) {
+        this._stepOnce(s.fixedTimeStep, options);
+        this._acc -= s.fixedTimeStep;
+        steps++;
+      }
+      if (steps >= s.maxSubSteps) this._acc = 0;
+    } else {
+      this._stepOnce(clamped, options);
+      steps = 1;
+    }
+    return steps;
+  }
+  _stepOnce(dt, options = {}) {
+    this._time += dt;
+    this.stats.lastDt = dt;
+    this._spawnAcc += this.emitter.emissionRate * dt + this._burst;
+    this._burst = 0;
+    let spawnCount = Math.floor(this._spawnAcc);
+    this._spawnAcc -= spawnCount;
+    spawnCount = Math.min(spawnCount, this.capacity);
+    const r = this.simulation.dispatch(dt, spawnCount, this._spawnBase, options);
+    this._spawnBase += spawnCount;
+    this.stats.dispatches = this.simulation.stats.dispatches;
+    this.stats.invocations = this.simulation.stats.invocations;
+    return r;
+  }
+  /** GPU 上の active / emitted を読み戻す（明示的な統計 readback。描画には使わない）。 */
+  async readStats() {
+    this._assertAlive();
+    const s = await this.buffer.readStats();
+    this.stats.active = s.active;
+    this.stats.emitted = s.emitted;
+    this.stats.readbackBytes += 8;
+    return { active: s.active, emitted: s.emitted, capacity: this.capacity };
+  }
+  /** デバッグ/検証用の粒子データ読み戻し。描画経路では呼ばない。 */
+  async readParticles({ offset = 0, size = 0 } = {}) {
+    this._assertAlive();
+    const bytes = await this.buffer.read({ offset, size });
+    this.stats.readbackBytes += bytes.byteLength;
+    return bytes;
+  }
+  /** 初期状態を直接アップロードする（テスト・ベンチマーク用）。 */
+  uploadParticles(data, offset = 0) {
+    this._assertAlive();
+    this.buffer.upload(data, offset);
+    this.stats.uploadBytes += data.byteLength;
+    return this;
+  }
+  /** ベンチマーク用: 直近の GPU timestamp 時間（ms）。 */
+  async readGpuTimeMs() {
+    return this.simulation ? this.simulation.readGpuTimeMs() : null;
+  }
+  enableGpuTiming() {
+    return this.simulation ? this.simulation.enableTiming() : false;
+  }
+  get bufferBytes() {
+    return this.buffer ? this.buffer.bytes + this.simulation.paramsBytes + this.renderer.paramsBytes + this.simulation.timingBytes : 0;
+  }
+  get presetNames() {
+    return PARTICLE_PRESET_NAMES;
+  }
+  _encodeRender(pass, camera) {
+    if (!this.visible || this.disposed || !this.renderer) return 0;
+    return this.renderer.encode(pass, camera);
+  }
+  _assertAlive() {
+    if (this.disposed) throw new MassiveEngineError2("GPUParticleSystem \u306F\u7834\u68C4\u6E08\u307F\u3067\u3059\u3002", "E_DISPOSED");
+  }
+  dispose() {
+    if (this.disposed) return false;
+    this.disposed = true;
+    this.running = false;
+    this.visible = false;
+    if (this._unsubscribe) {
+      this._unsubscribe();
+      this._unsubscribe = null;
+    }
+    this._releaseResources();
+    return true;
+  }
+};
+var ParticleManager = class {
+  constructor(engine) {
+    this.engine = engine;
+    this.systems = /* @__PURE__ */ new Set();
+    this.disposed = false;
+  }
+  get supported() {
+    const r = this.engine && this.engine.renderer;
+    return !!(r && r.computeSupported);
+  }
+  get count() {
+    return this.systems.size;
+  }
+  async create(config = {}) {
+    if (this.disposed) throw new MassiveEngineError2("ParticleManager \u306F\u7834\u68C4\u6E08\u307F\u3067\u3059\u3002", "E_DISPOSED");
+    const engine = this.engine, backend = engine && engine.renderer;
+    if (!backend) throw new MassiveEngineError2("\u30EC\u30F3\u30C0\u30E9\u304C\u3042\u308A\u307E\u305B\u3093\u3002", "E_BACKEND_NOT_READY");
+    if (typeof engine.isBackendReady === "boolean" && !engine.isBackendReady) throw new MassiveEngineError2("\u30D0\u30C3\u30AF\u30A8\u30F3\u30C9\u306E\u521D\u671F\u5316\u304C\u5B8C\u4E86\u3057\u3066\u3044\u307E\u305B\u3093\u3002await engine.initializeAsync() \u3092\u5148\u306B\u547C\u3093\u3067\u304F\u3060\u3055\u3044\u3002", "E_BACKEND_NOT_READY");
+    if (!backend.computeSupported) throw new MassiveEngineError2("GPU Particle \u306F WebGPU Compute \u304C\u5FC5\u8981\u3067\u3059\u3002WebGL2 \u3067\u306F\u5229\u7528\u3067\u304D\u307E\u305B\u3093\u3002", "E_BACKEND_UNSUPPORTED");
+    const cfg = new GPUParticleConfiguration(config);
+    const system = new GPUParticleSystem(engine, cfg);
+    await system._initialize();
+    this.systems.add(system);
+    if (typeof engine.addSystem === "function") system._unsubscribe = engine.addSystem(system);
+    return system;
+  }
+  *[Symbol.iterator]() {
+    yield* this.systems;
+  }
+  dispose() {
+    if (this.disposed) return false;
+    this.disposed = true;
+    for (const s of Array.from(this.systems)) s.dispose();
+    this.systems.clear();
+    return true;
+  }
+};
+
+// src/gpu-skinning-shaders.js
+var SKIN_WORKGROUP_SIZE = 64;
+function skinningShader(workgroupSize = SKIN_WORKGROUP_SIZE) {
+  return `
+struct Params {
+  counts: vec4u,   // x=vertexCount, y=jointCount, z=hasNormals, w=reserved
+};
+@group(0) @binding(0) var<storage, read> jointMatrices: array<mat4x4f>;
+@group(0) @binding(1) var<storage, read> jointIndices: array<u32>;
+@group(0) @binding(2) var<storage, read> jointWeights: array<f32>;
+@group(0) @binding(3) var<storage, read> srcPositions: array<f32>;
+@group(0) @binding(4) var<storage, read> srcNormals: array<f32>;
+@group(0) @binding(5) var<storage, read_write> dstPositions: array<f32>;
+@group(0) @binding(6) var<storage, read_write> dstNormals: array<f32>;
+@group(0) @binding(7) var<uniform> params: Params;
+
+@compute @workgroup_size(${workgroupSize})
+fn main(@builtin(global_invocation_id) gid: vec3u) {
+  let v = gid.x;
+  if (v >= params.counts.x) { return; }
+  let o = v * 3u;
+  let pos = vec3f(srcPositions[o], srcPositions[o + 1u], srcPositions[o + 2u]);
+  let nrm = vec3f(srcNormals[o], srcNormals[o + 1u], srcNormals[o + 2u]);
+  var sp = vec3f(0.0);
+  var l0 = vec3f(0.0);
+  var l1 = vec3f(0.0);
+  var l2 = vec3f(0.0);
+  var wsum = 0.0;
+  for (var k = 0u; k < 4u; k++) {
+    let w = jointWeights[v * 4u + k];
+    if (w <= 0.0) { continue; }
+    let j = jointIndices[v * 4u + k];
+    if (j >= params.counts.y) { continue; }
+    let m = jointMatrices[j];
+    sp += w * (m * vec4f(pos, 1.0)).xyz;
+    l0 += w * m[0].xyz;
+    l1 += w * m[1].xyz;
+    l2 += w * m[2].xyz;
+    wsum += w;
+  }
+  if (wsum > 1e-8) {
+    dstPositions[o] = sp.x / wsum;
+    dstPositions[o + 1u] = sp.y / wsum;
+    dstPositions[o + 2u] = sp.z / wsum;
+    let iw = 1.0 / wsum;
+    let a = l0 * iw;
+    let b = l1 * iw;
+    let c = l2 * iw;
+    // \u6CD5\u7DDA\u306F\u9006\u8EE2\u7F6E\uFF08cofactor / det\uFF09\u3067\u5909\u63DB\u3059\u308B\u3002\u7279\u7570\u884C\u5217\u306F\u7DDA\u5F62\u5909\u63DB\u3078\u30D5\u30A9\u30FC\u30EB\u30D0\u30C3\u30AF\u3002
+    let cf0 = cross(b, c);
+    let cf1 = cross(c, a);
+    let cf2 = cross(a, b);
+    let det = dot(a, cf0);
+    var nn: vec3f;
+    if (abs(det) > 1e-12) {
+      nn = (cf0 * nrm.x + cf1 * nrm.y + cf2 * nrm.z) / det;
+    } else {
+      nn = a * nrm.x + b * nrm.y + c * nrm.z;
+    }
+    let len = length(nn);
+    if (len > 1e-8) {
+      dstNormals[o] = nn.x / len;
+      dstNormals[o + 1u] = nn.y / len;
+      dstNormals[o + 2u] = nn.z / len;
+    } else {
+      dstNormals[o] = nrm.x; dstNormals[o + 1u] = nrm.y; dstNormals[o + 2u] = nrm.z;
+    }
+  } else {
+    dstPositions[o] = pos.x; dstPositions[o + 1u] = pos.y; dstPositions[o + 2u] = pos.z;
+    dstNormals[o] = nrm.x; dstNormals[o + 1u] = nrm.y; dstNormals[o + 2u] = nrm.z;
+  }
+}
+`;
+}
+
+// src/gpu-skinning.js
+var SKINNING_MODES = Object.freeze(["cpu", "gpu", "auto"]);
+var SKIN_DEFAULT_AUTO_THRESHOLD = 512;
+var JOINT_INITIAL_CAPACITY = 16;
+var U4 = () => typeof GPUBufferUsage !== "undefined" ? GPUBufferUsage : {};
+var nextPow2 = (n) => {
+  let p = 1;
+  while (p < n) p *= 2;
+  return p;
+};
+function skinVertexCPU(position, normal, joints, weights, jointMatrices, jointCount, out = null) {
+  let px = 0, py = 0, pz = 0, wsum = 0;
+  let l0x = 0, l0y = 0, l0z = 0, l1x = 0, l1y = 0, l1z = 0, l2x = 0, l2y = 0, l2z = 0;
+  for (let k = 0; k < 4; k++) {
+    const w = weights[k];
+    if (!(w > 0)) continue;
+    const j = joints[k];
+    if (!Number.isInteger(j) || j < 0 || j >= jointCount) continue;
+    const o = j * 16, m = jointMatrices;
+    px += w * (m[o] * position[0] + m[o + 4] * position[1] + m[o + 8] * position[2] + m[o + 12]);
+    py += w * (m[o + 1] * position[0] + m[o + 5] * position[1] + m[o + 9] * position[2] + m[o + 13]);
+    pz += w * (m[o + 2] * position[0] + m[o + 6] * position[1] + m[o + 10] * position[2] + m[o + 14]);
+    l0x += w * m[o];
+    l0y += w * m[o + 1];
+    l0z += w * m[o + 2];
+    l1x += w * m[o + 4];
+    l1y += w * m[o + 5];
+    l1z += w * m[o + 6];
+    l2x += w * m[o + 8];
+    l2y += w * m[o + 9];
+    l2z += w * m[o + 10];
+    wsum += w;
+  }
+  const r = out || { position: [0, 0, 0], normal: [0, 0, 0] };
+  if (wsum > 1e-8) {
+    r.position[0] = px / wsum;
+    r.position[1] = py / wsum;
+    r.position[2] = pz / wsum;
+    const iw = 1 / wsum;
+    const a = [l0x * iw, l0y * iw, l0z * iw], b = [l1x * iw, l1y * iw, l1z * iw], c = [l2x * iw, l2y * iw, l2z * iw];
+    const c0 = [b[1] * c[2] - b[2] * c[1], b[2] * c[0] - b[0] * c[2], b[0] * c[1] - b[1] * c[0]];
+    const c12 = [c[1] * a[2] - c[2] * a[1], c[2] * a[0] - c[0] * a[2], c[0] * a[1] - c[1] * a[0]];
+    const c2 = [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+    const det = a[0] * c0[0] + a[1] * c0[1] + a[2] * c0[2];
+    let nx, ny, nz;
+    if (Math.abs(det) > 1e-12) {
+      nx = (c0[0] * normal[0] + c12[0] * normal[1] + c2[0] * normal[2]) / det;
+      ny = (c0[1] * normal[0] + c12[1] * normal[1] + c2[1] * normal[2]) / det;
+      nz = (c0[2] * normal[0] + c12[2] * normal[1] + c2[2] * normal[2]) / det;
+    } else {
+      nx = a[0] * normal[0] + b[0] * normal[1] + c[0] * normal[2];
+      ny = a[1] * normal[0] + b[1] * normal[1] + c[1] * normal[2];
+      nz = a[2] * normal[0] + b[2] * normal[1] + c[2] * normal[2];
+    }
+    const len = Math.hypot(nx, ny, nz);
+    if (len > 1e-8) {
+      r.normal[0] = nx / len;
+      r.normal[1] = ny / len;
+      r.normal[2] = nz / len;
+    } else {
+      r.normal[0] = normal[0];
+      r.normal[1] = normal[1];
+      r.normal[2] = normal[2];
+    }
+  } else {
+    r.position[0] = position[0];
+    r.position[1] = position[1];
+    r.position[2] = position[2];
+    r.normal[0] = normal[0];
+    r.normal[1] = normal[1];
+    r.normal[2] = normal[2];
+  }
+  return r;
+}
+var JointMatrixBuffer = class {
+  constructor(backend, jointCapacity = JOINT_INITIAL_CAPACITY) {
+    this.backend = backend;
+    this.capacity = 0;
+    this.buffer = null;
+    this._last = null;
+    this.uploads = 0;
+    this.uploadBytes = 0;
+    this._ensure(Math.max(1, jointCapacity));
+  }
+  _ensure(jointCount) {
+    if (this.buffer && jointCount <= this.capacity) return false;
+    const cap = nextPow2(Math.max(jointCount, JOINT_INITIAL_CAPACITY));
+    if (this.buffer) this.buffer.dispose();
+    this.capacity = cap;
+    this.buffer = this.backend.createBuffer({ size: cap * 64, usage: ["storage", "copy-dst"], label: "joint-matrices" });
+    this._last = new Float32Array(cap * 16);
+    return true;
+  }
+  get handle() {
+    return this.buffer.handle;
+  }
+  get bytes() {
+    return this.buffer.bytes;
+  }
+  /** 変更された行列の [first,last] だけを書く。 */
+  upload(matrices, jointCount) {
+    if (!Number.isInteger(jointCount) || jointCount < 0) throw new RangeError("JointMatrixBuffer.upload: jointCount \u304C\u4E0D\u6B63\u3067\u3059\u3002");
+    const resized = this._ensure(jointCount);
+    let first = -1, last = -1;
+    for (let i = 0; i < jointCount; i++) {
+      let diff = false;
+      for (let k = 0; k < 16; k++) if (matrices[i * 16 + k] !== this._last[i * 16 + k]) {
+        diff = true;
+        break;
+      }
+      if (diff) {
+        if (first < 0) first = i;
+        last = i;
+      }
+    }
+    if (first < 0) return { uploaded: false, resized, first: -1, last: -1, bytes: 0 };
+    const src = matrices.subarray(first * 16, (last + 1) * 16);
+    this.backend.device.queue.writeBuffer(this.handle, first * 64, src);
+    this._last.set(matrices.subarray(0, jointCount * 16));
+    this.uploads++;
+    this.uploadBytes += src.byteLength;
+    return { uploaded: true, resized, first, last, bytes: src.byteLength };
+  }
+  dispose() {
+    if (this.buffer) {
+      this.buffer.dispose();
+      this.buffer = null;
+    }
+    this._last = null;
+  }
+};
+var JointIndexBuffer = class {
+  constructor(backend, indices, label = "skin-joints") {
+    if (!indices) throw new TypeError("JointIndexBuffer: indices \u304C\u5FC5\u8981\u3067\u3059\u3002");
+    this.data = Uint32Array.from(indices);
+    this.buffer = backend.createBuffer({ data: this.data, usage: ["storage", "copy-dst"], label });
+  }
+  get handle() {
+    return this.buffer.handle;
+  }
+  get bytes() {
+    return this.buffer.bytes;
+  }
+  get count() {
+    return this.data.length / 4;
+  }
+  dispose() {
+    return this.buffer.dispose();
+  }
+};
+var SkinWeightBuffer = class {
+  constructor(backend, weights, label = "skin-weights") {
+    if (!weights) throw new TypeError("SkinWeightBuffer: weights \u304C\u5FC5\u8981\u3067\u3059\u3002");
+    this.data = Float32Array.from(weights);
+    this.buffer = backend.createBuffer({ data: this.data, usage: ["storage", "copy-dst"], label });
+  }
+  get handle() {
+    return this.buffer.handle;
+  }
+  get bytes() {
+    return this.buffer.bytes;
+  }
+  get count() {
+    return this.data.length / 4;
+  }
+  dispose() {
+    return this.buffer.dispose();
+  }
+};
+var SourceVertexBuffer = class {
+  constructor(backend, positions, normals) {
+    if (!positions || positions.length % 3) throw new TypeError("SourceVertexBuffer: positions \u306F 3 \u306E\u500D\u6570\u9577\u304C\u5FC5\u8981\u3067\u3059\u3002");
+    if (!normals || normals.length !== positions.length) throw new MassiveEngineError2("GPU Skinning \u306B\u306F\u9802\u70B9\u6CD5\u7DDA\u304C\u5FC5\u8981\u3067\u3059\u3002", "E_SKINNING");
+    this.positions = backend.createBuffer({ data: positions, usage: ["storage", "copy-dst"], label: "skin-src-pos" });
+    this.normals = backend.createBuffer({ data: normals, usage: ["storage", "copy-dst"], label: "skin-src-nrm" });
+  }
+  get bytes() {
+    return this.positions.bytes + this.normals.bytes;
+  }
+  dispose() {
+    this.positions.dispose();
+    this.normals.dispose();
+  }
+};
+var SkinnedVertexBuffer = class {
+  constructor(backend, vertexCount) {
+    this.vertexCount = vertexCount;
+    this.position = backend.createBuffer({ size: vertexCount * 12, usage: ["vertex", "storage", "copy-dst", "copy-src"], label: "skin-out-pos" });
+    this.normal = backend.createBuffer({ size: vertexCount * 12, usage: ["vertex", "storage", "copy-dst", "copy-src"], label: "skin-out-nrm" });
+  }
+  get bytes() {
+    return this.position.bytes + this.normal.bytes;
+  }
+  dispose() {
+    this.position.dispose();
+    this.normal.dispose();
+  }
+};
+var GPUSkinningBuffer = class {
+  constructor(backend, { basePositions, baseNormals, jointIndices, jointWeights, vertexCount }) {
+    if (!Number.isInteger(vertexCount) || vertexCount < 1) throw new RangeError("GPUSkinningBuffer: vertexCount \u304C\u4E0D\u6B63\u3067\u3059\u3002");
+    if (jointIndices.length !== vertexCount * 4) throw new RangeError("GPUSkinningBuffer: jointIndices \u306F\u9802\u70B9\xD74 \u304C\u5FC5\u8981\u3067\u3059\u3002");
+    if (jointWeights.length !== vertexCount * 4) throw new RangeError("GPUSkinningBuffer: jointWeights \u306F\u9802\u70B9\xD74 \u304C\u5FC5\u8981\u3067\u3059\u3002");
+    this.backend = backend;
+    this.vertexCount = vertexCount;
+    this.source = new SourceVertexBuffer(backend, basePositions, baseNormals);
+    this.jointIndices = new JointIndexBuffer(backend, jointIndices);
+    this.jointWeights = new SkinWeightBuffer(backend, jointWeights);
+    this.skinned = new SkinnedVertexBuffer(backend, vertexCount);
+    this.params = backend.createBuffer({ size: 16, usage: ["uniform", "copy-dst"], label: "skin-params" });
+    this._params = new Uint32Array(4);
+  }
+  writeParams(jointCount) {
+    this._params[0] = this.vertexCount;
+    this._params[1] = jointCount;
+    this._params[2] = 1;
+    this._params[3] = 0;
+    this.backend.device.queue.writeBuffer(this.params.handle, 0, this._params);
+    return this;
+  }
+  get bytes() {
+    return this.source.bytes + this.jointIndices.bytes + this.jointWeights.bytes + this.skinned.bytes + this.params.bytes;
+  }
+  dispose() {
+    this.source.dispose();
+    this.jointIndices.dispose();
+    this.jointWeights.dispose();
+    this.skinned.dispose();
+    this.params.dispose();
+  }
+};
+var GPUSkinningPipeline = class {
+  constructor(backend, system, { workgroupSize = SKIN_WORKGROUP_SIZE } = {}) {
+    this.backend = backend;
+    this.system = system;
+    this.workgroupSize = workgroupSize;
+    this.pipeline = null;
+    this.bindGroup = null;
+  }
+  async initialize() {
+    this.pipeline = await this.backend.createComputePipeline({
+      code: skinningShader(this.workgroupSize),
+      entryPoint: "main",
+      label: "gpu-skinning",
+      workgroupSize: [this.workgroupSize, 1, 1]
+    });
+    this.rebuildBindGroup();
+    return this;
+  }
+  rebuildBindGroup() {
+    if (!this.pipeline) return;
+    if (this.bindGroup) this.bindGroup.dispose();
+    const s = this.system, b = s.buffer;
+    this.bindGroup = this.pipeline.createBindGroup([
+      { binding: 0, resource: s.jointMatrices.buffer },
+      { binding: 1, resource: b.jointIndices.buffer },
+      { binding: 2, resource: b.jointWeights.buffer },
+      { binding: 3, resource: b.source.positions },
+      { binding: 4, resource: b.source.normals },
+      { binding: 5, resource: b.skinned.position },
+      { binding: 6, resource: b.skinned.normal },
+      { binding: 7, resource: b.params }
+    ]);
+  }
+  dispose() {
+    if (this.bindGroup) this.bindGroup.dispose();
+    if (this.pipeline) this.pipeline.dispose();
+    this.bindGroup = this.pipeline = null;
+  }
+};
+var SkinningMaterialIntegration = class {
+  constructor(system) {
+    this.system = system;
+  }
+  apply(pass, slots) {
+    pass.setVertexBuffer(slots.position, this.system.buffer.skinned.position.handle);
+    pass.setVertexBuffer(slots.normal, this.system.buffer.skinned.normal.handle);
+    return this;
+  }
+  describe() {
+    return { vertexCount: this.system.vertexCount, jointCount: this.system.jointCount, position: "skin-out-pos", normal: "skin-out-nrm" };
+  }
+};
+var GPUSkinningSystem = class {
+  constructor(engine, { mesh, skeleton, binding, mode = "auto", workgroupSize = SKIN_WORKGROUP_SIZE, autoThreshold = SKIN_DEFAULT_AUTO_THRESHOLD, label = "" } = {}) {
+    if (!engine || !engine.renderer) throw new TypeError("GPUSkinningSystem: Engine \u304C\u5FC5\u8981\u3067\u3059\u3002");
+    if (!mesh || !mesh.geometry) throw new TypeError("GPUSkinningSystem: Mesh \u304C\u5FC5\u8981\u3067\u3059\u3002");
+    if (!skeleton || !Array.isArray(skeleton.bones)) throw new TypeError("GPUSkinningSystem: Skeleton \u304C\u5FC5\u8981\u3067\u3059\u3002");
+    if (!binding || binding.mesh !== mesh) throw new TypeError("GPUSkinningSystem: skeleton.bindMesh() \u306E binding \u304C\u5FC5\u8981\u3067\u3059\uFF08mesh \u304C\u4E00\u81F4\u3057\u307E\u305B\u3093\uFF09\u3002");
+    if (!SKINNING_MODES.includes(mode)) throw new RangeError("GPUSkinningSystem: mode \u306F " + SKINNING_MODES.join(" | ") + "\u3002");
+    this.engine = engine;
+    this.backend = engine.renderer;
+    this.mesh = mesh;
+    this.skeleton = skeleton;
+    this.binding = binding;
+    this.mode = mode;
+    this.workgroupSize = workgroupSize;
+    this.autoThreshold = autoThreshold;
+    this.label = label;
+    this.vertexCount = binding.geometry.vertexCount;
+    this.jointCount = skeleton.bones.length;
+    this.buffer = null;
+    this.jointMatrices = null;
+    this.pipeline = null;
+    this.integration = null;
+    this.disposed = false;
+    this.needsDispatch = false;
+    this._gpuReady = false;
+    this._unsubscribe = null;
+    this._jointScratch = null;
+    this._querySet = null;
+    this._resolveBuffer = null;
+    this.stats = { vertexCount: this.vertexCount, jointCount: this.jointCount, mode, effectiveMode: mode, dispatches: 0, invocations: 0, jointUploads: 0, uploadBytes: 0, jointUpdateMs: 0, boundsRadius: 0, lastError: null };
+    this._resolveMode();
+  }
+  get gpuSupported() {
+    return !!(this.backend && this.backend.computeSupported);
+  }
+  get effectiveMode() {
+    return this._effectiveMode;
+  }
+  _resolveMode() {
+    if (!this.gpuSupported) this._effectiveMode = "cpu";
+    else if (this.mode === "gpu") this._effectiveMode = "gpu";
+    else if (this.mode === "auto") this._effectiveMode = this.vertexCount >= this.autoThreshold ? "gpu" : "cpu";
+    else this._effectiveMode = "cpu";
+    this.stats.effectiveMode = this._effectiveMode;
+    return this._effectiveMode;
+  }
+  async initialize() {
+    if (this._effectiveMode === "gpu") await this._initGpu();
+    else this.binding.gpuSkinning = null;
+    return this;
+  }
+  async _initGpu() {
+    if (this._gpuReady) {
+      this.binding.gpuSkinning = this;
+      return this;
+    }
+    const b = this.binding, backend = this.backend, device = backend.device;
+    this.buffer = new GPUSkinningBuffer(backend, {
+      basePositions: b.basePositions,
+      baseNormals: b.baseNormals,
+      jointIndices: b.indices,
+      jointWeights: b.weights,
+      vertexCount: this.vertexCount
+    });
+    this.jointMatrices = new JointMatrixBuffer(backend, Math.max(JOINT_INITIAL_CAPACITY, this.jointCount));
+    this._jointScratch = new Float32Array(this.skeleton.bones.length * 16);
+    this.pipeline = new GPUSkinningPipeline(backend, this, { workgroupSize: this.workgroupSize });
+    await this.pipeline.initialize();
+    this.integration = new SkinningMaterialIntegration(this);
+    this.buffer.writeParams(this.jointCount);
+    if (device.features && device.features.has("timestamp-query")) {
+      this._querySet = device.createQuerySet({ type: "timestamp", count: 2 });
+      this._resolveBuffer = device.createBuffer({ size: 16, usage: (U4().QUERY_RESOLVE || 512) | U4().COPY_SRC, label: "skin-timestamps" });
+    }
+    backend._registerSkinning(this);
+    b.gpuSkinning = this;
+    this._gpuReady = true;
+    this.needsDispatch = true;
+    return this;
+  }
+  async setMode(mode) {
+    this._assertAlive();
+    if (!SKINNING_MODES.includes(mode)) throw new RangeError("GPUSkinningSystem.setMode: " + mode + " \u306F\u672A\u5BFE\u5FDC\u3067\u3059\u3002");
+    this.mode = mode;
+    this._resolveMode();
+    this.stats.mode = mode;
+    if (this._effectiveMode === "gpu") await this._initGpu();
+    else {
+      this.binding.gpuSkinning = null;
+      this._clearBounds();
+    }
+    return this;
+  }
+  _clearBounds() {
+    if (this.mesh) {
+      this.mesh.skinnedBounds = null;
+      this.mesh._skinnedBoundsVersion++;
+    }
+  }
+  /** 毎フレーム: Joint Matrix を計算し、変更分だけ upload する。 */
+  update() {
+    if (this.disposed || !this._gpuReady || this._effectiveMode !== "gpu") return 0;
+    if (this.backend.lost) throw new MassiveEngineError2("WebGPU \u30C7\u30D0\u30A4\u30B9\u304C\u5931\u308F\u308C\u307E\u3057\u305F\u3002", "E_DEVICE_LOST");
+    const t0 = now();
+    try {
+      const boneCount = this.skeleton.bones.length;
+      if (this._jointScratch.length < boneCount * 16) this._jointScratch = new Float32Array(boneCount * 16);
+      const { matrices, jointCount } = this.skeleton.computeJointMatrices(this.binding, this._jointScratch);
+      if (jointCount !== this.jointCount) {
+        this.jointCount = jointCount;
+        this.stats.jointCount = jointCount;
+        this.buffer.writeParams(jointCount);
+      }
+      const up = this.jointMatrices.upload(matrices, jointCount);
+      if (up.resized) this.pipeline.rebuildBindGroup();
+      if (up.uploaded) {
+        this.needsDispatch = true;
+        this.stats.jointUploads++;
+        this.stats.uploadBytes += up.bytes;
+        const bb = this.skeleton.computeSkinnedBounds(this.binding, matrices);
+        if (bb) {
+          const sb = this.mesh.skinnedBounds || (this.mesh.skinnedBounds = { min: [0, 0, 0], max: [0, 0, 0] });
+          sb.min = bb.min;
+          sb.max = bb.max;
+          this.mesh._skinnedBoundsVersion++;
+          this.stats.boundsRadius = bb.radius;
+        }
+      }
+      this.stats.jointUpdateMs = now() - t0;
+      return up.uploaded ? 1 : 0;
+    } catch (e) {
+      this.stats.lastError = e && e.message ? e.message : String(e);
+      this.stats.jointUpdateMs = now() - t0;
+      return 0;
+    }
+  }
+  /** WebGPUBackend.render() から呼ばれる Compute エンコード。 */
+  _encodeCompute(encoder, backend) {
+    if (this.disposed || !this._gpuReady || this._effectiveMode !== "gpu" || !this.needsDispatch) return false;
+    const timing = backend.skinningTiming && !!this._querySet;
+    const pass = encoder.beginComputePass(timing ? { timestampWrites: { querySet: this._querySet, beginningOfPassWriteIndex: 0, endOfPassWriteIndex: 1 } } : {});
+    pass.setPipeline(this.pipeline.pipeline.handle);
+    pass.setBindGroup(0, this.pipeline.bindGroup.handle);
+    const wg = Math.ceil(this.vertexCount / this.workgroupSize);
+    pass.dispatchWorkgroups(wg, 1, 1);
+    pass.end();
+    if (timing) encoder.resolveQuerySet(this._querySet, 0, 2, this._resolveBuffer, 0);
+    this.needsDispatch = false;
+    this.stats.dispatches++;
+    this.stats.invocations += wg * this.workgroupSize;
+    return true;
+  }
+  /** timestamp（有効時）とカウンタを返す。描画経路では呼ばない。 */
+  async readStats() {
+    this._assertAlive();
+    const out = { vertexCount: this.vertexCount, jointCount: this.jointCount, dispatches: this.stats.dispatches, invocations: this.stats.invocations, jointUploads: this.stats.jointUploads, uploadBytes: this.stats.uploadBytes, jointUpdateMs: this.stats.jointUpdateMs, gpuTimeMs: null };
+    if (this._querySet && this.backend.skinningTiming) {
+      const device = this.backend.device;
+      const staging = device.createBuffer({ size: 16, usage: U4().MAP_READ | U4().COPY_DST, label: "skin-timestamp-read" });
+      try {
+        const encoder = device.createCommandEncoder({ label: "skin-timestamp" });
+        encoder.copyBufferToBuffer(this._resolveBuffer, 0, staging, 0, 16);
+        device.queue.submit([encoder.finish()]);
+        try {
+          await staging.mapAsync(typeof GPUMapMode !== "undefined" ? GPUMapMode.READ : 1);
+        } catch (e) {
+          if (e && e.name === "AbortError") return out;
+          throw e;
+        }
+        const t = new BigUint64Array(staging.getMappedRange());
+        if (t[1] > t[0]) out.gpuTimeMs = Number(t[1] - t[0]) / 1e6;
+        staging.unmap();
+      } finally {
+        try {
+          staging.destroy();
+        } catch (_) {
+        }
+      }
+    }
+    return out;
+  }
+  /** デバッグ/検証用: GPU が書いた position / normal を読み戻す。 */
+  async readSkinnedData() {
+    this._assertAlive();
+    if (!this._gpuReady) throw new MassiveEngineError2("GPU Skinning \u304C\u521D\u671F\u5316\u3055\u308C\u3066\u3044\u307E\u305B\u3093\u3002", "E_SKINNING");
+    const device = this.backend.device, bytes = this.vertexCount * 12;
+    const read = async (resource) => {
+      const staging = device.createBuffer({ size: bytes, usage: U4().MAP_READ | U4().COPY_DST, label: "skin-readback" });
+      try {
+        const encoder = device.createCommandEncoder({ label: "skin-readback" });
+        encoder.copyBufferToBuffer(resource.handle, 0, staging, 0, bytes);
+        device.queue.submit([encoder.finish()]);
+        await staging.mapAsync(typeof GPUMapMode !== "undefined" ? GPUMapMode.READ : 1);
+        const out = new Float32Array(new Uint8Array(staging.getMappedRange()).slice().buffer);
+        staging.unmap();
+        return out;
+      } finally {
+        try {
+          staging.destroy();
+        } catch (_) {
+        }
+      }
+    };
+    return { positions: await read(this.buffer.skinned.position), normals: await read(this.buffer.skinned.normal) };
+  }
+  get bufferBytes() {
+    return (this.buffer ? this.buffer.bytes : 0) + (this.jointMatrices ? this.jointMatrices.bytes : 0) + (this._resolveBuffer ? this._resolveBuffer.size : 0);
+  }
+  get statsSnapshot() {
+    return Object.assign({}, this.stats, { bufferBytes: this.bufferBytes, gpuReady: this._gpuReady });
+  }
+  _assertAlive() {
+    if (this.disposed) throw new MassiveEngineError2("GPUSkinningSystem \u306F\u7834\u68C4\u6E08\u307F\u3067\u3059\u3002", "E_DISPOSED");
+  }
+  dispose() {
+    if (this.disposed) return false;
+    this.disposed = true;
+    if (this.binding && this.binding.gpuSkinning === this) this.binding.gpuSkinning = null;
+    this._clearBounds();
+    if (this._unsubscribe) {
+      this._unsubscribe();
+      this._unsubscribe = null;
+    }
+    if (this.backend && typeof this.backend._unregisterSkinning === "function") this.backend._unregisterSkinning(this);
+    if (this.pipeline) this.pipeline.dispose();
+    if (this.buffer) this.buffer.dispose();
+    if (this.jointMatrices) this.jointMatrices.dispose();
+    if (this._querySet) this._querySet.destroy();
+    if (this._resolveBuffer) this._resolveBuffer.destroy();
+    this.pipeline = this.buffer = this.jointMatrices = this.integration = null;
+    this._querySet = this._resolveBuffer = null;
+    return true;
+  }
+};
+var SkinningManager = class {
+  constructor(engine) {
+    this.engine = engine;
+    this.systems = /* @__PURE__ */ new Set();
+    this.disposed = false;
+    this.defaultMode = "auto";
+    this.autoGpuThreshold = SKIN_DEFAULT_AUTO_THRESHOLD;
+  }
+  get supported() {
+    const r = this.engine && this.engine.renderer;
+    return !!(r && r.computeSupported);
+  }
+  get count() {
+    return this.systems.size;
+  }
+  setAutoGpuThreshold(vertices) {
+    if (!Number.isInteger(vertices) || vertices < 0) throw new RangeError("setAutoGpuThreshold: 0 \u4EE5\u4E0A\u306E\u6574\u6570\u304C\u5FC5\u8981\u3067\u3059\u3002");
+    this.autoGpuThreshold = vertices;
+    return this;
+  }
+  async create(config = {}) {
+    if (this.disposed) throw new MassiveEngineError2("SkinningManager \u306F\u7834\u68C4\u6E08\u307F\u3067\u3059\u3002", "E_DISPOSED");
+    const engine = this.engine, backend = engine && engine.renderer;
+    if (!backend) throw new MassiveEngineError2("\u30EC\u30F3\u30C0\u30E9\u304C\u3042\u308A\u307E\u305B\u3093\u3002", "E_BACKEND_NOT_READY");
+    if (typeof engine.isBackendReady === "boolean" && !engine.isBackendReady) throw new MassiveEngineError2("\u30D0\u30C3\u30AF\u30A8\u30F3\u30C9\u306E\u521D\u671F\u5316\u304C\u5B8C\u4E86\u3057\u3066\u3044\u307E\u305B\u3093\u3002await engine.initializeAsync() \u3092\u5148\u306B\u547C\u3093\u3067\u304F\u3060\u3055\u3044\u3002", "E_BACKEND_NOT_READY");
+    const sys = new GPUSkinningSystem(engine, Object.assign({ mode: this.defaultMode, autoThreshold: this.autoGpuThreshold }, config));
+    await sys.initialize();
+    this.systems.add(sys);
+    if (typeof engine.addSystem === "function") sys._unsubscribe = engine.addSystem(sys);
+    return sys;
+  }
+  *[Symbol.iterator]() {
+    yield* this.systems;
+  }
+  dispose() {
+    if (this.disposed) return false;
+    this.disposed = true;
+    for (const s of Array.from(this.systems)) s.dispose();
+    this.systems.clear();
+    return true;
+  }
+};
+
+// src/advanced-rendering.js
+var ADVANCED_RENDERING_MODES = Object.freeze(["auto", "gpu", "cpu"]);
+var ADVANCED_RENDERING_FEATURES = Object.freeze(["frustum", "occlusion", "meshlet", "cluster", "normalCone", "lod", "indirect", "particles", "skinning"]);
+var ADVANCED_RENDERING_PIPELINE = Object.freeze([
+  "scene-update",
+  "gpu-scene-data-update",
+  "frustum-culling",
+  "meshlet-cluster-culling",
+  "normal-cone-culling",
+  "hzb-generation",
+  "occlusion-culling",
+  "lod-selection",
+  "visibility-buffer",
+  "draw-command-generation",
+  "indirect-drawing",
+  "final-rendering"
+]);
+var AdvancedRenderingManager = class {
+  constructor(engine) {
+    if (!engine || !engine.renderer) throw new TypeError("AdvancedRenderingManager: Engine \u304C\u5FC5\u8981\u3067\u3059\u3002");
+    this.engine = engine;
+    this._mode = "auto";
+    this.features = { frustum: true, occlusion: true, meshlet: true, cluster: true, normalCone: true, lod: true, indirect: true, particles: true, skinning: true };
+    this.disposed = false;
+  }
+  get backendName() {
+    return this.engine.backendName;
+  }
+  get gpuSupported() {
+    const r = this.engine.renderer;
+    return !!(r && r.computeSupported);
+  }
+  /** 実際のバックエンド能力。未対応を対応済みと表示しない。 */
+  get capabilities() {
+    const gpu = this.gpuSupported;
+    return Object.freeze({
+      backend: this.backendName,
+      webgpu: this.backendName === "webgpu",
+      webgl2: this.backendName === "webgl2",
+      compute: gpu,
+      particles: gpu ? "gpu" : "unsupported",
+      skinning: gpu ? "gpu" : "cpu",
+      frustumCulling: "cpu",
+      occlusionCulling: gpu ? "gpu" : "off",
+      meshletCulling: gpu ? "gpu" : "cpu-data-only",
+      clusterCulling: gpu ? "gpu" : "cpu",
+      normalConeCulling: gpu ? "gpu" : "cpu",
+      lodSelection: gpu ? "gpu" : "cpu",
+      gpuDrivenRendering: gpu ? "gpu" : "unsupported",
+      indirectDrawing: gpu,
+      hzb: gpu ? "gpu" : "off"
+    });
+  }
+  get mode() {
+    return this._mode;
+  }
+  get effectiveMode() {
+    return this.gpuSupported ? this._mode : "cpu";
+  }
+  get pipelineOrder() {
+    return ADVANCED_RENDERING_PIPELINE;
+  }
+  setMode(mode) {
+    if (!ADVANCED_RENDERING_MODES.includes(mode)) throw new RangeError("AdvancedRenderingManager.setMode: " + mode + " \u306F\u672A\u5BFE\u5FDC\u3067\u3059\uFF08" + ADVANCED_RENDERING_MODES.join(", ") + "\uFF09\u3002");
+    this._mode = mode;
+    const e = this.engine, m = mode === "cpu" ? "cpu" : mode === "gpu" ? "gpu" : "auto";
+    if (e.culling) e.culling.setMode(m);
+    if (e.gpuDriven) e.gpuDriven.setMode(m);
+    if (e.meshlets) e.meshlets.setMode(m);
+    if (e.skinning) e.skinning.defaultMode = m;
+    return this;
+  }
+  setFeatures(partial = {}) {
+    for (const k of Object.keys(partial)) if (!ADVANCED_RENDERING_FEATURES.includes(k)) throw new RangeError("AdvancedRenderingManager.setFeatures: \u672A\u77E5\u306E\u6A5F\u80FD " + k + "\u3002");
+    Object.assign(this.features, partial);
+    this._applyFeatures();
+    return this;
+  }
+  _applyFeatures() {
+    const e = this.engine, f = this.features;
+    if (e.culling) {
+      e.culling.setFrustumCulling(!!f.frustum);
+      e.culling.setOcclusionMode(f.occlusion ? "gpu" : "off");
+    }
+    if (e.meshlets) e.meshlets.setOptions({ frustum: f.frustum, occlusion: f.occlusion, normalCone: f.normalCone, lod: f.lod });
+    if (e.gpuDriven) e.gpuDriven.setOptions({ frustum: f.frustum, occlusion: f.occlusion, normalCone: f.normalCone, lod: f.lod, indirect: f.indirect, meshlet: f.meshlet });
+  }
+  /** GPU パイプライン（HZB / Culling / Meshlet / GPU Driven）の準備完了を待つ。 */
+  async ready() {
+    const jobs = [];
+    if (this.engine.culling) jobs.push(this.engine.culling.ready());
+    if (this.engine.meshlets) jobs.push(this.engine.meshlets.ready());
+    if (this.engine.gpuDriven && this.engine.gpuDriven.scene) jobs.push(Promise.resolve());
+    await Promise.all(jobs);
+    return this;
+  }
+  /** 各 GPU 機能の実測統計を集約する。readback を含むため毎フレーム呼ばない。 */
+  async stats() {
+    if (this.disposed) throw new MassiveEngineError2("AdvancedRenderingManager \u306F\u7834\u68C4\u6E08\u307F\u3067\u3059\u3002", "E_DISPOSED");
+    const e = this.engine, out = {
+      backend: this.backendName,
+      mode: this._mode,
+      effectiveMode: this.effectiveMode,
+      capabilities: this.capabilities,
+      features: Object.assign({}, this.features),
+      measured: {},
+      estimated: {}
+    };
+    const r = e.renderer;
+    if (e.culling) {
+      const d = e.culling.describe();
+      out.culling = { requested: d.requested, effective: d.effective, occlusionRequested: d.occlusionRequested, occlusionEffective: d.occlusionEffective, occlusionFallbackReason: d.occlusionFallbackReason, hzb: !!r._hzb, hzbMips: r._hzb ? r._hzb.mipCount : 0 };
+    }
+    if (e.gpuDriven && e.gpuDriven.scene && e.gpuDriven.scene.commands) {
+      const s = await e.gpuDriven.readStats();
+      out.gpuDriven = { objects: e.gpuDriven.scene.objectCount, visibleMeshlets: s.visibleMeshlets, occluded: s.occluded, overflow: s.overflow, visibleTriangles: s.visibleTriangles, lodSwitches: s.lodSwitches, cpuMs: e.gpuDriven.lastCpuMs };
+    }
+    if (e.meshlets && e.meshlets.meshes && e.meshlets.meshes.size) {
+      let total = 0, visible = 0, triangles = 0;
+      if (typeof r.readMeshletCullingStats === "function") for (const mesh of e.meshlets.meshes) {
+        const st = await r.readMeshletCullingStats(mesh);
+        if (st) {
+          total += st.total;
+          visible += st.visible;
+          triangles += st.visibleTriangles;
+        }
+      }
+      out.meshlets = { meshes: e.meshlets.meshes.size, total, visible, triangles };
+    }
+    if (e.particles && e.particles.systems && e.particles.systems.size) {
+      let capacity = 0, active = 0;
+      for (const sys of e.particles.systems) {
+        capacity += sys.capacity;
+        try {
+          active += (await sys.readStats()).active;
+        } catch (_) {
+        }
+      }
+      out.particles = { systems: e.particles.systems.size, capacity, active };
+    }
+    if (e.skinning && e.skinning.systems && e.skinning.systems.size) {
+      let vertices = 0, dispatches = 0;
+      for (const sys of e.skinning.systems) {
+        const st = await sys.readStats();
+        vertices += st.vertexCount;
+        dispatches += st.dispatches;
+      }
+      out.skinning = { systems: e.skinning.systems.size, vertices, dispatches };
+    }
+    const frame = typeof e.getStats === "function" ? e.getStats() : {};
+    out.rendering = { drawCalls: frame.drawCalls || 0, triangles: frame.triangles || 0, fps: frame.fps || 0, renderMs: frame.renderMs || 0 };
+    out.measured = { gpuTimestamp: !!(r && (r.cullingTiming || r.skinningTiming || r.gpuDrivenTiming)), readback: true };
+    out.estimated = { vertexInvocations: out.gpuDriven ? out.gpuDriven.visibleMeshlets * 3 : 0 };
+    return out;
+  }
+  dispose() {
+    if (this.disposed) return false;
+    this.disposed = true;
+    return true;
+  }
+};
+
+// src/gpu-physics-shaders.js
+function gpuPhysicsShader(workgroupSize = 64) {
+  return `
+struct Body {
+  position: vec4f,
+  orientation: vec4f,
+  velocity: vec4f,
+  angularVelocity: vec4f,
+  force: vec4f,        // xyz=force, w=inverse mass
+  torque: vec4f,       // xyz=torque, w=mass
+  inertia: vec4f,      // xyz=inverse inertia, w=flags
+  id: vec4u,           // x=id, y=shape, z=alive, w=sleep
+  aabbMin: vec4f,
+  aabbMax: vec4f,
+  prevPosition: vec4f,
+  reserved: vec4f,
+};
+struct Params {
+  gravity: vec4f,      // xyz=gravity, w=dt
+  settings: vec4f,     // x=restitution, y=groundY, z=ground enabled, w=bodyCount
+  boundsMin: vec4f,
+  boundsMax: vec4f,
+  flags: vec4u,        // x=instanceCount, y=flags(bit0 ground, bit1 instanceOutput), z=tick, w=substep
+};
+@group(0) @binding(0) var<uniform> params: Params;
+@group(0) @binding(1) var<storage, read_write> bodies: array<Body>;
+@group(0) @binding(2) var<storage, read_write> instanceMatrices: array<mat4x4f>;
+
+fn quatMat(q: vec4f) -> mat3x3f {
+  let x = q.x; let y = q.y; let z = q.z; let w = q.w;
+  let xx = x * x; let yy = y * y; let zz = z * z;
+  let xy = x * y; let xz = x * z; let yz = y * z;
+  let wx = w * x; let wy = w * y; let wz = w * z;
+  return mat3x3f(
+    vec3f(1.0 - 2.0 * (yy + zz), 2.0 * (xy + wz), 2.0 * (xz - wy)),
+    vec3f(2.0 * (xy - wz), 1.0 - 2.0 * (xx + zz), 2.0 * (yz + wx)),
+    vec3f(2.0 * (xz + wy), 2.0 * (yz - wx), 1.0 - 2.0 * (xx + yy))
+  );
+}
+fn compose(p: vec3f, q: vec4f, r: f32) -> mat4x4f {
+  let m = quatMat(q);
+  return mat4x4f(vec4f(m[0] * r, 0.0), vec4f(m[1] * r, 0.0), vec4f(m[2] * r, 0.0), vec4f(p, 1.0));
+}
+
+@compute @workgroup_size(${workgroupSize})
+fn main(@builtin(global_invocation_id) gid: vec3u) {
+  let i = gid.x;
+  if (i >= u32(params.settings.w)) { return; }
+  var b = bodies[i];
+  if (b.id.z == 0u) { return; }
+  let invMass = b.force.w;
+  if (invMass > 0.0) {
+    let dt = params.gravity.w;
+    // Force \u2192 Velocity
+    var v = b.velocity.xyz + (params.gravity.xyz * invMass + b.force.xyz * invMass) * dt;
+    v *= max(0.0, 1.0 - b.velocity.w * dt);
+    let speed = length(v);
+    if (speed > 1000.0) { v *= 1000.0 / speed; }
+    // Velocity \u2192 Position
+    var p = b.position.xyz + v * dt;
+    let radius = b.position.w;
+    // \u5730\u9762\u5E73\u9762\uFF08P5-A \u306E\u6700\u5C0F Collision\uFF09
+    if (params.settings.z > 0.5 && p.y < params.settings.y + radius) {
+      p.y = params.settings.y + radius;
+      if (v.y < 0.0) { v.y = -v.y * params.settings.x; }
+    }
+    b.position = vec4f(p, radius);
+    b.velocity = vec4f(v, b.velocity.w);
+    // Angular
+    // Angular: \u30EF\u30FC\u30EB\u30C9\u306E\u30C8\u30EB\u30AF\u3092\u5C40\u6240\u7A7A\u9593\u3078\u56DE\u3057\u3001\u5BFE\u89D2\u6163\u6027\u3092\u639B\u3051\u3066\u623B\u3059\uFF08I_world\u207B\xB9 = R diag R\u1D40\uFF09
+    let m = quatMat(b.orientation);
+    let lt = vec3f(dot(m[0], b.torque.xyz), dot(m[1], b.torque.xyz), dot(m[2], b.torque.xyz));
+    let la = lt * b.inertia.xyz;
+    let wa = m[0] * la.x + m[1] * la.y + m[2] * la.z;
+    var w = b.angularVelocity.xyz + wa * dt;
+    w *= max(0.0, 1.0 - b.angularVelocity.w * dt);
+    b.angularVelocity = vec4f(w, b.angularVelocity.w);
+    let q = b.orientation;
+    let hw = w * 0.5 * dt;
+    let dq = vec4f(hw * q.w + cross(hw, q.xyz), -dot(hw, q.xyz));
+    b.orientation = normalize(q + dq);
+    var half = vec3f(radius);
+    if (b.id.y == 1u) { half = b.reserved.xyz; }
+    b.aabbMin = vec4f(p - half, 0.0);
+    b.aabbMax = vec4f(p + half, 0.0);
+    b.force = vec4f(0.0, 0.0, 0.0, invMass);
+    b.torque = vec4f(0.0, 0.0, 0.0, b.torque.w);
+  }
+  bodies[i] = b;
+  if ((params.flags.y & 2u) != 0u && i < params.flags.x) {
+    instanceMatrices[i] = compose(b.position.xyz, b.orientation, b.position.w);
+  }
+}
+`;
+}
+
+// src/gpu-broadphase-shaders.js
+var GPU_BROADPHASE_WORKGROUP = 64;
+function gpuBroadphaseShader(workgroupSize = GPU_BROADPHASE_WORKGROUP) {
+  return `
+struct Body {
+  position: vec4f,
+  orientation: vec4f,
+  velocity: vec4f,
+  angularVelocity: vec4f,
+  force: vec4f,
+  torque: vec4f,
+  inertia: vec4f,
+  id: vec4u,
+  aabbMin: vec4f,
+  aabbMax: vec4f,
+  prevPosition: vec4f,
+  reserved: vec4f,
+};
+struct Params {
+  counts: vec4u,   // x=bodyCount, y=bucketCount, z=bucketCapacity, w=maxPairs
+  grid: vec4f,     // x=cellSize, y=maxCellsPerBody, z=maxCoord, w=0
+};
+@group(0) @binding(0) var<uniform> params: Params;
+@group(0) @binding(1) var<storage, read> bodies: array<Body>;
+@group(0) @binding(2) var<storage, read_write> cellCounts: array<atomic<u32>>;
+@group(0) @binding(3) var<storage, read_write> cellEntries: array<u32>;
+@group(0) @binding(4) var<storage, read_write> pairCount: atomic<u32>;
+@group(0) @binding(5) var<storage, read_write> pairs: array<u32>;
+@group(0) @binding(6) var<storage, read_write> stats: array<atomic<u32>>;
+
+fn halfExtents(b: Body) -> vec3f { return select(vec3f(b.position.w), b.reserved.xyz, b.id.y == 1u); }
+fn aabbMin(b: Body) -> vec3f { return b.position.xyz - halfExtents(b); }
+fn aabbMax(b: Body) -> vec3f { return b.position.xyz + halfExtents(b); }
+fn cellOf(p: vec3f) -> vec3i { return vec3i(floor(p / params.grid.x)); }
+fn clamped(c: vec3i) -> vec3i { let m = i32(params.grid.z); return clamp(c, vec3i(-m), vec3i(m)); }
+fn hashCell(c: vec3i) -> u32 {
+  return ((u32(c.x) * 73856093u) ^ (u32(c.y) * 19349663u) ^ (u32(c.z) * 83492791u)) % params.counts.y;
+}
+fn cellNumber(mn: vec3i, mx: vec3i) -> u32 { return u32((mx.x - mn.x + 1) * (mx.y - mn.y + 1) * (mx.z - mn.z + 1)); }
+fn aabbOverlap(a: Body, b: Body) -> bool {
+  let amin = aabbMin(a);
+  let amax = aabbMax(a);
+  let bmin = aabbMin(b);
+  let bmax = aabbMax(b);
+  return amin.x <= bmax.x && amax.x >= bmin.x && amin.y <= bmax.y && amax.y >= bmin.y && amin.z <= bmax.z && amax.z >= bmin.z;
+}
+
+@compute @workgroup_size(${workgroupSize})
+fn buildCells(@builtin(global_invocation_id) gid: vec3u) {
+  let i = gid.x;
+  if (i >= params.counts.x) { return; }
+  let b = bodies[i];
+  if (b.id.z == 0u) { return; }
+  let mn = clamped(cellOf(aabbMin(b)));
+  let mx = clamped(cellOf(aabbMax(b)));
+  let n = cellNumber(mn, mx);
+  if (n > u32(params.grid.y)) { atomicAdd(&stats[2], 1u); return; }
+  for (var x = mn.x; x <= mx.x; x++) {
+    for (var y = mn.y; y <= mx.y; y++) {
+      for (var z = mn.z; z <= mx.z; z++) {
+        let h = hashCell(vec3i(x, y, z));
+        let slot = atomicAdd(&cellCounts[h], 1u);
+        if (slot < params.counts.z) { cellEntries[h * params.counts.z + slot] = i; atomicAdd(&stats[3], 1u); }
+        else { atomicAdd(&stats[2], 1u); }
+      }
+    }
+  }
+}
+
+@compute @workgroup_size(${workgroupSize})
+fn generatePairs(@builtin(global_invocation_id) gid: vec3u) {
+  let i = gid.x;
+  if (i >= params.counts.x) { return; }
+  let a = bodies[i];
+  if (a.id.z == 0u) { return; }
+  let mn = clamped(cellOf(aabbMin(a)));
+  let mx = clamped(cellOf(aabbMax(a)));
+  let n = cellNumber(mn, mx);
+  if (n > u32(params.grid.y)) { return; }
+  for (var x = mn.x; x <= mx.x; x++) {
+    for (var y = mn.y; y <= mx.y; y++) {
+      for (var z = mn.z; z <= mx.z; z++) {
+        let c = vec3i(x, y, z);
+        let h = hashCell(c);
+        let cnt = min(atomicLoad(&cellCounts[h]), params.counts.z);
+        for (var si = 0u; si < cnt; si++) {
+          let j = cellEntries[h * params.counts.z + si];
+          if (j <= i) { continue; }
+          let b = bodies[j];
+          if (b.id.z == 0u) { continue; }
+          if (!aabbOverlap(a, b)) { continue; }
+          // \u4EA4\u5DEE AABB \u306E\u6700\u5C0F corner \u306E\u30BB\u30EB\u3092\u6240\u6709\u8005\u306B\u3057\u3066 1 \u56DE\u3060\u3051\u51FA\u529B\uFF08\u91CD\u8907\u9664\u53BB\uFF09
+          let interMin = max(aabbMin(a), aabbMin(b));
+          let owner = clamped(cellOf(interMin));
+          if (any(owner != c)) { continue; }
+          let idx = atomicAdd(&pairCount, 1u);
+          if (idx < params.counts.w) { pairs[idx * 2u] = i; pairs[idx * 2u + 1u] = j; }
+          else { atomicAdd(&stats[1], 1u); }
+        }
+      }
+    }
+  }
+}
+`;
+}
+
+// src/gpu-contact-shaders.js
+var GPU_CONTACT_WORKGROUP = 64;
+var GPU_CONTACT_BYTES = 64;
+function gpuNarrowPhaseShader(workgroupSize = GPU_CONTACT_WORKGROUP) {
+  return `
+struct Body {
+  position: vec4f, orientation: vec4f, velocity: vec4f, angularVelocity: vec4f,
+  force: vec4f, torque: vec4f, inertia: vec4f, id: vec4u,
+  aabbMin: vec4f, aabbMax: vec4f, prevPosition: vec4f, reserved: vec4f,
+};
+struct Params {
+  counts: vec4u,    // x=bodyCount, y=pairCount, z=maxContacts, w=flags(bit0 ground)
+  settings: vec4f,  // x=groundY, y=restitution, z=slop, w=0
+};
+struct Contact {
+  a: u32, b: u32,
+  jn: atomic<u32>,  // \u56FA\u5B9A\u5C0F\u6570\u70B9\u306E\u7D2F\u7A4D\u6CD5\u7DDA Impulse
+  jt: atomic<u32>,  // \u56FA\u5B9A\u5C0F\u6570\u70B9\u306E\u7D2F\u7A4D\u63A5\u7DDA Impulse
+  normal: vec4f,    // xyz=normal, w=penetration
+  point: vec4f,     // xyz=contact point, w=0
+  extra: vec4u,     // x=shapeA, y=shapeB, z=flags, w=pairIndex
+};
+@group(0) @binding(0) var<uniform> params: Params;
+@group(0) @binding(1) var<storage, read_write> bodies: array<Body>;
+@group(0) @binding(2) var<storage, read> pairs: array<u32>;
+@group(0) @binding(3) var<storage, read_write> contacts: array<Contact>;
+@group(0) @binding(4) var<storage, read_write> contactCount: atomic<u32>;
+@group(0) @binding(5) var<storage, read_write> stats: array<atomic<u32>>;
+@group(0) @binding(6) var<storage, read_write> delta: array<atomic<i32>>; // body \xD7 8 (dv3, dw3, pad, pad)
+
+const IMPULSE_SCALE: f32 = 100000.0;
+
+fn halfExtents(b: Body) -> vec3f { return select(vec3f(b.position.w), b.reserved.xyz, b.id.y == 1u); }
+fn pushContact(a: u32, b: u32, n: vec3f, pen: f32, pt: vec3f, sa: u32, sb: u32, pi: u32) {
+  let idx = atomicAdd(&contactCount, 1u);
+  if (idx < params.counts.z) {
+    contacts[idx].a = a; contacts[idx].b = b;
+    contacts[idx].normal = vec4f(n, pen); contacts[idx].point = vec4f(pt, 0.0); contacts[idx].extra = vec4u(sa, sb, 0u, pi);
+    atomicStore(&contacts[idx].jn, 0u); atomicStore(&contacts[idx].jt, 0u);
+    atomicAdd(&stats[0], 1u);
+  } else { atomicAdd(&stats[1], 1u); }
+}
+fn testPair(ia: u32, ib: u32) {
+  if (ia >= params.counts.x || ib >= params.counts.x) { return; }
+  let A = bodies[ia]; let B = bodies[ib];
+  if (A.id.z == 0u || B.id.z == 0u) { return; }
+  let sa = A.id.y; let sb = B.id.y; // 0 sphere, 1 box
+  let ca = A.position.xyz; let cb = B.position.xyz;
+  let ha = halfExtents(A); let hb = halfExtents(B);
+  if (sa == 0u && sb == 0u) {
+    let d = cb - ca; let dist = length(d); let r = A.position.w + B.position.w;
+    if (dist < r) { pushContact(ia, ib, normalize(select(vec3f(1,0,0), d, dist > 1e-9)), r - dist, (ca + cb) * 0.5, sa, sb, 0u); }
+  } else if (sa == 0u || sb == 0u) {
+    let sp = select(ca, cb, sa != 0u); let sr = select(A.position.w, B.position.w, sa != 0u);
+    let bmin = select(B.aabbMin.xyz, A.aabbMin.xyz, sa != 0u); let bmax = select(B.aabbMax.xyz, A.aabbMax.xyz, sa != 0u);
+    let closest = clamp(sp, bmin, bmax); let d = sp - closest; let dist = length(d);
+    if (dist < sr) {
+      var n = vec3f(0,1,0);
+      if (dist > 1e-9) { n = d / dist; } else { let ox = min(sp.x - bmin.x, bmax.x - sp.x); let oy = min(sp.y - bmin.y, bmax.y - sp.y); let oz = min(sp.z - bmin.z, bmax.z - sp.z); if (oy <= ox && oy <= oz) { n = vec3f(0, sign(sp.y - (bmin.y + bmax.y) * 0.5), 0); } else if (ox <= oz) { n = vec3f(sign(sp.x - (bmin.x + bmax.x) * 0.5), 0, 0); } else { n = vec3f(0, 0, sign(sp.z - (bmin.z + bmax.z) * 0.5)); } }
+      // normal \u306F sphere \u2192 box
+      let nn = select(-n, n, sa == 0u);
+      pushContact(ia, ib, nn, sr - dist, closest, sa, sb, 0u);
+    }
+  } else {
+    let ox = min(A.aabbMax.x, B.aabbMax.x) - max(A.aabbMin.x, B.aabbMin.x);
+    let oy = min(A.aabbMax.y, B.aabbMax.y) - max(A.aabbMin.y, B.aabbMin.y);
+    let oz = min(A.aabbMax.z, B.aabbMax.z) - max(A.aabbMin.z, B.aabbMin.z);
+    if (ox > 0.0 && oy > 0.0 && oz > 0.0) {
+      let ac = (A.aabbMin.xyz + A.aabbMax.xyz) * 0.5; let bc = (B.aabbMin.xyz + B.aabbMax.xyz) * 0.5;
+      var n = vec3f(0,0,0); var pen = ox;
+      if (oy < pen) { pen = oy; } if (oz < pen) { pen = oz; }
+      if (pen == ox) { n = vec3f(sign(bc.x - ac.x), 0, 0); } else if (pen == oy) { n = vec3f(0, sign(bc.y - ac.y), 0); } else { n = vec3f(0, 0, sign(bc.z - ac.z)); }
+      let pt = (max(A.aabbMin.xyz, B.aabbMin.xyz) + min(A.aabbMax.xyz, B.aabbMax.xyz)) * 0.5;
+      pushContact(ia, ib, n, pen, pt, sa, sb, 0u);
+    }
+  }
+}
+
+@compute @workgroup_size(${workgroupSize})
+fn generateContacts(@builtin(global_invocation_id) gid: vec3u) {
+  let i = gid.x;
+  if (i >= params.counts.y) { return; }
+  atomicAdd(&stats[2], 1u);
+  testPair(pairs[i * 2u], pairs[i * 2u + 1u]);
+}
+
+@compute @workgroup_size(${workgroupSize})
+fn clearDelta(@builtin(global_invocation_id) gid: vec3u) {
+  let i = gid.x;
+  if (i >= params.counts.x) { return; }
+  for (var k = 0u; k < 8u; k++) { atomicStore(&delta[i * 8u + k], 0); }
+}
+fn invMassOf(b: Body) -> f32 { return b.force.w; }
+fn rotateByQuat(q: vec4f, v: vec3f) -> vec3f { let t = 2.0 * cross(q.xyz, v); return v + q.w * t + cross(q.xyz, t); }
+// \u30EF\u30FC\u30EB\u30C9\u7A7A\u9593\u306E\u9006\u6163\u6027: \u5C40\u6240\u5BFE\u89D2\u30C6\u30F3\u30BD\u30EB\u3092\u59FF\u52E2\u3067\u56DE\u8EE2\u3059\u308B\u3002settings.w < 0.5 \u306F\u65E7\u6765\u306E\u7B49\u65B9\u8FD1\u4F3C\uFF08\u524D\u5F8C\u6BD4\u8F03\u7528\uFF09\u3002
+fn invInertiaWorld(b: Body, v: vec3f) -> vec3f {
+  if (params.settings.w < 0.5) { return v * b.inertia.x; }
+  let q = b.orientation;
+  let lv = rotateByQuat(vec4f(-q.xyz, q.w), v);
+  let sv = vec3f(lv.x * b.inertia.x, lv.y * b.inertia.y, lv.z * b.inertia.z);
+  return rotateByQuat(q, sv);
+}
+fn velocityAt(b: Body, r: vec3f) -> vec3f {
+  return b.velocity.xyz + cross(b.angularVelocity.xyz, r);
+}
+fn applyImpulse(i: u32, b: Body, r: vec3f, imp: vec3f, sign: f32) {
+  let im = invMassOf(b);
+  atomicAdd(&delta[i * 8u + 0u], i32(round(sign * imp.x * im * IMPULSE_SCALE)));
+  atomicAdd(&delta[i * 8u + 1u], i32(round(sign * imp.y * im * IMPULSE_SCALE)));
+  atomicAdd(&delta[i * 8u + 2u], i32(round(sign * imp.z * im * IMPULSE_SCALE)));
+  var dw = invInertiaWorld(b, cross(r, imp));
+  dw *= select(1.0, 0.5, params.settings.w >= 0.5); // \u30C6\u30F3\u30BD\u30EB\u7248\u306F Jacobi \u306E\u904E\u5270\u88DC\u6B63\u3092\u907F\u3051\u308B\u305F\u3081 0.5 \u7DE9\u548C
+  atomicAdd(&delta[i * 8u + 3u], i32(round(sign * dw.x * IMPULSE_SCALE)));
+  atomicAdd(&delta[i * 8u + 4u], i32(round(sign * dw.y * IMPULSE_SCALE)));
+  atomicAdd(&delta[i * 8u + 5u], i32(round(sign * dw.z * IMPULSE_SCALE)));
+}
+@compute @workgroup_size(${workgroupSize})
+fn solveNormal(@builtin(global_invocation_id) gid: vec3u) {
+  let i = gid.x;
+  if (i >= params.counts.y) { return; }
+  let ca = contacts[i].a;
+  let cb = contacts[i].b;
+  let cn = contacts[i].normal.xyz;
+  let cp = contacts[i].point.xyz;
+  if (ca >= params.counts.x) { return; }
+  let A = bodies[ca];
+  let hasB = cb != 0xFFFFFFFFu && cb < params.counts.x;
+  var B = A;
+  if (hasB) { B = bodies[cb]; }
+  let n = cn;
+  let rA = cp - A.position.xyz;
+  let rB = cp - B.position.xyz;
+  let vA = velocityAt(A, rA);
+  let vB = velocityAt(B, rB);
+  let rv = vB - vA;
+  let vn = dot(rv, n);
+  if (vn < 0.0) {
+    let imA = invMassOf(A);
+    let imB = select(0.0, invMassOf(B), hasB);
+    let rnA = cross(rA, n);
+    let rnB = cross(rB, n);
+    let k = imA + imB + dot(rnA, invInertiaWorld(A, rnA)) + select(0.0, dot(rnB, invInertiaWorld(B, rnB)), hasB);
+    if (k > 1e-9) {
+      let e = select(params.settings.y, 0.0, abs(vn) < params.settings.z);
+      var j = -(1.0 + e) * vn / k;
+      let old = f32(atomicLoad(&contacts[i].jn)) / IMPULSE_SCALE;
+      let nj = max(old + j, 0.0);
+      j = nj - old;
+      atomicStore(&contacts[i].jn, u32(i32(round(nj * IMPULSE_SCALE))));
+      let imp = n * j;
+      applyImpulse(ca, A, rA, imp, -1.0);
+      if (hasB) { applyImpulse(cb, B, rB, imp, 1.0); }
+    }
+  }
+}
+@compute @workgroup_size(${workgroupSize})
+fn solveFriction(@builtin(global_invocation_id) gid: vec3u) {
+  let i = gid.x;
+  if (i >= params.counts.y) { return; }
+  let ca = contacts[i].a;
+  let cb = contacts[i].b;
+  let cn = contacts[i].normal.xyz;
+  let cp = contacts[i].point.xyz;
+  if (ca >= params.counts.x) { return; }
+  let A = bodies[ca];
+  let hasB = cb != 0xFFFFFFFFu && cb < params.counts.x;
+  var B = A;
+  if (hasB) { B = bodies[cb]; }
+  let n = cn;
+  let rA = cp - A.position.xyz;
+  let rB = cp - B.position.xyz;
+  let rv = velocityAt(B, rB) - velocityAt(A, rA);
+  let vn = dot(rv, n);
+  var t = rv - n * vn;
+  let tl = length(t);
+  if (tl < 1e-6) { return; }
+  t = t / tl;
+  let imA = invMassOf(A);
+  let imB = select(0.0, invMassOf(B), hasB);
+  let rtA = cross(rA, t);
+  let rtB = cross(rB, t);
+  let k = imA + imB + dot(rtA, invInertiaWorld(A, rtA)) + select(0.0, dot(rtB, invInertiaWorld(B, rtB)), hasB);
+  if (k <= 1e-9) { return; }
+  let j = -dot(rv, t) / k;
+  let maxF = f32(atomicLoad(&contacts[i].jn)) / IMPULSE_SCALE * 0.6;
+  let old = f32(atomicLoad(&contacts[i].jt)) / IMPULSE_SCALE;
+  let nt = clamp(old + j, -maxF, maxF);
+  let dj = nt - old;
+  atomicStore(&contacts[i].jt, u32(i32(round(nt * IMPULSE_SCALE))));
+  let imp = t * dj;
+  applyImpulse(ca, A, rA, imp, -1.0);
+  if (hasB) { applyImpulse(cb, B, rB, imp, 1.0); }
+}
+@compute @workgroup_size(${workgroupSize})
+fn applyDelta(@builtin(global_invocation_id) gid: vec3u) {
+  let i = gid.x;
+  if (i >= params.counts.x) { return; }
+  var b = bodies[i];
+  if (b.id.z == 0u) { return; }
+  let inv = 1.0 / IMPULSE_SCALE;
+  let dv = vec3f(f32(atomicLoad(&delta[i * 8u + 0u])), f32(atomicLoad(&delta[i * 8u + 1u])), f32(atomicLoad(&delta[i * 8u + 2u]))) * inv;
+  let dw = vec3f(f32(atomicLoad(&delta[i * 8u + 3u])), f32(atomicLoad(&delta[i * 8u + 4u])), f32(atomicLoad(&delta[i * 8u + 5u]))) * inv;
+  b.velocity = vec4f(b.velocity.xyz + dv, b.velocity.w);
+  b.angularVelocity = vec4f(b.angularVelocity.xyz + dw, b.angularVelocity.w);
+  bodies[i] = b;
+  for (var k = 0u; k < 8u; k++) { atomicStore(&delta[i * 8u + k], 0); }
+}
+
+@compute @workgroup_size(${workgroupSize})
+fn generatePlaneContacts(@builtin(global_invocation_id) gid: vec3u) {
+  let i = gid.x;
+  if (i >= params.counts.x || (params.counts.w & 1u) == 0u) { return; }
+  let b = bodies[i];
+  if (b.id.z == 0u) { return; }
+  let h = halfExtents(b);
+  let pen = params.settings.x - (b.position.y - h.y);
+  if (pen > 0.0) { pushContact(i, 0xFFFFFFFFu, vec3f(0, -1, 0), pen, vec3f(b.position.x, params.settings.x, b.position.z), b.id.y, 2u, 0u); atomicAdd(&stats[3], 1u); }
+}
+`;
+}
+
+// src/gpu-collision.js
+var FLOATS = 48;
+var O = { position: 0, orientation: 4, velocity: 8, angularVelocity: 12, force: 16, torque: 20, inertia: 24, id: 28, aabbMin: 32, aabbMax: 36, half: 44 };
+var SHAPE_SPHERE3 = 0;
+var SHAPE_BOX2 = 1;
+var readVec3 = (s, o) => [s[o], s[o + 1], s[o + 2]];
+var BROADPHASE_MODES = Object.freeze(["auto", "sap", "hash", "bvh"]);
+var PAIR_ID_BASE = 16777216;
+function pairKey(a, b) {
+  return a < b ? a * PAIR_ID_BASE + b : b * PAIR_ID_BASE + a;
+}
+function canCollide(a, b) {
+  if (!a || !b) return false;
+  if (a.invMass === 0 && b.invMass === 0) return false;
+  if ((a.layer & b.mask) === 0 || (b.layer & a.mask) === 0) return false;
+  return true;
+}
+var aabbOverlap = (a, b) => a.min[0] <= b.max[0] && a.max[0] >= b.min[0] && a.min[1] <= b.max[1] && a.max[1] >= b.min[1] && a.min[2] <= b.max[2] && a.max[2] >= b.min[2];
+function sapPairs(infos) {
+  const order = infos.slice().sort((a, b) => a.min[0] - b.min[0]), out = [];
+  for (let i = 0; i < order.length; i++) {
+    const a = order[i];
+    for (let j = i + 1; j < order.length; j++) {
+      const b = order[j];
+      if (b.min[0] > a.max[0]) break;
+      if (aabbOverlap(a, b)) out.push(Math.min(a.i, b.i), Math.max(a.i, b.i));
+    }
+  }
+  return { pairs: out, cells: 0, nodes: 0 };
+}
+function hashPairs(infos, cellSize) {
+  let avg = 0;
+  for (const b of infos) {
+    const h = b.half || [(b.max[0] - b.min[0]) / 2, (b.max[1] - b.min[1]) / 2, (b.max[2] - b.min[2]) / 2];
+    avg += Math.max(h[0], h[1], h[2]);
+  }
+  avg = infos.length ? avg / infos.length : 0.5;
+  const cs = cellSize > 0 ? cellSize : Math.max(0.25, avg * 2);
+  const cells = /* @__PURE__ */ new Map(), oversized = [];
+  let inserts = 0;
+  for (const b of infos) {
+    const x0 = Math.floor(b.min[0] / cs), y0 = Math.floor(b.min[1] / cs), z0 = Math.floor(b.min[2] / cs);
+    const x1 = Math.floor(b.max[0] / cs), y1 = Math.floor(b.max[1] / cs), z1 = Math.floor(b.max[2] / cs);
+    const n = (x1 - x0 + 1) * (y1 - y0 + 1) * (z1 - z0 + 1);
+    if (n > 64) {
+      oversized.push(b);
+      continue;
+    }
+    for (let x = x0; x <= x1; x++) for (let y = y0; y <= y1; y++) for (let z = z0; z <= z1; z++) {
+      const key = (x * 73856093 ^ y * 19349663 ^ z * 83492791) >>> 0;
+      let arr2 = cells.get(key);
+      if (!arr2) cells.set(key, arr2 = []);
+      arr2.push(b);
+      inserts++;
+    }
+  }
+  const out = [];
+  for (const arr2 of cells.values()) for (let i = 0; i < arr2.length; i++) for (let j = i + 1; j < arr2.length; j++) if (aabbOverlap(arr2[i], arr2[j])) out.push(Math.min(arr2[i].i, arr2[j].i), Math.max(arr2[i].i, arr2[j].i));
+  for (const a of oversized) for (const b of infos) if (a !== b && aabbOverlap(a, b)) out.push(Math.min(a.i, b.i), Math.max(a.i, b.i));
+  return { pairs: out, cells: cells.size, nodes: 0, inserts };
+}
+function bvhPairs(infos) {
+  if (!infos.length) return { pairs: [], cells: 0, nodes: 0 };
+  const build = (indices) => {
+    const min = [Infinity, Infinity, Infinity], max = [-Infinity, -Infinity, -Infinity];
+    for (const i of indices) {
+      const b = infos[i];
+      for (let k = 0; k < 3; k++) {
+        if (b.min[k] < min[k]) min[k] = b.min[k];
+        if (b.max[k] > max[k]) max[k] = b.max[k];
+      }
+    }
+    const node = { min, max, items: null, left: null, right: null };
+    if (indices.length <= 4) {
+      node.items = indices.slice();
+      return node;
+    }
+    const ext = [max[0] - min[0], max[1] - min[1], max[2] - min[2]];
+    const axis = ext[0] >= ext[1] && ext[0] >= ext[2] ? 0 : ext[1] >= ext[2] ? 1 : 2;
+    indices.sort((a, b) => infos[a].min[axis] + infos[a].max[axis] - (infos[b].min[axis] + infos[b].max[axis]));
+    const mid = indices.length >> 1;
+    node.left = build(indices.slice(0, mid));
+    node.right = build(indices.slice(mid));
+    return node;
+  };
+  const root = build(infos.map((_, i) => i));
+  let nodes = 0;
+  const count = (n) => {
+    nodes++;
+    if (n.left) {
+      count(n.left);
+      count(n.right);
+    }
+  };
+  count(root);
+  const out = [];
+  const aabbNodeOverlap = (b, n) => b.min[0] <= n.max[0] && b.max[0] >= n.min[0] && b.min[1] <= n.max[1] && b.max[1] >= n.min[1] && b.min[2] <= n.max[2] && b.max[2] >= n.min[2];
+  const query = (node, b) => {
+    if (!aabbNodeOverlap(b, node)) return;
+    if (node.items) {
+      for (const j of node.items) {
+        const other = infos[j];
+        if (other.i === b.i) continue;
+        if (aabbOverlap(b, other)) out.push(Math.min(b.i, other.i), Math.max(b.i, other.i));
+      }
+      return;
+    }
+    query(node.left, b);
+    query(node.right, b);
+  };
+  for (const b of infos) query(root, b);
+  return { pairs: out, cells: 0, nodes };
+}
+function broadphasePairs(infos, mode = "auto", { cellSize = 0 } = {}) {
+  const t0 = now();
+  const chosen = mode === "auto" ? infos.length < 256 ? "sap" : "hash" : mode;
+  if (!BROADPHASE_MODES.includes(chosen) || chosen === "auto") throw new RangeError("broadphasePairs: \u672A\u77E5\u306E\u65B9\u5F0F " + mode);
+  const r = chosen === "sap" ? sapPairs(infos) : chosen === "hash" ? hashPairs(infos, cellSize) : bvhPairs(infos);
+  const seen = /* @__PURE__ */ new Set(), out = [];
+  for (let k = 0; k < r.pairs.length; k += 2) {
+    const key = pairKey(r.pairs[k], r.pairs[k + 1]);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(r.pairs[k], r.pairs[k + 1]);
+  }
+  return { pairs: Uint32Array.from(out), stats: { mode: chosen, pairs: out.length / 2, rawPairs: r.pairs.length / 2, cells: r.cells || 0, nodes: r.nodes || 0, ms: now() - t0 } };
+}
+function bodyInfo(state, i, u) {
+  const o = i * FLOATS;
+  if (u[o + 30] === 0) return null;
+  const shape = u[o + 29] || 0;
+  const pos = readVec3(state, o + O.position);
+  const radius = state[o + O.position + 3];
+  const half = shape === SHAPE_BOX2 ? [Math.max(1e-4, state[o + O.half]), Math.max(1e-4, state[o + O.half + 1]), Math.max(1e-4, state[o + O.half + 2])] : [radius, radius, radius];
+  const invMass = state[o + O.force + 3];
+  const layer = u[o + 31], mask = u[o + 47], trigger = (u[o + 27] & 1) !== 0;
+  return { i, o, shape, pos, radius, half, invMass, layer, mask, trigger, min: [pos[0] - half[0], pos[1] - half[1], pos[2] - half[2]], max: [pos[0] + half[0], pos[1] + half[1], pos[2] + half[2]] };
+}
+var GPUCollisionSolver = class {
+  constructor({ restitution = 0.3, friction = 0.5, iterations = 4, slop = 0.01, correction = 0.6, groundY = null } = {}) {
+    this.restitution = restitution;
+    this.friction = friction;
+    this.iterations = Math.max(1, iterations | 0);
+    this.slop = slop;
+    this.correction = correction;
+    this.groundY = groundY;
+    this.stats = { pairs: 0, contacts: 0, iterations: this.iterations, maxPenetration: 0 };
+  }
+  /**
+   * state をその場で更新する。
+   * options: { broadphase: 'auto'|'sap'|'hash'|'bvh', cellSize, groundY, restitution, friction,
+   *            pairs: Uint32Array（GPU Broad Phase の結果を渡す場合） }
+   */
+  solve(state, bodyCount, dt, { broadphase = "auto", cellSize = 0, groundY = this.groundY, restitution = this.restitution, friction = this.friction, pairs = null } = {}) {
+    if (!(state instanceof Float32Array)) throw new TypeError("GPUCollisionSolver.solve: Float32Array \u304C\u5FC5\u8981\u3067\u3059\u3002");
+    if (!(dt > 0)) throw new RangeError("GPUCollisionSolver.solve: dt \u306F\u6B63\u306E\u6570\u304C\u5FC5\u8981\u3067\u3059\u3002");
+    const t0 = now();
+    const u = new Uint32Array(state.buffer, state.byteOffset, state.length);
+    const infos = [], byId = [];
+    for (let i = 0; i < bodyCount; i++) {
+      const b = bodyInfo(state, i, u);
+      byId[i] = b;
+      if (b) infos.push(b);
+    }
+    let pairList, broadStats;
+    if (pairs) {
+      pairList = pairs;
+      let n = 0;
+      for (let k = 0; k < pairs.length; k += 2) if (byId[pairs[k]] && byId[pairs[k + 1]]) n++;
+      broadStats = { mode: "gpu", pairs: n };
+    } else {
+      const bp = broadphasePairs(infos, broadphase, { cellSize });
+      pairList = bp.pairs;
+      broadStats = bp.stats;
+    }
+    const broadphaseMs = now() - t0;
+    const t1 = now();
+    const contacts = [];
+    for (let k = 0; k < pairList.length; k += 2) {
+      const a = byId[pairList[k]], b = byId[pairList[k + 1]];
+      if (!a || !b || !canCollide(a, b)) continue;
+      const c = narrowphase(a, b);
+      if (c) {
+        c.key = pairKey(a.i, b.i);
+        c.trigger = a.trigger || b.trigger;
+        contacts.push(c);
+      }
+    }
+    if (groundY !== null) for (const b of infos) {
+      const pen = groundY - b.min[1];
+      if (pen > 0) contacts.push({ a: b, b: null, nx: 0, ny: -1, nz: 0, pen, px: b.pos[0], py: groundY, pz: b.pos[2], key: pairKey(b.i, 16777215), trigger: false });
+    }
+    const narrowphaseMs = now() - t1;
+    let maxPen = 0;
+    for (const c of contacts) if (c.pen > maxPen) maxPen = c.pen;
+    const t2 = now();
+    for (let it = 0; it < this.iterations; it++) for (const c of contacts) resolveContact(state, c, { restitution, friction, slop: this.slop, correction: this.correction });
+    if (groundY !== null) for (const b of infos) {
+      const o = b.o, minY = groundY + b.half[1];
+      if (state[o + 1] < minY) {
+        state[o + 1] = minY;
+        if (state[o + O.velocity + 1] < 0) state[o + O.velocity + 1] = -state[o + O.velocity + 1] * restitution;
+      }
+    }
+    for (const b of infos) {
+      const o = b.o;
+      state[o + O.aabbMin] = state[o] - b.half[0];
+      state[o + O.aabbMin + 1] = state[o + 1] - b.half[1];
+      state[o + O.aabbMin + 2] = state[o + 2] - b.half[2];
+      state[o + O.aabbMax] = state[o] + b.half[0];
+      state[o + O.aabbMax + 1] = state[o + 1] + b.half[1];
+      state[o + O.aabbMax + 2] = state[o + 2] + b.half[2];
+    }
+    const solveMs = now() - t2;
+    this.lastContacts = contacts;
+    this.stats = { ...broadStats, pairs: broadStats.pairs, contacts: contacts.length, iterations: this.iterations, maxPenetration: maxPen, broadphaseMs, narrowphaseMs, solveMs };
+    return this.stats;
+  }
+};
+function narrowphase(a, b) {
+  if (a.shape === SHAPE_SPHERE3 && b.shape === SHAPE_SPHERE3) {
+    const dx = b.pos[0] - a.pos[0], dy = b.pos[1] - a.pos[1], dz = b.pos[2] - a.pos[2];
+    const d2 = dx * dx + dy * dy + dz * dz, r = a.radius + b.radius;
+    if (d2 >= r * r || d2 < 1e-12) return d2 < 1e-12 ? { a, b, nx: 1, ny: 0, nz: 0, pen: r, px: a.pos[0], py: a.pos[1], pz: a.pos[2] } : null;
+    const d = Math.sqrt(d2);
+    return { a, b, nx: dx / d, ny: dy / d, nz: dz / d, pen: r - d, px: (a.pos[0] * b.radius + b.pos[0] * a.radius) / r, py: (a.pos[1] * b.radius + b.pos[1] * a.radius) / r, pz: (a.pos[2] * b.radius + b.pos[2] * a.radius) / r };
+  }
+  if (a.shape === SHAPE_SPHERE3 || b.shape === SHAPE_SPHERE3) {
+    const sp = a.shape === SHAPE_SPHERE3 ? a : b, bx = a.shape === SHAPE_SPHERE3 ? b : a;
+    const cx = Math.max(bx.min[0], Math.min(sp.pos[0], bx.max[0])), cy = Math.max(bx.min[1], Math.min(sp.pos[1], bx.max[1])), cz = Math.max(bx.min[2], Math.min(sp.pos[2], bx.max[2]));
+    let dx = sp.pos[0] - cx, dy = sp.pos[1] - cy, dz = sp.pos[2] - cz;
+    let d2 = dx * dx + dy * dy + dz * dz;
+    if (d2 > sp.radius * sp.radius) return null;
+    let d = Math.sqrt(d2), nx2, ny2, nz2;
+    if (d > 1e-9) {
+      nx2 = dx / d;
+      ny2 = dy / d;
+      nz2 = dz / d;
+    } else {
+      const ox2 = Math.min(sp.pos[0] - bx.min[0], bx.max[0] - sp.pos[0]), oy2 = Math.min(sp.pos[1] - bx.min[1], bx.max[1] - sp.pos[1]), oz2 = Math.min(sp.pos[2] - bx.min[2], bx.max[2] - sp.pos[2]);
+      if (ox2 <= oy2 && ox2 <= oz2) {
+        nx2 = sp.pos[0] < (bx.min[0] + bx.max[0]) / 2 ? -1 : 1;
+        ny2 = 0;
+        nz2 = 0;
+        d = -ox2;
+      } else if (oy2 <= oz2) {
+        nx2 = 0;
+        ny2 = sp.pos[1] < (bx.min[1] + bx.max[1]) / 2 ? -1 : 1;
+        nz2 = 0;
+        d = -oy2;
+      } else {
+        nx2 = 0;
+        ny2 = 0;
+        nz2 = sp.pos[2] < (bx.min[2] + bx.max[2]) / 2 ? -1 : 1;
+        d = -oz2;
+      }
+    }
+    return { a: sp, b: bx, nx: nx2, ny: ny2, nz: nz2, pen: sp.radius - d, px: cx, py: cy, pz: cz };
+  }
+  const ox = Math.min(a.max[0], b.max[0]) - Math.max(a.min[0], b.min[0]);
+  const oy = Math.min(a.max[1], b.max[1]) - Math.max(a.min[1], b.min[1]);
+  const oz = Math.min(a.max[2], b.max[2]) - Math.max(a.min[2], b.min[2]);
+  if (ox <= 0 || oy <= 0 || oz <= 0) return null;
+  const acx = (a.min[0] + a.max[0]) / 2, acy = (a.min[1] + a.max[1]) / 2, acz = (a.min[2] + a.max[2]) / 2;
+  const bcx = (b.min[0] + b.max[0]) / 2, bcy = (b.min[1] + b.max[1]) / 2, bcz = (b.min[2] + b.max[2]) / 2;
+  let nx = 0, ny = 0, nz = 0, pen = ox;
+  if (oy < pen) {
+    pen = oy;
+  }
+  if (oz < pen) {
+    pen = oz;
+  }
+  if (pen === ox) nx = bcx >= acx ? 1 : -1;
+  else if (pen === oy) ny = bcy >= acy ? 1 : -1;
+  else nz = bcz >= acz ? 1 : -1;
+  return { a, b, nx, ny, nz, pen, px: (Math.max(a.min[0], b.min[0]) + Math.min(a.max[0], b.max[0])) / 2, py: (Math.max(a.min[1], b.min[1]) + Math.min(a.max[1], b.max[1])) / 2, pz: (Math.max(a.min[2], b.min[2]) + Math.min(a.max[2], b.max[2])) / 2 };
+}
+function resolveContact(state, c, { restitution, friction, slop, correction }) {
+  if (c.trigger) return;
+  const ia = c.a.i, ib = c.b ? c.b.i : -1;
+  const oa = ia * FLOATS, ob = ib >= 0 ? ib * FLOATS : -1;
+  const ima = state[oa + O.force + 3], imb = ob >= 0 ? state[ob + O.force + 3] : 0;
+  const imSum = ima + imb;
+  if (imSum <= 0) return;
+  const vax = state[oa + O.velocity], vay = state[oa + O.velocity + 1], vaz = state[oa + O.velocity + 2];
+  const vbx = ob >= 0 ? state[ob + O.velocity] : 0, vby = ob >= 0 ? state[ob + O.velocity + 1] : 0, vbz = ob >= 0 ? state[ob + O.velocity + 2] : 0;
+  const rvx = vbx - vax, rvy = vby - vay, rvz = vbz - vaz;
+  const vn = rvx * c.nx + rvy * c.ny + rvz * c.nz;
+  if (vn < 0) {
+    const e = vn < -1 ? restitution : 0;
+    const j = -(1 + e) * vn / imSum;
+    if (j > 0) {
+      state[oa + O.velocity] -= c.nx * j * ima;
+      state[oa + O.velocity + 1] -= c.ny * j * ima;
+      state[oa + O.velocity + 2] -= c.nz * j * ima;
+      if (ob >= 0) {
+        state[ob + O.velocity] += c.nx * j * imb;
+        state[ob + O.velocity + 1] += c.ny * j * imb;
+        state[ob + O.velocity + 2] += c.nz * j * imb;
+      }
+      const tx = rvx - vn * c.nx, ty = rvy - vn * c.ny, tz = rvz - vn * c.nz;
+      const tl = Math.hypot(tx, ty, tz);
+      if (tl > 1e-6) {
+        const maxJt = friction * j;
+        const jt = Math.max(-maxJt, Math.min(maxJt, -tl / imSum));
+        const ux = tx / tl, uy = ty / tl, uz = tz / tl;
+        state[oa + O.velocity] -= ux * jt * ima;
+        state[oa + O.velocity + 1] -= uy * jt * ima;
+        state[oa + O.velocity + 2] -= uz * jt * ima;
+        if (ob >= 0) {
+          state[ob + O.velocity] += ux * jt * imb;
+          state[ob + O.velocity + 1] += uy * jt * imb;
+          state[ob + O.velocity + 2] += uz * jt * imb;
+        }
+      }
+    }
+  }
+  const mag = Math.max(c.pen - slop, 0) * correction / imSum;
+  state[oa] -= c.nx * mag * ima;
+  state[oa + 1] -= c.ny * mag * ima;
+  state[oa + 2] -= c.nz * mag * ima;
+  if (ob >= 0) {
+    state[ob] += c.nx * mag * imb;
+    state[ob + 1] += c.ny * mag * imb;
+    state[ob + 2] += c.nz * mag * imb;
+  }
+}
+var GPUConstraintSystem = class {
+  constructor() {
+    this.constraints = [];
+    this._next = 1;
+    this.iterations = 4;
+    this.stats = { solved: 0, constraints: 0 };
+  }
+  addDistance(a, b, distance, { stiffness = 1 } = {}) {
+    const c = { id: this._next++, type: "distance", a, b, distance, stiffness, enabled: true };
+    this.constraints.push(c);
+    return c.id;
+  }
+  addFixed(a, b) {
+    const c = { id: this._next++, type: "fixed", a, b, enabled: true };
+    this.constraints.push(c);
+    return c.id;
+  }
+  addHinge(a, b, { axis = [0, 1, 0], lower = -Math.PI, upper = Math.PI } = {}) {
+    const c = { id: this._next++, type: "hinge", a, b, axis: Array.from(axis), lower, upper, enabled: true };
+    this.constraints.push(c);
+    return c.id;
+  }
+  remove(id) {
+    const i = this.constraints.findIndex((c) => c.id === id);
+    if (i < 0) return false;
+    this.constraints.splice(i, 1);
+    return true;
+  }
+  clear() {
+    this.constraints.length = 0;
+    return this;
+  }
+  solve(state, bodyCount, dt) {
+    const u = new Uint32Array(state.buffer, state.byteOffset, state.length);
+    const valid = (id) => Number.isInteger(id) && id >= 0 && id < bodyCount && u[id * FLOATS + 30] === 1;
+    let solved = 0;
+    for (let it = 0; it < this.iterations; it++) for (const c of this.constraints) {
+      if (!c.enabled || !valid(c.a) || !valid(c.b)) continue;
+      const oa = c.a * FLOATS, ob = c.b * FLOATS;
+      const ima = state[oa + O.force + 3], imb = state[ob + O.force + 3], sum = ima + imb;
+      if (sum <= 0) continue;
+      let dx = state[ob] - state[oa], dy = state[ob + 1] - state[oa + 1], dz = state[ob + 2] - state[oa + 2];
+      const dist = Math.hypot(dx, dy, dz) || 1e-9;
+      let target = 0, k = 1;
+      if (c.type === "distance") {
+        target = c.distance;
+        k = c.stiffness;
+      }
+      const err = (dist - target) * k;
+      const nx = dx / dist, ny = dy / dist, nz = dz / dist;
+      const mag = err / sum;
+      state[oa] += nx * mag * ima;
+      state[oa + 1] += ny * mag * ima;
+      state[oa + 2] += nz * mag * ima;
+      state[ob] -= nx * mag * imb;
+      state[ob + 1] -= ny * mag * imb;
+      state[ob + 2] -= nz * mag * imb;
+      if (c.type === "distance") {
+        const rv = (state[ob + O.velocity] - state[oa + O.velocity]) * nx + (state[ob + O.velocity + 1] - state[oa + O.velocity + 1]) * ny + (state[ob + O.velocity + 2] - state[oa + O.velocity + 2]) * nz;
+        const j = rv / sum;
+        state[oa + O.velocity] += nx * j * ima;
+        state[oa + O.velocity + 1] += ny * j * ima;
+        state[oa + O.velocity + 2] += nz * j * ima;
+        state[ob + O.velocity] -= nx * j * imb;
+        state[ob + O.velocity + 1] -= ny * j * imb;
+        state[ob + O.velocity + 2] -= nz * j * imb;
+      } else if (c.type === "fixed") {
+        const av = [state[oa + O.velocity], state[oa + O.velocity + 1], state[oa + O.velocity + 2]], bv = [state[ob + O.velocity], state[ob + O.velocity + 1], state[ob + O.velocity + 2]];
+        const avg = [0, 1, 2].map((i) => (av[i] * ima + bv[i] * imb) / sum);
+        for (let i = 0; i < 3; i++) {
+          state[oa + O.velocity + i] = avg[i];
+          state[ob + O.velocity + i] = avg[i];
+        }
+        for (let i = 4; i < 8; i++) state[ob + i] = state[oa + i];
+      } else if (c.type === "hinge") {
+        const qa = [state[oa + 4], state[oa + 5], state[oa + 6], state[oa + 7]], qb = [state[ob + 4], state[ob + 5], state[ob + 6], state[ob + 7]];
+        const rel = quatMul(quatConj(qa), qb);
+        const axis = c.axis, an = Math.hypot(axis[0], axis[1], axis[2]) || 1;
+        const ax = axis[0] / an, ay = axis[1] / an, az = axis[2] / an;
+        const signed = rel[0] * ax + rel[1] * ay + rel[2] * az;
+        const angle = 2 * Math.atan2(signed, Math.max(-1, Math.min(1, rel[3])));
+        const clamped = Math.max(c.lower, Math.min(c.upper, angle));
+        if (Math.abs(clamped - angle) > 1e-6) {
+          const sn = Math.sin(clamped / 2), cs = Math.cos(clamped / 2);
+          const nb = quatMul(qa, [ax * sn, ay * sn, az * sn, cs]);
+          for (let i = 0; i < 4; i++) state[ob + 4 + i] = nb[i];
+        }
+      }
+      solved++;
+    }
+    this.stats = { solved: solved / Math.max(1, this.iterations), constraints: this.constraints.length };
+    return this.stats;
+  }
+  dispose() {
+    this.constraints.length = 0;
+    return true;
+  }
+};
+var quatMul = (a, b) => [a[3] * b[0] + b[3] * a[0] + a[1] * b[2] - a[2] * b[1], a[3] * b[1] + b[3] * a[1] + a[2] * b[0] - a[0] * b[2], a[3] * b[2] + b[3] * a[2] + a[0] * b[1] - a[1] * b[0], a[3] * b[3] - a[0] * b[0] - a[1] * b[1] - a[2] * b[2]];
+var quatConj = (q) => [-q[0], -q[1], -q[2], q[3]];
+var GU = () => typeof GPUBufferUsage !== "undefined" ? GPUBufferUsage : {};
+var GPUComputeBroadphase = class {
+  constructor(backend, stateBuffer, { maxBodies = 1024, bucketCount = 4096, bucketCapacity = 32, maxPairs = 65536, cellSize = 2, maxCellsPerBody = 16, maxCoord = 512, workgroupSize = 64, label = "gpu-broadphase" } = {}) {
+    if (!backend || !backend.device) throw new TypeError("GPUComputeBroadphase: WebGPU \u30D0\u30C3\u30AF\u30A8\u30F3\u30C9\u304C\u5FC5\u8981\u3067\u3059\u3002");
+    if (!stateBuffer) throw new TypeError("GPUComputeBroadphase: state buffer \u304C\u5FC5\u8981\u3067\u3059\u3002");
+    this.backend = backend;
+    this.stateBuffer = stateBuffer;
+    this.maxBodies = maxBodies;
+    this.bucketCount = bucketCount;
+    this.bucketCapacity = bucketCapacity;
+    this.maxPairs = maxPairs;
+    this.cellSize = cellSize;
+    this.maxCellsPerBody = maxCellsPerBody;
+    this.maxCoord = maxCoord;
+    this.workgroupSize = workgroupSize;
+    this.label = label;
+    const mk = (size, usage, l) => backend.createBuffer({ size, usage, label: l });
+    this.params = mk(32, ["uniform", "copy-dst"], label + ":params");
+    this.cellCounts = mk(bucketCount * 4, ["storage", "copy-dst", "copy-src"], label + ":cells");
+    this.cellEntries = mk(bucketCount * bucketCapacity * 4, ["storage", "copy-dst", "copy-src"], label + ":entries");
+    this.pairCount = mk(4, ["storage", "copy-dst", "copy-src"], label + ":pair-count");
+    this.pairs = mk(maxPairs * 8, ["storage", "copy-dst", "copy-src"], label + ":pairs");
+    this.stats = mk(16, ["storage", "copy-dst", "copy-src"], label + ":stats");
+    this._zeroBuckets = new Uint32Array(bucketCount);
+    this._zeroStats = new Uint32Array(4);
+    this._zeroCount = new Uint32Array(1);
+    this.pipelineCells = null;
+    this.pipelinePairs = null;
+    this.cellBG = null;
+    this.pairBG = null;
+    this.statsData = null;
+  }
+  async initialize() {
+    const b = this.backend, wg = [this.workgroupSize, 1, 1], code = gpuBroadphaseShader(this.workgroupSize);
+    this.pipelineCells = await b.createComputePipeline({ code, entryPoint: "buildCells", workgroupSize: wg, label: this.label + ":cells" });
+    this.pipelinePairs = await b.createComputePipeline({ code, entryPoint: "generatePairs", workgroupSize: wg, label: this.label + ":pairs" });
+    this.cellBG = this.pipelineCells.createBindGroup([
+      { binding: 0, resource: this.params },
+      { binding: 1, resource: this.stateBuffer },
+      { binding: 2, resource: this.cellCounts },
+      { binding: 3, resource: this.cellEntries },
+      { binding: 6, resource: this.stats }
+    ]);
+    this.pairBG = this.pipelinePairs.createBindGroup([
+      { binding: 0, resource: this.params },
+      { binding: 1, resource: this.stateBuffer },
+      { binding: 2, resource: this.cellCounts },
+      { binding: 3, resource: this.cellEntries },
+      { binding: 4, resource: this.pairCount },
+      { binding: 5, resource: this.pairs },
+      { binding: 6, resource: this.stats }
+    ]);
+    return this;
+  }
+  writeParams(bodyCount) {
+    const ab = new ArrayBuffer(32), u = new Uint32Array(ab), f = new Float32Array(ab);
+    u[0] = bodyCount;
+    u[1] = this.bucketCount;
+    u[2] = this.bucketCapacity;
+    u[3] = this.maxPairs;
+    f[4] = this.cellSize;
+    f[5] = this.maxCellsPerBody;
+    f[6] = this.maxCoord;
+    f[7] = 0;
+    this.backend.device.queue.writeBuffer(this.params.handle, 0, ab);
+  }
+  encode(encoder, bodyCount) {
+    this.writeParams(bodyCount);
+    const d = this.backend.device;
+    d.queue.writeBuffer(this.cellCounts.handle, 0, this._zeroBuckets);
+    d.queue.writeBuffer(this.pairCount.handle, 0, this._zeroCount);
+    d.queue.writeBuffer(this.stats.handle, 0, this._zeroStats);
+    const p1 = encoder.beginComputePass({ label: this.label + ":cells" });
+    p1.setPipeline(this.pipelineCells.handle);
+    p1.setBindGroup(0, this.cellBG.handle);
+    p1.dispatchWorkgroups(Math.max(1, Math.ceil(bodyCount / this.workgroupSize)), 1, 1);
+    p1.end();
+    const p2 = encoder.beginComputePass({ label: this.label + ":pairs" });
+    p2.setPipeline(this.pipelinePairs.handle);
+    p2.setBindGroup(0, this.pairBG.handle);
+    p2.dispatchWorkgroups(Math.max(1, Math.ceil(bodyCount / this.workgroupSize)), 1, 1);
+    p2.end();
+    return this;
+  }
+  _read(resource, size, offset = 0) {
+    const device = this.backend.device, staging = device.createBuffer({ size: Math.max(4, size), usage: GU().MAP_READ | GU().COPY_DST, label: this.label + ":readback" });
+    const encoder = device.createCommandEncoder({ label: this.label + ":readback" });
+    encoder.copyBufferToBuffer(resource.handle, offset, staging, 0, size);
+    device.queue.submit([encoder.finish()]);
+    return (async () => {
+      try {
+        try {
+          await staging.mapAsync(typeof GPUMapMode !== "undefined" ? GPUMapMode.READ : 1);
+        } catch (e) {
+          if (e && e.name === "AbortError") throw new class extends Error {
+            constructor() {
+              super("\u8AAD\u307F\u623B\u3057\u4E2D\u306B GPU \u30C7\u30D0\u30A4\u30B9\u304C\u5931\u308F\u308C\u307E\u3057\u305F\u3002");
+              this.code = "E_DEVICE_LOST";
+            }
+          }();
+          throw e;
+        }
+        const out = new Uint8Array(staging.getMappedRange()).slice();
+        staging.unmap();
+        return out;
+      } finally {
+        try {
+          staging.destroy();
+        } catch (_) {
+        }
+      }
+    })();
+  }
+  async readStats() {
+    const u = new Uint32Array((await this._read(this.stats, 16)).buffer);
+    this.statsData = { pairCount: u[0], overflowPairs: u[1], overflowCells: u[2], inserts: u[3] };
+    return this.statsData;
+  }
+  async readPairs() {
+    const raw = new Uint32Array((await this._read(this.pairCount, 4)).buffer)[0];
+    const count = Math.min(raw, this.maxPairs);
+    const data = count ? new Uint32Array((await this._read(this.pairs, count * 8)).buffer) : new Uint32Array(0);
+    return { rawCount: raw, count, pairs: data.subarray(0, count * 2) };
+  }
+  get bytes() {
+    return this.params.bytes + this.cellCounts.bytes + this.cellEntries.bytes + this.pairCount.bytes + this.pairs.bytes + this.stats.bytes;
+  }
+  dispose() {
+    for (const r of [this.params, this.cellCounts, this.cellEntries, this.pairCount, this.pairs, this.stats]) if (r) r.dispose();
+    this.params = this.cellCounts = this.cellEntries = this.pairCount = this.pairs = this.stats = null;
+    if (this.cellBG) this.cellBG.dispose();
+    if (this.pairBG) this.pairBG.dispose();
+    if (this.pipelineCells) this.pipelineCells.dispose();
+    if (this.pipelinePairs) this.pipelinePairs.dispose();
+    this.cellBG = this.pairBG = this.pipelineCells = this.pipelinePairs = null;
+  }
+};
+function generateContactsCPU(state, bodyCount, pairs, { groundY = null } = {}) {
+  const u = new Uint32Array(state.buffer, state.byteOffset, state.length), byId = [];
+  for (let i = 0; i < bodyCount; i++) byId[i] = bodyInfo(state, i, u);
+  const out = [];
+  for (let k = 0; k < pairs.length; k += 2) {
+    const a = byId[pairs[k]], b = byId[pairs[k + 1]];
+    if (!a || !b) continue;
+    const c = narrowphase(a, b);
+    if (c) out.push({ a: c.a.i, b: c.b.i, nx: c.nx, ny: c.ny, nz: c.nz, pen: c.pen, px: c.px, py: c.py, pz: c.pz, shapeA: c.a.shape, shapeB: c.b.shape });
+  }
+  if (groundY !== null) for (const b of byId) {
+    if (!b) continue;
+    const pen = groundY - b.min[1];
+    if (pen > 0) out.push({ a: b.i, b: 4294967295, nx: 0, ny: -1, nz: 0, pen, px: b.pos[0], py: groundY, pz: b.pos[2], shapeA: b.shape, shapeB: 2 });
+  }
+  return out;
+}
+var GPUComputeContacts = class {
+  constructor(backend, stateBuffer, pairBuffer, { maxBodies = 1024, maxContacts = 65536, groundY = null, workgroupSize = 64, label = "gpu-contacts" } = {}) {
+    if (!backend || !backend.device) throw new TypeError("GPUComputeContacts: WebGPU \u30D0\u30C3\u30AF\u30A8\u30F3\u30C9\u304C\u5FC5\u8981\u3067\u3059\u3002");
+    if (!stateBuffer || !pairBuffer) throw new TypeError("GPUComputeContacts: state / pair buffer \u304C\u5FC5\u8981\u3067\u3059\u3002");
+    this.backend = backend;
+    this.stateBuffer = stateBuffer;
+    this.pairBuffer = pairBuffer;
+    this.maxBodies = maxBodies;
+    this.maxContacts = maxContacts;
+    this.groundY = groundY;
+    this.workgroupSize = workgroupSize;
+    this.label = label;
+    const mk = (size, usage, l) => backend.createBuffer({ size, usage, label: l });
+    this.params = mk(32, ["uniform", "copy-dst"], label + ":params");
+    this.contacts = mk(maxContacts * GPU_CONTACT_BYTES, ["storage", "copy-dst", "copy-src"], label + ":contacts");
+    this.contactCount = mk(4, ["storage", "copy-dst", "copy-src"], label + ":count");
+    this.statsBuffer = mk(16, ["storage", "copy-dst", "copy-src"], label + ":stats");
+    this.delta = mk(Math.max(1, maxBodies) * 32, ["storage", "copy-dst", "copy-src"], label + ":delta");
+    this._zeroStats = new Uint32Array(4);
+    this._zeroCount = new Uint32Array(1);
+    this.pairPipeline = null;
+    this.planePipeline = null;
+    this.pairBG = null;
+    this.planeBG = null;
+    this.solveNormalPipeline = null;
+    this.solveFrictionPipeline = null;
+    this.applyPipeline = null;
+    this.clearPipeline = null;
+    this.solveNormalBG = null;
+    this.solveFrictionBG = null;
+    this.applyBG = null;
+    this.clearBG = null;
+    this.stats = null;
+  }
+  async initialize() {
+    const b = this.backend, wg = [this.workgroupSize, 1, 1], code = gpuNarrowPhaseShader(this.workgroupSize);
+    this.pairPipeline = await b.createComputePipeline({ code, entryPoint: "generateContacts", workgroupSize: wg, label: this.label + ":pairs" });
+    this.planePipeline = await b.createComputePipeline({ code, entryPoint: "generatePlaneContacts", workgroupSize: wg, label: this.label + ":plane" });
+    const common = [{ binding: 0, resource: this.params }, { binding: 1, resource: this.stateBuffer }, { binding: 3, resource: this.contacts }, { binding: 4, resource: this.contactCount }, { binding: 5, resource: this.statsBuffer }];
+    this.pairBG = this.pairPipeline.createBindGroup(common.concat([{ binding: 2, resource: this.pairBuffer }]));
+    this.planeBG = this.planePipeline.createBindGroup(common);
+    this.solveNormalPipeline = await b.createComputePipeline({ code, entryPoint: "solveNormal", workgroupSize: wg, label: this.label + ":solve-normal" });
+    this.solveFrictionPipeline = await b.createComputePipeline({ code, entryPoint: "solveFriction", workgroupSize: wg, label: this.label + ":solve-friction" });
+    this.applyPipeline = await b.createComputePipeline({ code, entryPoint: "applyDelta", workgroupSize: wg, label: this.label + ":apply" });
+    this.clearPipeline = await b.createComputePipeline({ code, entryPoint: "clearDelta", workgroupSize: wg, label: this.label + ":clear" });
+    const solveEntries = [{ binding: 0, resource: this.params }, { binding: 1, resource: this.stateBuffer }, { binding: 3, resource: this.contacts }, { binding: 6, resource: this.delta }];
+    this.solveNormalBG = this.solveNormalPipeline.createBindGroup(solveEntries);
+    this.solveFrictionBG = this.solveFrictionPipeline.createBindGroup(solveEntries);
+    this.applyBG = this.applyPipeline.createBindGroup([{ binding: 0, resource: this.params }, { binding: 1, resource: this.stateBuffer }, { binding: 6, resource: this.delta }]);
+    this.clearBG = this.clearPipeline.createBindGroup([{ binding: 0, resource: this.params }, { binding: 6, resource: this.delta }]);
+    return this;
+  }
+  _writeParams(pairCount, bodyCount) {
+    const ab = new ArrayBuffer(32), u = new Uint32Array(ab), f = new Float32Array(ab);
+    u[0] = bodyCount;
+    u[1] = pairCount;
+    u[2] = this.maxContacts;
+    u[3] = this.groundY === null ? 0 : 1;
+    f[4] = this.groundY === null ? 0 : this.groundY;
+    f[5] = 0;
+    f[6] = 0;
+    f[7] = 0;
+    this.backend.device.queue.writeBuffer(this.params.handle, 0, ab);
+  }
+  encode(encoder, pairCount, bodyCount) {
+    this._writeParams(pairCount, bodyCount);
+    const d = this.backend.device;
+    d.queue.writeBuffer(this.contactCount.handle, 0, this._zeroCount);
+    d.queue.writeBuffer(this.statsBuffer.handle, 0, this._zeroStats);
+    if (pairCount > 0) {
+      const p1 = encoder.beginComputePass({ label: this.label + ":pairs" });
+      p1.setPipeline(this.pairPipeline.handle);
+      p1.setBindGroup(0, this.pairBG.handle);
+      p1.dispatchWorkgroups(Math.ceil(pairCount / this.workgroupSize), 1, 1);
+      p1.end();
+    }
+    const p2 = encoder.beginComputePass({ label: this.label + ":plane" });
+    p2.setPipeline(this.planePipeline.handle);
+    p2.setBindGroup(0, this.planeBG.handle);
+    p2.dispatchWorkgroups(Math.ceil(bodyCount / this.workgroupSize), 1, 1);
+    p2.end();
+    return this;
+  }
+  _read(resource, size, offset = 0) {
+    const device = this.backend.device, staging = device.createBuffer({ size: Math.max(4, size), usage: GU().MAP_READ | GU().COPY_DST, label: this.label + ":readback" });
+    const encoder = device.createCommandEncoder();
+    encoder.copyBufferToBuffer(resource.handle, offset, staging, 0, size);
+    device.queue.submit([encoder.finish()]);
+    return (async () => {
+      try {
+        await staging.mapAsync(typeof GPUMapMode !== "undefined" ? GPUMapMode.READ : 1);
+        const out = new Uint8Array(staging.getMappedRange()).slice();
+        staging.unmap();
+        return out;
+      } finally {
+        try {
+          staging.destroy();
+        } catch (_) {
+        }
+      }
+    })();
+  }
+  async readStats() {
+    const u = new Uint32Array((await this._read(this.statsBuffer, 16)).buffer);
+    this.stats = { written: u[0], overflow: u[1], tested: u[2], plane: u[3] };
+    return this.stats;
+  }
+  /** GPU Contact Solver（Jacobi + 固定小数点 Atomic 蓄積）。Velocity/Angular のみ更新する。 */
+  solve(encoder, bodyCount, contactCount, { iterations = 4, restitution = 0.2, friction = 0.5, angularInertia = 0 } = {}) {
+    if (!this.solveNormalPipeline) throw new MassiveEngineError("GPU Contact Solver \u306F\u672A\u521D\u671F\u5316\u3067\u3059\u3002", "E_BACKEND_NOT_READY");
+    const ab = new ArrayBuffer(32), u = new Uint32Array(ab), f = new Float32Array(ab);
+    u[0] = bodyCount;
+    u[1] = contactCount;
+    u[2] = this.maxContacts;
+    u[3] = 0;
+    f[4] = 0;
+    f[5] = restitution;
+    f[6] = friction;
+    f[7] = angularInertia;
+    this.backend.device.queue.writeBuffer(this.params.handle, 0, ab);
+    const wgN = Math.max(1, Math.ceil(bodyCount / this.workgroupSize));
+    const wgC = Math.max(1, Math.ceil(contactCount / this.workgroupSize));
+    const cl = encoder.beginComputePass({ label: this.label + ":clear" });
+    cl.setPipeline(this.clearPipeline.handle);
+    cl.setBindGroup(0, this.clearBG.handle);
+    cl.dispatchWorkgroups(wgN, 1, 1);
+    cl.end();
+    for (let it = 0; it < iterations; it++) {
+      const a = encoder.beginComputePass({ label: this.label + ":normal" });
+      a.setPipeline(this.solveNormalPipeline.handle);
+      a.setBindGroup(0, this.solveNormalBG.handle);
+      a.dispatchWorkgroups(wgC, 1, 1);
+      a.end();
+      const b = encoder.beginComputePass();
+      b.setPipeline(this.applyPipeline.handle);
+      b.setBindGroup(0, this.applyBG.handle);
+      b.dispatchWorkgroups(wgN, 1, 1);
+      b.end();
+      const c = encoder.beginComputePass({ label: this.label + ":friction" });
+      c.setPipeline(this.solveFrictionPipeline.handle);
+      c.setBindGroup(0, this.solveFrictionBG.handle);
+      c.dispatchWorkgroups(wgC, 1, 1);
+      c.end();
+      const d = encoder.beginComputePass();
+      d.setPipeline(this.applyPipeline.handle);
+      d.setBindGroup(0, this.applyBG.handle);
+      d.dispatchWorkgroups(wgN, 1, 1);
+      d.end();
+    }
+    return this;
+  }
+  async readContacts() {
+    const count = new Uint32Array((await this._read(this.contactCount, 4)).buffer)[0];
+    const n = Math.min(count, this.maxContacts);
+    if (!n) return { count: 0, rawCount: count, contacts: [] };
+    const data = (await this._read(this.contacts, n * GPU_CONTACT_BYTES)).buffer;
+    const u = new Uint32Array(data), f = new Float32Array(data), out = [];
+    for (let i = 0; i < n; i++) {
+      const o = i * 16;
+      out.push({ a: u[o], b: u[o + 1], nx: f[o + 4], ny: f[o + 5], nz: f[o + 6], pen: f[o + 7], px: f[o + 8], py: f[o + 9], pz: f[o + 10], jn: u[o + 2], jt: u[o + 3], shapeA: u[o + 12], shapeB: u[o + 13] });
+    }
+    return { count: n, rawCount: count, contacts: out };
+  }
+  dispose() {
+    for (const r of [this.params, this.contacts, this.contactCount, this.statsBuffer, this.delta]) if (r) r.dispose();
+    this.params = this.contacts = this.contactCount = this.statsBuffer = this.delta = null;
+    if (this.solveNormalBG) this.solveNormalBG.dispose();
+    if (this.solveFrictionBG) this.solveFrictionBG.dispose();
+    if (this.applyBG) this.applyBG.dispose();
+    if (this.clearBG) this.clearBG.dispose();
+    if (this.solveNormalPipeline) this.solveNormalPipeline.dispose();
+    if (this.solveFrictionPipeline) this.solveFrictionPipeline.dispose();
+    if (this.applyPipeline) this.applyPipeline.dispose();
+    if (this.clearPipeline) this.clearPipeline.dispose();
+    if (this.pairBG) this.pairBG.dispose();
+    if (this.planeBG) this.planeBG.dispose();
+    if (this.pairPipeline) this.pairPipeline.dispose();
+    if (this.planePipeline) this.planePipeline.dispose();
+    this.pairBG = this.planeBG = this.pairPipeline = this.planePipeline = null;
+  }
+};
+
+// src/gpu-physics.js
+var PHYSICS_MODES = Object.freeze(["cpu", "gpu", "auto"]);
+var GPU_PHYSICS_STRIDE = 192;
+var GPU_PHYSICS_FLOATS = 48;
+var GPU_PHYSICS_PARAMS_BYTES = 96;
+var GPU_PHYSICS_LAYOUT = Object.freeze({
+  position: 0,
+  orientation: 4,
+  velocity: 8,
+  angularVelocity: 12,
+  force: 16,
+  torque: 20,
+  inertia: 24,
+  id: 28,
+  aabbMin: 32,
+  aabbMax: 36,
+  prevPosition: 40,
+  reserved: 44
+});
+var GPU_PHYSICS_PIPELINE_STAGES = Object.freeze([
+  "state-update",
+  "force-integration",
+  "velocity-integration",
+  "position-integration",
+  "constraint-processing",
+  "collision-processing",
+  "state-synchronization",
+  "physics-result-application"
+]);
+var U5 = () => typeof GPUBufferUsage !== "undefined" ? GPUBufferUsage : {};
+function integrateBodiesCPU(state, bodyCount, dt, {
+  gravity = [0, -9.81, 0],
+  groundY = -1,
+  ground = true,
+  restitution = 0.4,
+  maxSpeed = 1e3
+} = {}) {
+  if (!(state instanceof Float32Array)) throw new TypeError("integrateBodiesCPU: Float32Array \u304C\u5FC5\u8981\u3067\u3059\u3002");
+  if (state.length < bodyCount * GPU_PHYSICS_FLOATS) throw new RangeError("integrateBodiesCPU: state \u304C bodyCount \u306B\u8DB3\u308A\u307E\u305B\u3093\u3002");
+  if (!(dt > 0)) throw new RangeError("integrateBodiesCPU: dt \u306F\u6B63\u306E\u6570\u304C\u5FC5\u8981\u3067\u3059\u3002");
+  const u = new Uint32Array(state.buffer, state.byteOffset, state.length);
+  let moved = 0;
+  for (let i = 0; i < bodyCount; i++) {
+    const o = i * GPU_PHYSICS_FLOATS;
+    if (u[o + 30] === 0) continue;
+    const invMass = state[o + 19];
+    if (invMass > 0) {
+      const radius = state[o + 3];
+      const linDamp = state[o + 11], angDamp = state[o + 15];
+      let vx = state[o + 8], vy = state[o + 9], vz = state[o + 10];
+      vx += (gravity[0] * invMass + state[o + 16] * invMass) * dt;
+      vy += (gravity[1] * invMass + state[o + 17] * invMass) * dt;
+      vz += (gravity[2] * invMass + state[o + 18] * invMass) * dt;
+      const ld = Math.max(0, 1 - linDamp * dt), ad = Math.max(0, 1 - angDamp * dt);
+      vx *= ld;
+      vy *= ld;
+      vz *= ld;
+      const sp = Math.hypot(vx, vy, vz);
+      if (sp > maxSpeed) {
+        const k = maxSpeed / sp;
+        vx *= k;
+        vy *= k;
+        vz *= k;
+      }
+      let px = state[o] + vx * dt, py = state[o + 1] + vy * dt, pz = state[o + 2] + vz * dt;
+      if (ground && py < groundY + radius) {
+        py = groundY + radius;
+        if (vy < 0) vy = -vy * restitution;
+      }
+      state[o] = px;
+      state[o + 1] = py;
+      state[o + 2] = pz;
+      state[o + 8] = vx;
+      state[o + 9] = vy;
+      state[o + 10] = vz;
+      const qx0 = state[o + 4], qy0 = state[o + 5], qz0 = state[o + 6], qw0 = state[o + 7];
+      const xx = qx0 * qx0, yy = qy0 * qy0, zz = qz0 * qz0, xy = qx0 * qy0, xz = qx0 * qz0, yz = qy0 * qz0, wx0 = qw0 * qx0, wy0 = qw0 * qy0, wz0 = qw0 * qz0;
+      const R00 = 1 - 2 * (yy + zz), R10 = 2 * (xy + wz0), R20 = 2 * (xz - wy0);
+      const R01 = 2 * (xy - wz0), R11 = 1 - 2 * (xx + zz), R21 = 2 * (yz + wx0);
+      const R02 = 2 * (xz + wy0), R12 = 2 * (yz - wx0), R22 = 1 - 2 * (xx + yy);
+      const tx0 = state[o + 20], ty0 = state[o + 21], tz0 = state[o + 22];
+      const ltx = R00 * tx0 + R10 * ty0 + R20 * tz0, lty = R01 * tx0 + R11 * ty0 + R21 * tz0, ltz = R02 * tx0 + R12 * ty0 + R22 * tz0;
+      const lax = ltx * state[o + 24], lay = lty * state[o + 25], laz = ltz * state[o + 26];
+      let wx = state[o + 12] + (R00 * lax + R01 * lay + R02 * laz) * dt;
+      let wy = state[o + 13] + (R10 * lax + R11 * lay + R12 * laz) * dt;
+      let wz = state[o + 14] + (R20 * lax + R21 * lay + R22 * laz) * dt;
+      wx *= ad;
+      wy *= ad;
+      wz *= ad;
+      state[o + 12] = wx;
+      state[o + 13] = wy;
+      state[o + 14] = wz;
+      const qx = state[o + 4], qy = state[o + 5], qz = state[o + 6], qw = state[o + 7];
+      const hx = wx * 0.5 * dt, hy = wy * 0.5 * dt, hz = wz * 0.5 * dt;
+      let nx = qx + hx * qw + (hy * qz - hz * qy);
+      let ny = qy + hy * qw + (hz * qx - hx * qz);
+      let nz = qz + hz * qw + (hx * qy - hy * qx);
+      let nw = qw - (hx * qx + hy * qy + hz * qz);
+      const ql = Math.hypot(nx, ny, nz, nw) || 1;
+      state[o + 4] = nx / ql;
+      state[o + 5] = ny / ql;
+      state[o + 6] = nz / ql;
+      state[o + 7] = nw / ql;
+      state[o + 32] = px - radius;
+      state[o + 33] = py - radius;
+      state[o + 34] = pz - radius;
+      state[o + 36] = px + radius;
+      state[o + 37] = py + radius;
+      state[o + 38] = pz + radius;
+      state[o + 16] = state[o + 17] = state[o + 18] = 0;
+      state[o + 20] = state[o + 21] = state[o + 22] = 0;
+      moved++;
+    }
+  }
+  return moved;
+}
+var GPUStateBuffer = class {
+  constructor(backend, capacity) {
+    this.backend = backend;
+    this.capacity = 0;
+    this.buffer = null;
+    this._ensure(capacity);
+  }
+  _ensure(n) {
+    if (this.buffer && n <= this.capacity) return false;
+    if (this.buffer) this.buffer.dispose();
+    this.capacity = Math.max(1, n);
+    this.buffer = this.backend.createBuffer({ size: this.capacity * GPU_PHYSICS_STRIDE, usage: ["storage", "copy-dst", "copy-src"], label: "gpu-physics-state" });
+    return true;
+  }
+  get handle() {
+    return this.buffer.handle;
+  }
+  get bytes() {
+    return this.buffer.bytes;
+  }
+  upload(data, offset = 0) {
+    this.backend.device.queue.writeBuffer(this.buffer.handle, offset, data);
+    return this;
+  }
+  dispose() {
+    if (this.buffer) {
+      this.buffer.dispose();
+      this.buffer = null;
+    }
+    this.capacity = 0;
+  }
+};
+var GPUPhysicsBuffer = class {
+  constructor(backend, capacity) {
+    this.backend = backend;
+    this.state = new GPUStateBuffer(backend, capacity);
+    this.params = backend.createBuffer({ size: GPU_PHYSICS_PARAMS_BYTES, usage: ["uniform", "copy-dst", "copy-src"], label: "gpu-physics-params" });
+    this.instanceOutput = null;
+    this.instanceCapacity = 0;
+  }
+  ensureCapacity(n) {
+    return this.state._ensure(n);
+  }
+  bindInstanceOutput(buffer, count) {
+    if (!buffer) throw new TypeError("GPUPhysicsBuffer.bindInstanceOutput: GPUBuffer \u304C\u5FC5\u8981\u3067\u3059\u3002");
+    if (buffer.size < count * 64) throw new MassiveEngineError2("instance \u51FA\u529B\u30D0\u30C3\u30D5\u30A1\u304C\u5C0F\u3055\u3059\u304E\u307E\u3059\uFF08" + buffer.size + " < " + count * 64 + "\uFF09\u3002", "E_BUFFER_LIMIT");
+    this.instanceOutput = buffer;
+    this.instanceCapacity = count;
+    return this;
+  }
+  get bytes() {
+    return this.state.bytes + this.params.bytes;
+  }
+  dispose() {
+    this.state.dispose();
+    this.params.dispose();
+    this.instanceOutput = null;
+  }
+};
+var GPUPhysicsScheduler = class {
+  constructor({ fixedTimeStep = 1 / 60, maxSubSteps = 4, maxDelta = 0.1, timeScale = 1, deterministic = true } = {}) {
+    this.fixed = new FixedTimestep({ fixedDt: fixedTimeStep, maxSubSteps, maxFrameDt: maxDelta, timeScale });
+    this.deterministic = !!deterministic;
+    this.lastSteps = 0;
+    this.totalTicks = 0;
+  }
+  get fixedTimeStep() {
+    return this.fixed.fixedDt;
+  }
+  get tick() {
+    return this.totalTicks;
+  }
+  get alpha() {
+    return this.fixed.alpha;
+  }
+  get paused() {
+    return this.fixed.paused;
+  }
+  pause() {
+    this.fixed.pause();
+    return this;
+  }
+  resume() {
+    this.fixed.resume();
+    return this;
+  }
+  reset() {
+    this.fixed.reset();
+    this.totalTicks = 0;
+    this.lastSteps = 0;
+    return this;
+  }
+  setTimeScale(v) {
+    this.fixed.setTimeScale(v);
+    return this;
+  }
+  advance(dt, stepFn) {
+    this.lastSteps = this.fixed.update(dt, (h, i) => {
+      stepFn(h, i);
+      this.totalTicks++;
+    });
+    return this.lastSteps;
+  }
+};
+var GPUPhysicsPipeline = class {
+  constructor(backend, buffer, { workgroupSize = 64, label = "gpu-physics" } = {}) {
+    this.backend = backend;
+    this.buffer = buffer;
+    this.workgroupSize = workgroupSize;
+    this.label = label;
+    this.pipeline = null;
+    this.bindGroup = null;
+    this.querySet = null;
+    this.resolveBuffer = null;
+  }
+  async initialize() {
+    const b = this.backend;
+    this.pipeline = await b.createComputePipeline({ code: gpuPhysicsShader(this.workgroupSize), entryPoint: "main", workgroupSize: [this.workgroupSize, 1, 1], label: this.label });
+    this._rebuildBindGroup();
+    if (b.device.features && b.device.features.has("timestamp-query")) {
+      this.querySet = b.device.createQuerySet({ type: "timestamp", count: 2 });
+      this.resolveBuffer = b.device.createBuffer({ size: 16, usage: (U5().QUERY_RESOLVE || 512) | U5().COPY_SRC, label: this.label + ":timestamps" });
+    }
+    return this;
+  }
+  _rebuildBindGroup() {
+    if (!this.pipeline) return;
+    if (this.bindGroup) this.bindGroup.dispose();
+    const inst = this.buffer.instanceOutput;
+    const entries = [
+      { binding: 0, resource: this.buffer.params },
+      { binding: 1, resource: this.buffer.state.buffer }
+    ];
+    if (inst) entries.push({ binding: 2, resource: inst });
+    else entries.push({ binding: 2, resource: this.backend._gpuPhysicsDummy || (this.backend._gpuPhysicsDummy = this.backend.device.createBuffer({ size: 64, usage: U5().STORAGE | U5().COPY_DST, label: "gpu-physics-dummy" })) });
+    this.bindGroup = this.pipeline.createBindGroup(entries);
+  }
+  dispatch(encoder, bodyCount, { timing = false } = {}) {
+    const pass = encoder.beginComputePass(timing && this.querySet ? { timestampWrites: { querySet: this.querySet, beginningOfPassWriteIndex: 0, endOfPassWriteIndex: 1 } } : {});
+    pass.setPipeline(this.pipeline.handle);
+    pass.setBindGroup(0, this.bindGroup.handle);
+    pass.dispatchWorkgroups(Math.max(1, Math.ceil(bodyCount / this.workgroupSize)), 1, 1);
+    pass.end();
+    if (timing && this.querySet) encoder.resolveQuerySet(this.querySet, 0, 2, this.resolveBuffer, 0);
+    return Math.max(1, Math.ceil(bodyCount / this.workgroupSize));
+  }
+  dispose() {
+    if (this.bindGroup) this.bindGroup.dispose();
+    if (this.pipeline) this.pipeline.dispose();
+    if (this.querySet) this.querySet.destroy();
+    if (this.resolveBuffer) this.resolveBuffer.destroy();
+    this.bindGroup = this.pipeline = this.querySet = this.resolveBuffer = null;
+  }
+};
+var GPUPhysicsWorld = class {
+  constructor(backend, {
+    maxBodies = 1024,
+    gravity = [0, -9.81, 0],
+    fixedTimeStep = 1 / 60,
+    maxSubSteps = 4,
+    maxDelta = 0.1,
+    mode = "auto",
+    groundY = -1,
+    ground = true,
+    restitution = 0.4,
+    linearDamping = 0.01,
+    angularDamping = 0.05,
+    autoGpuThreshold = 64,
+    label = "gpu-physics",
+    collision = false,
+    solverIterations = 4,
+    friction = 0.5,
+    constraints = true,
+    gpuCollision = false,
+    broadphase = "auto",
+    cellSize = 0,
+    maxPairs = 65536,
+    gpuContacts = false,
+    maxContacts = 65536,
+    solverMode = "auto",
+    gpuSolverThreshold = 64,
+    angularInertia = "isotropic"
+  } = {}) {
+    if (!backend) throw new TypeError("GPUPhysicsWorld: Backend \u304C\u5FC5\u8981\u3067\u3059\u3002");
+    if (!PHYSICS_MODES.includes(mode)) throw new RangeError("GPUPhysicsWorld: mode \u306F " + PHYSICS_MODES.join(" | ") + "\u3002");
+    if (!Number.isInteger(maxBodies) || maxBodies < 1) throw new RangeError("GPUPhysicsWorld: maxBodies \u306F 1 \u4EE5\u4E0A\u3002");
+    this.backend = backend;
+    this.label = label;
+    this.maxBodies = maxBodies;
+    this.bodyCount = 0;
+    this.gravity = Array.from(gravity);
+    this.groundY = groundY;
+    this.ground = !!ground;
+    this.restitution = restitution;
+    this.linearDamping = linearDamping;
+    this.angularDamping = angularDamping;
+    this._mode = mode;
+    this.autoGpuThreshold = autoGpuThreshold;
+    this.scheduler = new GPUPhysicsScheduler({ fixedTimeStep, maxSubSteps, maxDelta });
+    this.gpuSupported = !!backend.computeSupported;
+    this.effectiveMode = this._resolveMode();
+    this.buffer = null;
+    this.pipeline = null;
+    this.instancedMesh = null;
+    this._cpu = new Float32Array(maxBodies * GPU_PHYSICS_FLOATS);
+    this._initialized = false;
+    this.disposed = false;
+    this.lost = false;
+    this._stateDirty = true;
+    this.collisionEnabled = !!collision;
+    this.friction = friction;
+    this.gpuCollision = !!gpuCollision;
+    this.broadphaseMode = broadphase;
+    this.cellSize = cellSize;
+    this.maxPairs = maxPairs;
+    this.gpuBroadphase = null;
+    this._bpMs = 0;
+    this._pairReadbackMs = 0;
+    this.gpuContacts = null;
+    this.gpuContactsEnabled = !!gpuContacts;
+    this.maxContacts = maxContacts;
+    this.solverMode = solverMode;
+    this.gpuSolverThreshold = gpuSolverThreshold;
+    this.angularInertia = angularInertia === "isotropic" ? "isotropic" : "world";
+    this._contactReadbackMs = 0;
+    this.collisionSolver = new GPUCollisionSolver({ restitution, friction, iterations: solverIterations, groundY: ground ? groundY : null });
+    this.constraintSystem = constraints ? new GPUConstraintSystem() : null;
+    this.activeBodyCount = 0;
+    this._lastCollision = null;
+    this._lastConstraint = null;
+    this.collisionEvents = [];
+    this.onCollisionEvent = null;
+    this._contactFrames = /* @__PURE__ */ new Map();
+    this._eventFrame = 0;
+    this.stats = { tick: 0, substeps: 0, bodies: 0, activeBodies: 0, gpuSteps: 0, cpuSteps: 0, lastCpuMs: 0, lastGpuMs: null, bufferBytes: 0, instanceOutput: false, contacts: 0, pairs: 0, constraintCount: 0, lastSolveMs: 0, collisionSkipped: false, gpuSolved: false, gpuSolverContacts: 0, gpuContactCount: 0, gpuContactOverflow: 0, contactReadbackMs: 0, solverMode, effectiveSolverMode: "cpu" };
+  }
+  _resolveMode() {
+    if (!this.gpuSupported) return "cpu";
+    if (this._mode === "gpu") return "gpu";
+    if (this._mode === "auto") return this.bodyCount >= this.autoGpuThreshold ? "gpu" : "cpu";
+    return "cpu";
+  }
+  async initialize() {
+    if (this.disposed) throw new MassiveEngineError2("GPUPhysicsWorld \u306F\u7834\u68C4\u6E08\u307F\u3067\u3059\u3002", "E_DISPOSED");
+    if (this._initialized) return this;
+    if (!this.gpuSupported) {
+      this._initialized = true;
+      this.stats.bufferBytes = 0;
+      return this;
+    }
+    this.buffer = new GPUPhysicsBuffer(this.backend, this.maxBodies);
+    this.pipeline = new GPUPhysicsPipeline(this.backend, this.buffer, { label: this.label });
+    await this.pipeline.initialize();
+    if (this.gpuSupported && this.gpuCollision) {
+      this.gpuBroadphase = new GPUComputeBroadphase(this.backend, this.buffer.state.buffer, { maxBodies: this.maxBodies, maxPairs: this.maxPairs, cellSize: this.cellSize || 2, label: this.label + ":broadphase" });
+      await this.gpuBroadphase.initialize();
+    }
+    if (this.gpuSupported && this.gpuContactsEnabled && this.gpuBroadphase) {
+      this.gpuContacts = new GPUComputeContacts(this.backend, this.buffer.state.buffer, this.gpuBroadphase.pairs, { maxBodies: this.maxBodies, maxContacts: this.maxContacts, groundY: this.ground ? this.groundY : null, label: this.label + ":contacts" });
+      await this.gpuContacts.initialize();
+    }
+    this._initialized = true;
+    this.stats.bufferBytes = this.buffer.bytes;
+    return this;
+  }
+  setMode(mode) {
+    if (!PHYSICS_MODES.includes(mode)) throw new RangeError("GPUPhysicsWorld.setMode: " + mode);
+    this._mode = mode;
+    this.effectiveMode = this._resolveMode();
+    if (this.effectiveMode === "gpu") this._stateDirty = true;
+    return this;
+  }
+  pause() {
+    this.scheduler.pause();
+    return this;
+  }
+  resume() {
+    this.scheduler.resume();
+    return this;
+  }
+  reset() {
+    this.scheduler.reset();
+    this.stats.tick = 0;
+    this.stats.substeps = 0;
+    return this;
+  }
+  setFixedTimeStep(dt) {
+    if (!(dt > 0)) throw new RangeError("setFixedTimeStep: \u6B63\u306E\u6570\u304C\u5FC5\u8981\u3067\u3059\u3002");
+    this.scheduler.fixed.fixedDt = dt;
+    return this;
+  }
+  setMaxSubSteps(n) {
+    if (!Number.isInteger(n) || n < 1) throw new RangeError("setMaxSubSteps: 1 \u4EE5\u4E0A\u306E\u6574\u6570\u3002");
+    this.scheduler.fixed.maxSubSteps = n;
+    return this;
+  }
+  captureInitialState() {
+    this._initialState = this._cpu.slice(0, this.bodyCount * GPU_PHYSICS_FLOATS);
+    return this;
+  }
+  /** Scheduler と tick をリセットし、captureInitialState() があれば初期状態へ戻す。 */
+  resetState() {
+    this.scheduler.reset();
+    this.stats.tick = 0;
+    this.stats.substeps = 0;
+    if (this._initialState) {
+      this._cpu.set(this._initialState);
+      this._stateDirty = true;
+      if (this.effectiveMode === "gpu" && this.buffer) this.uploadState();
+      if (this.stats.instanceOutput) this._writeInstanceOutputCPU();
+    }
+    return this;
+  }
+  _assertReady() {
+    if (this.disposed) throw new MassiveEngineError2("GPUPhysicsWorld \u306F\u7834\u68C4\u6E08\u307F\u3067\u3059\u3002", "E_DISPOSED");
+    if (this.backend.lost) throw new MassiveEngineError2("WebGPU \u30C7\u30D0\u30A4\u30B9\u304C\u5931\u308F\u308C\u307E\u3057\u305F\u3002", "E_DEVICE_LOST");
+    if (!this._initialized) throw new MassiveEngineError2("GPUPhysicsWorld \u306F\u672A\u521D\u671F\u5316\u3067\u3059\u3002await initialize() \u3092\u547C\u3093\u3067\u304F\u3060\u3055\u3044\u3002", "E_BACKEND_NOT_READY");
+  }
+  addBody({ position = [0, 0, 0], radius = 0.5, mass = 1, velocity = [0, 0, 0], angularVelocity = [0, 0, 0], orientation = [0, 0, 0, 1], invInertia = null, shape = "sphere", halfExtents = null, layer = 1, mask = 4294967295, trigger = false } = {}) {
+    if (this.bodyCount >= this.maxBodies) throw new MassiveEngineError2("GPUPhysicsWorld: maxBodies \u3092\u8D85\u3048\u307E\u3057\u305F\u3002", "E_BUFFER_LIMIT");
+    const i = this.bodyCount++, o = i * GPU_PHYSICS_FLOATS, s = this._cpu, u = new Uint32Array(s.buffer, s.byteOffset, s.length);
+    s[o] = position[0];
+    s[o + 1] = position[1];
+    s[o + 2] = position[2];
+    s[o + 3] = radius;
+    s[o + 4] = orientation[0];
+    s[o + 5] = orientation[1];
+    s[o + 6] = orientation[2];
+    s[o + 7] = orientation[3];
+    s[o + 8] = velocity[0];
+    s[o + 9] = velocity[1];
+    s[o + 10] = velocity[2];
+    s[o + 11] = this.linearDamping;
+    s[o + 12] = angularVelocity[0];
+    s[o + 13] = angularVelocity[1];
+    s[o + 14] = angularVelocity[2];
+    s[o + 15] = this.angularDamping;
+    const invMass = mass > 0 ? 1 / mass : 0;
+    s[o + 19] = invMass;
+    s[o + 23] = mass;
+    const isBox = shape === "box";
+    const hx = isBox ? Math.max(1e-4, halfExtents ? halfExtents[0] : radius) : radius;
+    const hy = isBox ? Math.max(1e-4, halfExtents ? halfExtents[1] : radius) : radius;
+    const hz = isBox ? Math.max(1e-4, halfExtents ? halfExtents[2] : radius) : radius;
+    if (invInertia !== null && invInertia !== void 0) {
+      s[o + 24] = s[o + 25] = s[o + 26] = invInertia;
+    } else if (mass > 0 && isBox) {
+      s[o + 24] = 3 / (mass * (hy * hy + hz * hz));
+      s[o + 25] = 3 / (mass * (hx * hx + hz * hz));
+      s[o + 26] = 3 / (mass * (hx * hx + hy * hy));
+    } else {
+      const inertia = mass > 0 ? 2.5 / (mass * radius * radius) : 0;
+      s[o + 24] = s[o + 25] = s[o + 26] = inertia;
+    }
+    u[o + 28] = i;
+    u[o + 29] = isBox ? SHAPE_BOX2 : SHAPE_SPHERE3;
+    u[o + 30] = 1;
+    u[o + 31] = layer >>> 0;
+    s[o + 44] = hx;
+    s[o + 45] = hy;
+    s[o + 46] = hz;
+    u[o + 47] = mask >>> 0;
+    if (trigger) u[o + 27] |= 1;
+    else u[o + 27] &= ~1;
+    s[o + 32] = position[0] - hx;
+    s[o + 33] = position[1] - hy;
+    s[o + 34] = position[2] - hz;
+    s[o + 36] = position[0] + hx;
+    s[o + 37] = position[1] + hy;
+    s[o + 38] = position[2] + hz;
+    s[o + 40] = position[0];
+    s[o + 41] = position[1];
+    s[o + 42] = position[2];
+    s[o + 43] = radius;
+    this.activeBodyCount++;
+    this.stats.bodies = this.bodyCount;
+    this.stats.activeBodies = this.activeBodyCount;
+    this._stateDirty = true;
+    this.effectiveMode = this._resolveMode();
+    return i;
+  }
+  /** body を無効化する（index は再利用しない。拘束の参照が壊れないように alive フラグ方式）。 */
+  removeBody(index) {
+    if (!Number.isInteger(index) || index < 0 || index >= this.bodyCount) throw new RangeError("GPUPhysicsWorld.removeBody: index \u304C\u7BC4\u56F2\u5916\u3067\u3059\u3002");
+    const o = index * GPU_PHYSICS_FLOATS, u = new Uint32Array(this._cpu.buffer, this._cpu.byteOffset, this._cpu.length);
+    if (u[o + 30] === 0) return false;
+    u[o + 30] = 0;
+    this.activeBodyCount--;
+    this.stats.activeBodies = this.activeBodyCount;
+    this._stateDirty = true;
+    if (this.stats.instanceOutput && this.instancedMesh) {
+      const ig = this.instancedMesh._gpu.get(this.backend);
+      if (ig && this.buffer && this.buffer.instanceOutput && index * 64 + 64 <= this.buffer.instanceOutput.size) {
+        this.backend.device.queue.writeBuffer(this.buffer.instanceOutput, index * 64, new Float32Array(16));
+      }
+    }
+    return true;
+  }
+  /** 便利 API: body を作りハンドルを返す。 */
+  addRigidBody(opts = {}) {
+    return new GPURigidBody(this, this.addBody(opts));
+  }
+  getBody(index) {
+    return new GPURigidBody(this, index);
+  }
+  applyForce(index, force) {
+    const o = index * GPU_PHYSICS_FLOATS;
+    this._cpu[o + 16] += force[0];
+    this._cpu[o + 17] += force[1];
+    this._cpu[o + 18] += force[2];
+    this._stateDirty = true;
+    return this;
+  }
+  applyTorque(index, torque) {
+    const o = index * GPU_PHYSICS_FLOATS;
+    this._cpu[o + 20] += torque[0];
+    this._cpu[o + 21] += torque[1];
+    this._cpu[o + 22] += torque[2];
+    this._stateDirty = true;
+    return this;
+  }
+  /** 既存 PhysicsWorld から body（球/箱の中心・半径・質量・速度）を取り込む。 */
+  fromPhysicsWorld(world) {
+    if (!world || !world.pos || !world.vel) throw new TypeError("GPUPhysicsWorld.fromPhysicsWorld: PhysicsWorld \u304C\u5FC5\u8981\u3067\u3059\u3002");
+    const n = Math.min(world.count, this.maxBodies);
+    for (let i = 0; i < n; i++) {
+      if (world.alive && world.alive[i] === 0) continue;
+      const ext = world.ext ? Math.max(world.ext[i * 3], world.ext[i * 3 + 1], world.ext[i * 3 + 2]) : 0.5;
+      this.addBody({ position: [world.pos[i * 3], world.pos[i * 3 + 1], world.pos[i * 3 + 2]], velocity: world.vel ? [world.vel[i * 3], world.vel[i * 3 + 1], world.vel[i * 3 + 2]] : [0, 0, 0], radius: ext, mass: world.invMass && world.invMass[i] > 0 ? 1 / world.invMass[i] : 0 });
+    }
+    return this;
+  }
+  /** シミュレーション結果を既存 PhysicsWorld の pos / vel へ書き戻す（互換ブリッジ）。 */
+  applyToPhysicsWorld(world) {
+    if (!world || !world.pos) throw new TypeError("GPUPhysicsWorld.applyToPhysicsWorld: PhysicsWorld \u304C\u5FC5\u8981\u3067\u3059\u3002");
+    const n = Math.min(world.count, this.bodyCount);
+    for (let i = 0; i < n; i++) {
+      const o = i * GPU_PHYSICS_FLOATS;
+      world.pos[i * 3] = this._cpu[o];
+      world.pos[i * 3 + 1] = this._cpu[o + 1];
+      world.pos[i * 3 + 2] = this._cpu[o + 2];
+      if (world.vel) {
+        world.vel[i * 3] = this._cpu[o + 8];
+        world.vel[i * 3 + 1] = this._cpu[o + 9];
+        world.vel[i * 3 + 2] = this._cpu[o + 10];
+      }
+    }
+    if (world._listsDirty !== void 0) world._listsDirty = true;
+    return this;
+  }
+  /** InstancedMesh の matrix buffer を compute の出力先にする（描画のための readback をしない）。 */
+  bindInstanceOutput(instancedMesh) {
+    if (!this.gpuSupported || typeof this.backend._instanced !== "function") throw new MassiveEngineError2("bindInstanceOutput \u306F WebGPU \u30D0\u30C3\u30AF\u30A8\u30F3\u30C9\u304C\u5FC5\u8981\u3067\u3059\u3002", "E_BACKEND_UNSUPPORTED");
+    if (!instancedMesh || instancedMesh.type !== "InstancedMesh") throw new TypeError("bindInstanceOutput: InstancedMesh \u304C\u5FC5\u8981\u3067\u3059\u3002");
+    const ig = this.backend._instanced(instancedMesh);
+    if (ig.capacity < this.maxBodies) throw new MassiveEngineError2("InstancedMesh \u306E capacity \u304C maxBodies \u3088\u308A\u5C0F\u3055\u3044\u3067\u3059\u3002", "E_BUFFER_LIMIT");
+    ig.dirty = false;
+    for (const chunk of instancedMesh.chunks) chunk.uploadDirty = false;
+    this.instancedMesh = instancedMesh;
+    this.buffer.bindInstanceOutput(ig.matrix, this.maxBodies);
+    if (this.pipeline) this.pipeline._rebuildBindGroup();
+    this.stats.instanceOutput = true;
+    return this;
+  }
+  _writeParams(dt, subStep) {
+    const ab = new ArrayBuffer(GPU_PHYSICS_PARAMS_BYTES), f = new Float32Array(ab), u = new Uint32Array(ab);
+    f[0] = this.gravity[0];
+    f[1] = this.gravity[1];
+    f[2] = this.gravity[2];
+    f[3] = dt;
+    f[4] = this.restitution;
+    f[5] = this.groundY;
+    f[6] = this.ground ? 1 : 0;
+    f[7] = this.bodyCount;
+    u[16] = this.bodyCount;
+    u[17] = (this.ground ? 1 : 0) | (this.stats.instanceOutput ? 2 : 0);
+    u[18] = this.stats.tick;
+    u[19] = subStep;
+    this.backend.device.queue.writeBuffer(this.buffer.params.handle, 0, ab);
+  }
+  _substep(h, subStep) {
+    this._assertReady();
+    const t0 = now();
+    if (this.effectiveMode === "gpu") {
+      this.buffer.ensureCapacity(this.bodyCount);
+      if (this._stateDirty) this.uploadState();
+      this._writeParams(h, subStep);
+      const encoder = this.backend.device.createCommandEncoder({ label: "gpu-physics-step" });
+      this.pipeline.dispatch(encoder, this.bodyCount, { timing: this.backend.gpuPhysicsTiming !== false });
+      this.backend.device.queue.submit([encoder.finish()]);
+      this.stats.gpuSteps++;
+    } else {
+      integrateBodiesCPU(this._cpu, this.bodyCount, h, { gravity: this.gravity, groundY: this.groundY, ground: this.ground, restitution: this.restitution });
+      if (this.stats.instanceOutput && this.instancedMesh) this._writeInstanceOutputCPU();
+      this.stats.cpuSteps++;
+    }
+    this.stats.tick++;
+    this.stats.substeps = subStep + 1;
+    this.stats.lastCpuMs = now() - t0;
+  }
+  _writeInstanceOutputCPU() {
+    const ig = this.instancedMesh._gpu.get(this.backend);
+    if (!ig || !this.buffer.instanceOutput) return;
+    const out = new Float32Array(this.bodyCount * 16), s = this._cpu;
+    for (let i = 0; i < this.bodyCount; i++) {
+      const o = i * GPU_PHYSICS_FLOATS, m = i * 16, r = s[o + 3];
+      const q = [s[o + 4], s[o + 5], s[o + 6], s[o + 7]];
+      const x = q[0], y = q[1], z = q[2], w = q[3];
+      const xx = x * x, yy = y * y, zz = z * z, xy = x * y, xz = x * z, yz = y * z, wx = w * x, wy = w * y, wz = w * z;
+      out[m] = (1 - 2 * (yy + zz)) * r;
+      out[m + 1] = 2 * (xy + wz) * r;
+      out[m + 2] = 2 * (xz - wy) * r;
+      out[m + 3] = 0;
+      out[m + 4] = 2 * (xy - wz) * r;
+      out[m + 5] = (1 - 2 * (xx + zz)) * r;
+      out[m + 6] = 2 * (yz + wx) * r;
+      out[m + 7] = 0;
+      out[m + 8] = 2 * (xz + wy) * r;
+      out[m + 9] = 2 * (yz - wx) * r;
+      out[m + 10] = (1 - 2 * (xx + yy)) * r;
+      out[m + 11] = 0;
+      out[m + 12] = s[o];
+      out[m + 13] = s[o + 1];
+      out[m + 14] = s[o + 2];
+      out[m + 15] = 1;
+    }
+    this.backend.device.queue.writeBuffer(this.buffer.instanceOutput, 0, out);
+    ig.dirty = false;
+  }
+  /** 1 フレーム分。固定ステップを回し、実際の substep 数を返す。 */
+  step(dt) {
+    this._assertReady();
+    const n = this.scheduler.advance(dt, (h, i) => this._substep(h, i));
+    this.stats.substeps = n;
+    if (n && (this.collisionEnabled || this.constraintSystem && this.constraintSystem.constraints.length)) {
+      if (this.effectiveMode === "gpu") this.stats.collisionSkipped = true;
+      else this._solveCPU();
+    }
+    return n;
+  }
+  /** GPU 積分 + CPU Collision/Constraint（Hybrid）。GPU モードでは 1 フレーム 1 回だけ readback する。 */
+  async stepAsync(dt) {
+    this._assertReady();
+    const n = this.scheduler.advance(dt, (h, i) => this._substep(h, i));
+    this.stats.substeps = n;
+    if (n) await this._solveHybrid();
+    return n;
+  }
+  _solveCPU(options = {}) {
+    const t0 = now(), h = this.scheduler.fixedTimeStep;
+    this._lastCollision = this.collisionEnabled ? this.collisionSolver.solve(this._cpu, this.bodyCount, h, { groundY: this.ground ? this.groundY : null, restitution: this.restitution, friction: this.friction, broadphase: this.broadphaseMode, cellSize: this.cellSize, pairs: options.pairs || null }) : null;
+    this._lastConstraint = this.constraintSystem ? this.constraintSystem.solve(this._cpu, this.bodyCount, h) : null;
+    this.stats.lastSolveMs = now() - t0;
+    if (this._lastCollision) {
+      this.stats.contacts = this._lastCollision.contacts;
+      this.stats.pairs = this._lastCollision.pairs;
+    }
+    this.stats.constraintCount = this.constraintSystem ? this.constraintSystem.constraints.length : 0;
+    if (this._lastCollision) this._processContactEvents(this.collisionSolver.lastContacts || []);
+    if (this.stats.instanceOutput && this.instancedMesh) this._writeInstanceOutputCPU();
+    return { collision: this._lastCollision, constraints: this._lastConstraint };
+  }
+  _processGPUContactEvents(list) {
+    const mapped = list.map((c) => ({ a: { i: c.a }, b: c.b === 4294967295 ? null : { i: c.b }, nx: c.nx, ny: c.ny, nz: c.nz, pen: c.pen, px: c.px, py: c.py, pz: c.pz, key: pairKey(c.a, c.b === 4294967295 ? 16777215 : c.b), trigger: false }));
+    return this._processContactEvents(mapped);
+  }
+  /** Contact の Begin / Stay / End を前フレームと比較して生成する。 */
+  _processContactEvents(contacts) {
+    this._eventFrame++;
+    const seen = /* @__PURE__ */ new Set(), events = [];
+    for (const c of contacts) {
+      const key = c.key;
+      const prev = this._contactFrames.get(key);
+      const type = prev === void 0 ? "begin" : "stay";
+      events.push({ type, key, a: c.a ? c.a.i : -1, b: c.b ? c.b.i : -1, trigger: !!c.trigger, normal: [c.nx, c.ny, c.nz], penetration: c.pen, point: [c.px, c.py, c.pz], frame: this._eventFrame });
+      this._contactFrames.set(key, { frame: this._eventFrame, a: c.a ? c.a.i : -1, b: c.b ? c.b.i : -1, trigger: !!c.trigger });
+      seen.add(key);
+    }
+    for (const [key, v] of Array.from(this._contactFrames)) if (!seen.has(key)) {
+      events.push({ type: "end", key, a: v.a, b: v.b, trigger: v.trigger, frame: this._eventFrame });
+      this._contactFrames.delete(key);
+    }
+    this.collisionEvents = events;
+    if (this.onCollisionEvent) for (const e of events) this.onCollisionEvent(e);
+    return events;
+  }
+  /** Collision Layer / Mask / Trigger を設定する。 */
+  setCollisionFilter(index, { layer, mask, trigger } = {}) {
+    if (!Number.isInteger(index) || index < 0 || index >= this.bodyCount) throw new RangeError("setCollisionFilter: index \u304C\u7BC4\u56F2\u5916\u3067\u3059\u3002");
+    const o = index * GPU_PHYSICS_FLOATS, u = new Uint32Array(this._cpu.buffer, this._cpu.byteOffset, this._cpu.length);
+    if (layer !== void 0) u[o + 31] = layer >>> 0;
+    if (mask !== void 0) u[o + 47] = mask >>> 0;
+    if (trigger !== void 0) {
+      if (trigger) u[o + 27] |= 1;
+      else u[o + 27] &= ~1;
+    }
+    this._stateDirty = true;
+    return this;
+  }
+  async _solveHybrid() {
+    const hasC = this.collisionEnabled, hasK = this.constraintSystem && this.constraintSystem.constraints.length;
+    if (!hasC && !hasK) return null;
+    this.stats.collisionSkipped = false;
+    const t0 = now();
+    if (this.effectiveMode === "gpu") await this.readState();
+    const readbackMs = now() - t0;
+    let pairs = null;
+    this._bpMs = 0;
+    this._pairReadbackMs = 0;
+    if (this.gpuBroadphase && this.effectiveMode === "gpu") {
+      const tb = now();
+      const encoder = this.backend.device.createCommandEncoder({ label: "gpu-broadphase" });
+      this.gpuBroadphase.encode(encoder, this.bodyCount);
+      this.backend.device.queue.submit([encoder.finish()]);
+      this._bpMs = now() - tb;
+      const tpr = now();
+      const bs = await this.gpuBroadphase.readStats();
+      if (bs.overflowCells === 0 && bs.overflowPairs === 0) pairs = (await this.gpuBroadphase.readPairs()).pairs;
+      this._pairReadbackMs = now() - tpr;
+      this.stats.gpuBroadphasePairs = pairs ? pairs.length / 2 : 0;
+      this.stats.gpuBroadphaseOverflow = bs.overflowCells + bs.overflowPairs;
+    }
+    if (this.gpuContacts && pairs) {
+      const tc = now();
+      const ce = this.backend.device.createCommandEncoder({ label: this.label + ":contacts" });
+      this.gpuContacts.encode(ce, pairs.length / 2, this.bodyCount);
+      this.backend.device.queue.submit([ce.finish()]);
+      const cs = await this.gpuContacts.readStats();
+      this.stats.gpuContactCount = cs.written;
+      this.stats.gpuContactOverflow = cs.overflow;
+      const useGpuSolver = cs.overflow === 0 && cs.written > 0 && (this.solverMode === "gpu" || this.solverMode === "auto" && cs.written >= this.gpuSolverThreshold);
+      if (useGpuSolver) {
+        const se = this.backend.device.createCommandEncoder({ label: this.label + ":gpu-solver" });
+        this.gpuContacts.solve(se, this.bodyCount, cs.written, { iterations: this.collisionSolver.iterations, restitution: this.restitution, friction: this.friction, angularInertia: this.angularInertia === "world" ? 1 : 0 });
+        this.backend.device.queue.submit([se.finish()]);
+        const list = await this.gpuContacts.readContacts();
+        this._processGPUContactEvents(list.contacts);
+        this.stats.gpuSolved = true;
+        this.stats.gpuSolverContacts = list.count;
+        this.stats.effectiveSolverMode = "gpu";
+        this._contactReadbackMs = now() - tc;
+        this.stats.contactReadbackMs = this._contactReadbackMs;
+        return { gpuSolved: true, contacts: list.count };
+      }
+      this.stats.effectiveSolverMode = "cpu";
+      this._contactReadbackMs = now() - tc;
+      this.stats.contactReadbackMs = this._contactReadbackMs;
+    } else {
+      this.stats.effectiveSolverMode = "cpu";
+    }
+    const solved = this._solveCPU({ pairs });
+    if (this.effectiveMode === "gpu") this.uploadState();
+    this.stats.lastReadbackMs = this.effectiveMode === "gpu" ? readbackMs : 0;
+    this.stats.broadphaseMs = this._bpMs;
+    this.stats.pairReadbackMs = this._pairReadbackMs;
+    return solved;
+  }
+  /** GPU 状態を CPU へ読み戻す（検証・互換ブリッジ用。描画経路では使わない）。 */
+  async readState({ offset = 0, size = 0 } = {}) {
+    this._assertReady();
+    if (this.effectiveMode !== "gpu") return this._cpu.slice(0, this.bodyCount * GPU_PHYSICS_FLOATS);
+    const total = size || this.bodyCount * GPU_PHYSICS_STRIDE;
+    const bytes = await this.backend.readStorageBuffer(this.buffer.state.buffer, { offset, size: total });
+    const f = new Float32Array(bytes.buffer, bytes.byteOffset, bytes.byteLength / 4);
+    this._cpu.set(f, offset / 4);
+    this._stateDirty = false;
+    this.stats.lastReadbackBytes = (this.stats.lastReadbackBytes || 0) + bytes.byteLength;
+    return this._cpu.slice(0, this.bodyCount * GPU_PHYSICS_FLOATS);
+  }
+  uploadState() {
+    this._assertReady();
+    if (!this.buffer) return this;
+    this.backend.device.queue.writeBuffer(this.buffer.state.handle, 0, this._cpu.subarray(0, this.bodyCount * GPU_PHYSICS_FLOATS));
+    this._stateDirty = false;
+    return this;
+  }
+  get cpuState() {
+    return this._cpu;
+  }
+  get tick() {
+    return this.stats.tick;
+  }
+  get paused() {
+    return this.scheduler.paused;
+  }
+  async readTiming() {
+    const pl = this.pipeline;
+    if (!pl || !pl.querySet) return null;
+    const device = this.backend.device;
+    const staging = device.createBuffer({ size: 16, usage: U5().MAP_READ | U5().COPY_DST });
+    try {
+      const encoder = device.createCommandEncoder();
+      encoder.copyBufferToBuffer(pl.resolveBuffer, 0, staging, 0, 16);
+      device.queue.submit([encoder.finish()]);
+      await staging.mapAsync(typeof GPUMapMode !== "undefined" ? GPUMapMode.READ : 1);
+      const t = new BigUint64Array(staging.getMappedRange());
+      const ms = t[1] > t[0] ? Number(t[1] - t[0]) / 1e6 : null;
+      staging.unmap();
+      this.stats.lastGpuMs = ms;
+      return ms;
+    } catch (e) {
+      if (e && e.name === "AbortError") return null;
+      throw e;
+    } finally {
+      try {
+        staging.destroy();
+      } catch (_) {
+      }
+    }
+  }
+  dispose() {
+    if (this.disposed) return false;
+    this.disposed = true;
+    if (this.gpuContacts) {
+      this.gpuContacts.dispose();
+      this.gpuContacts = null;
+    }
+    if (this.gpuBroadphase) {
+      this.gpuBroadphase.dispose();
+      this.gpuBroadphase = null;
+    }
+    if (this.pipeline) this.pipeline.dispose();
+    if (this.buffer) this.buffer.dispose();
+    this.pipeline = null;
+    this.buffer = null;
+    this.instancedMesh = null;
+    return true;
+  }
+};
+var GPUPhysicsResourceManager = class {
+  constructor(backend) {
+    this.backend = backend;
+    this.worlds = /* @__PURE__ */ new Set();
+  }
+  register(world) {
+    this.worlds.add(world);
+    return world;
+  }
+  unregister(world) {
+    return this.worlds.delete(world);
+  }
+  get bytes() {
+    let b = 0;
+    for (const w of this.worlds) if (w.buffer) b += w.buffer.bytes;
+    return b;
+  }
+  dispose() {
+    for (const w of Array.from(this.worlds)) w.dispose();
+    this.worlds.clear();
+    return true;
+  }
+};
+var GPUPhysicsManager = class {
+  constructor(engine) {
+    this.engine = engine;
+    this.worlds = /* @__PURE__ */ new Set();
+    this.disposed = false;
+    this.mode = "auto";
+    this.autoGpuThreshold = 64;
+    this.resources = engine && engine.renderer ? new GPUPhysicsResourceManager(engine.renderer) : null;
+  }
+  get supported() {
+    const r = this.engine && this.engine.renderer;
+    return !!(r && r.computeSupported);
+  }
+  get effectiveMode() {
+    return this.supported ? this.mode : "cpu";
+  }
+  async create(config = {}) {
+    if (this.disposed) throw new MassiveEngineError2("GPUPhysicsManager \u306F\u7834\u68C4\u6E08\u307F\u3067\u3059\u3002", "E_DISPOSED");
+    const engine = this.engine, backend = engine && engine.renderer;
+    if (!backend) throw new MassiveEngineError2("\u30EC\u30F3\u30C0\u30E9\u304C\u3042\u308A\u307E\u305B\u3093\u3002", "E_BACKEND_NOT_READY");
+    if (typeof engine.isBackendReady === "boolean" && !engine.isBackendReady) throw new MassiveEngineError2("\u30D0\u30C3\u30AF\u30A8\u30F3\u30C9\u306E\u521D\u671F\u5316\u304C\u5B8C\u4E86\u3057\u3066\u3044\u307E\u305B\u3093\u3002", "E_BACKEND_NOT_READY");
+    const world = new GPUPhysicsWorld(backend, Object.assign({ mode: this.mode, autoGpuThreshold: this.autoGpuThreshold }, config));
+    await world.initialize();
+    this.worlds.add(world);
+    if (this.resources) this.resources.register(world);
+    return world;
+  }
+  destroy(world) {
+    if (!world) return false;
+    world.dispose();
+    this.worlds.delete(world);
+    if (this.resources) this.resources.unregister(world);
+    return true;
+  }
+  dispose() {
+    if (this.disposed) return false;
+    this.disposed = true;
+    for (const w of Array.from(this.worlds)) w.dispose();
+    this.worlds.clear();
+    if (this.resources) this.resources.dispose();
+    return true;
+  }
+};
+var GPURigidBody = class {
+  constructor(world, index) {
+    this.world = world;
+    this.index = index;
+  }
+  get _o() {
+    return this.index * GPU_PHYSICS_FLOATS;
+  }
+  get _u() {
+    return new Uint32Array(this.world.cpuState.buffer, this.world.cpuState.byteOffset, this.world.cpuState.length);
+  }
+  get alive() {
+    return this._u[this._o + 30] === 1;
+  }
+  get position() {
+    const o = this._o, s = this.world.cpuState;
+    return [s[o], s[o + 1], s[o + 2]];
+  }
+  setPosition(x, y, z) {
+    const o = this._o, s = this.world.cpuState;
+    s[o] = x;
+    s[o + 1] = y;
+    s[o + 2] = z;
+    this.world._stateDirty = true;
+    return this;
+  }
+  get velocity() {
+    const o = this._o, s = this.world.cpuState;
+    return [s[o + 8], s[o + 9], s[o + 10]];
+  }
+  setVelocity(x, y, z) {
+    const o = this._o, s = this.world.cpuState;
+    s[o + 8] = x;
+    s[o + 9] = y;
+    s[o + 10] = z;
+    this.world._stateDirty = true;
+    return this;
+  }
+  get orientation() {
+    const o = this._o, s = this.world.cpuState;
+    return [s[o + 4], s[o + 5], s[o + 6], s[o + 7]];
+  }
+  get mass() {
+    return this.world.cpuState[this._o + 23];
+  }
+  get invMass() {
+    return this.world.cpuState[this._o + 19];
+  }
+  get radius() {
+    return this.world.cpuState[this._o + 3];
+  }
+  applyForce(x, y, z) {
+    this.world.applyForce(this.index, [x, y, z]);
+    return this;
+  }
+  applyTorque(x, y, z) {
+    this.world.applyTorque(this.index, [x, y, z]);
+    return this;
+  }
+  remove() {
+    return this.world.removeBody(this.index);
+  }
+};
+
+// src/soft-body-gpu.js
+var SOFT_GPU_WORKGROUP = 64;
+var SOFT_GPU_NODE_BYTES = 96;
+function softBodyXPBDShader(workgroupSize = SOFT_GPU_WORKGROUP) {
+  return `
+struct Node {
+  position: vec4f,   // xyz, invMass
+  prev: vec4f,
+  velocity: vec4f,
+  normal: vec4f,
+  rest: vec4f,
+  flags: vec4f,
+};
+struct Constraint { a: u32, b: u32, rest: f32, compliance: f32 };
+struct Params {
+  gravity: vec4f,    // xyz, dt
+  settings: vec4f,   // x=damping, y=stiffness, z=groundY, w=ground enabled
+  counts: vec4u,     // x=nodeCount, y=constraintCount, z=colorOffset, w=colorCount
+  collider: vec4f,   // sphere center xyz, radius\uFF08w<=0 \u3067\u7121\u52B9\uFF09
+  collider2: vec4f,  // box min? reserved
+};
+@group(0) @binding(0) var<uniform> params: Params;
+@group(0) @binding(1) var<storage, read_write> nodes: array<Node>;
+@group(0) @binding(2) var<storage, read> constraints: array<Constraint>;
+@group(0) @binding(3) var<storage, read_write> lambdas: array<f32>;
+
+@compute @workgroup_size(${workgroupSize})
+fn predict(@builtin(global_invocation_id) gid: vec3u) {
+  let i = gid.x;
+  if (i >= params.counts.x) { return; }
+  var n = nodes[i];
+  n.prev = n.position;
+  if (n.position.w > 0.0) {
+    let h = params.gravity.w;
+    var v = n.velocity.xyz + params.gravity.xyz * h;
+    v *= max(0.0, 1.0 - params.settings.x * h);
+    n.velocity = vec4f(v, 0.0);
+    n.position = vec4f(n.position.xyz + v * h, n.position.w);
+  }
+  nodes[i] = n;
+}
+@compute @workgroup_size(${workgroupSize})
+fn clearLambda(@builtin(global_invocation_id) gid: vec3u) {
+  let i = gid.x;
+  if (i >= params.counts.y) { return; }
+  lambdas[i] = 0.0;
+}
+@compute @workgroup_size(${workgroupSize})
+fn solve(@builtin(global_invocation_id) gid: vec3u) {
+  let k = gid.x;
+  if (k >= params.counts.w) { return; }
+  let ci = params.counts.z + k;
+  let c = constraints[ci];
+  var a = nodes[c.a];
+  var b = nodes[c.b];
+  let wsum = a.position.w + b.position.w;
+  if (wsum <= 0.0) { return; }
+  let d = a.position.xyz - b.position.xyz;
+  let len = length(d);
+  if (len < 1e-9) { return; }
+  let n = d / len;
+  let C = len - c.rest;
+  let h = params.gravity.w;
+  let alpha = c.compliance / (h * h);
+  let dl = (-C - alpha * lambdas[ci]) / (wsum + alpha);
+  lambdas[ci] = lambdas[ci] + dl;
+  a.position = vec4f(a.position.xyz + n * dl * a.position.w, a.position.w);
+  b.position = vec4f(b.position.xyz - n * dl * b.position.w, b.position.w);
+  nodes[c.a] = a;
+  nodes[c.b] = b;
+}
+@compute @workgroup_size(${workgroupSize})
+fn velocity(@builtin(global_invocation_id) gid: vec3u) {
+  let i = gid.x;
+  if (i >= params.counts.x) { return; }
+  var n = nodes[i];
+  let h = params.gravity.w;
+  n.velocity = vec4f((n.position.xyz - n.prev.xyz) / h, 0.0);
+  nodes[i] = n;
+}
+@compute @workgroup_size(${workgroupSize})
+fn collide(@builtin(global_invocation_id) gid: vec3u) {
+  let i = gid.x;
+  if (i >= params.counts.x) { return; }
+  var n = nodes[i];
+  if (n.position.w == 0.0) { return; }
+  var p = n.position.xyz;
+  var v = n.velocity.xyz;
+  if (params.settings.w > 0.5 && p.y < params.settings.z) {
+    p.y = params.settings.z;
+    if (v.y < 0.0) { v.y = -v.y * 0.2; }
+    v.x *= 0.8; v.z *= 0.8;
+  }
+  if (params.collider.w > 0.0) {
+    let c = params.collider.xyz;
+    let d = p - c;
+    let dist = length(d);
+    if (dist < params.collider.w && dist > 1e-9) {
+      p = c + d / dist * params.collider.w;
+      let vn = dot(v, d / dist);
+      if (vn < 0.0) { v = v - (1.0 + 0.2) * vn * d / dist; }
+    }
+  }
+  n.position = vec4f(p, n.position.w);
+  n.velocity = vec4f(v, 0.0);
+  nodes[i] = n;
+}
+`;
+}
+function colorizeConstraints(constraints) {
+  const nodeColors = /* @__PURE__ */ new Map(), colors = new Int32Array(constraints.length);
+  let colorCount = 0;
+  for (let i = 0; i < constraints.length; i++) {
+    const c = constraints[i], used = /* @__PURE__ */ new Set();
+    for (const n of [c.a, c.b]) {
+      const s = nodeColors.get(n);
+      if (s) for (const k of s) used.add(k);
+    }
+    let color = 0;
+    while (used.has(color)) color++;
+    colors[i] = color;
+    colorCount = Math.max(colorCount, color + 1);
+    for (const n of [c.a, c.b]) {
+      let s = nodeColors.get(n);
+      if (!s) nodeColors.set(n, s = /* @__PURE__ */ new Set());
+      s.add(color);
+    }
+  }
+  const order = Array.from({ length: constraints.length }, (_, i) => i).sort((a, b) => colors[a] - colors[b]);
+  const ranges = [];
+  let start = 0;
+  for (let col = 0; col < colorCount; col++) {
+    let end = start;
+    while (end < order.length && colors[order[end]] === col) end++;
+    if (end > start) ranges.push({ color: col, start, count: end - start });
+    start = end;
+  }
+  return { colors, order, ranges, colorCount };
+}
+var SoftBodyGPUSolver = class {
+  constructor(backend, softBody, { workgroupSize = SOFT_GPU_WORKGROUP, label = "soft-body-xpbd", sphereCollider = null, groundY = null } = {}) {
+    if (!backend || !backend.device) throw new TypeError("SoftBodyGPUSolver: WebGPU \u30D0\u30C3\u30AF\u30A8\u30F3\u30C9\u304C\u5FC5\u8981\u3067\u3059\u3002");
+    if (!softBody || !softBody.constraints) throw new TypeError("SoftBodyGPUSolver: SoftBody \u304C\u5FC5\u8981\u3067\u3059\u3002");
+    this.backend = backend;
+    this.softBody = softBody;
+    this.workgroupSize = workgroupSize;
+    this.label = label;
+    this.sphereCollider = sphereCollider;
+    this.groundY = groundY;
+    this.nodeBuffer = null;
+    this.constraintBuffer = null;
+    this.lambdaBuffer = null;
+    this.paramsBuffer = null;
+    this.pipelines = {};
+    this.bindGroups = {};
+    this.colorized = colorizeConstraints(softBody.constraints);
+    this.stats = { dispatches: 0, colors: this.colorized.colorCount, constraints: softBody.constraints.length, nodes: softBody.nodeCount, readbacks: 0, readbackBytes: 0 };
+  }
+  async initialize() {
+    const b = this.backend, d = b.device, sb = this.softBody;
+    const n = sb.nodeCount, C = sb.constraints.length;
+    if (sb.positions.length !== n * 3) throw new MassiveEngineError2("SoftBody \u306E node \u914D\u5217\u304C\u4E0D\u6B63\u3067\u3059\u3002", "E_SOFT_BODY");
+    const nodeData = new Float32Array(n * 24);
+    for (let i = 0; i < n; i++) {
+      const o = i * 24, p = i * 3;
+      nodeData[o] = sb.positions[p];
+      nodeData[o + 1] = sb.positions[p + 1];
+      nodeData[o + 2] = sb.positions[p + 2];
+      nodeData[o + 3] = sb.invMass[i];
+      nodeData[o + 4] = sb.positions[p];
+      nodeData[o + 5] = sb.positions[p + 1];
+      nodeData[o + 6] = sb.positions[p + 2];
+      nodeData[o + 7] = sb.invMass[i];
+      nodeData[o + 12] = sb.normals[p];
+      nodeData[o + 13] = sb.normals[p + 1];
+      nodeData[o + 14] = sb.normals[p + 2];
+      nodeData[o + 16] = sb.restPositions[p];
+      nodeData[o + 17] = sb.restPositions[p + 1];
+      nodeData[o + 18] = sb.restPositions[p + 2];
+      nodeData[o + 19] = sb.invMass[i];
+    }
+    const cons = new ArrayBuffer(C * 16), cu = new Uint32Array(cons), cf = new Float32Array(cons);
+    for (let i = 0; i < C; i++) {
+      const c = sb.constraints[this.colorized.order[i]];
+      cu[i * 4] = c.a;
+      cu[i * 4 + 1] = c.b;
+      cf[i * 4 + 2] = c.restLength;
+      cf[i * 4 + 3] = this._compliance(c);
+    }
+    this.nodeBuffer = b.createBuffer({ data: nodeData, usage: ["storage", "copy-src", "copy-dst"], label: this.label + ":nodes" });
+    this.constraintBuffer = b.createBuffer({ data: new Uint8Array(cons), usage: ["storage", "copy-dst"], label: this.label + ":constraints" });
+    this.lambdaBuffer = b.createBuffer({ size: Math.max(4, C * 4), usage: ["storage", "copy-dst"], label: this.label + ":lambda" });
+    this.paramsBuffer = b.createBuffer({ size: 96, usage: ["uniform", "copy-dst"], label: this.label + ":params" });
+    const code = softBodyXPBDShader(this.workgroupSize), wg = [this.workgroupSize, 1, 1];
+    this.pipelines.predict = await b.createComputePipeline({ code, entryPoint: "predict", workgroupSize: wg, label: this.label + ":predict" });
+    this.pipelines.clearLambda = await b.createComputePipeline({ code, entryPoint: "clearLambda", workgroupSize: wg, label: this.label + ":clear" });
+    this.pipelines.solve = await b.createComputePipeline({ code, entryPoint: "solve", workgroupSize: wg, label: this.label + ":solve" });
+    this.pipelines.velocity = await b.createComputePipeline({ code, entryPoint: "velocity", workgroupSize: wg, label: this.label + ":velocity" });
+    this.pipelines.collide = await b.createComputePipeline({ code, entryPoint: "collide", workgroupSize: wg, label: this.label + ":collide" });
+    const R = (binding, resource) => ({ binding, resource });
+    this.bindGroups.predict = this.pipelines.predict.createBindGroup([R(0, this.paramsBuffer), R(1, this.nodeBuffer)]);
+    this.bindGroups.clearLambda = this.pipelines.clearLambda.createBindGroup([R(0, this.paramsBuffer), R(3, this.lambdaBuffer)]);
+    this.bindGroups.solve = this.pipelines.solve.createBindGroup([R(0, this.paramsBuffer), R(1, this.nodeBuffer), R(2, this.constraintBuffer), R(3, this.lambdaBuffer)]);
+    this.bindGroups.velocity = this.pipelines.velocity.createBindGroup([R(0, this.paramsBuffer), R(1, this.nodeBuffer)]);
+    this.bindGroups.collide = this.pipelines.collide.createBindGroup([R(0, this.paramsBuffer), R(1, this.nodeBuffer)]);
+    return this;
+  }
+  _compliance(c) {
+    const m = this.softBody.material;
+    const stiff = c.type === "bend" ? m.stiffness * 0.5 : m.stiffness;
+    return m.compliance + c.compliance + (1 - stiff) * 1e-3;
+  }
+  _writeParams(h, colorOffset = 0, colorCount = 0) {
+    const ab = new ArrayBuffer(96), f = new Float32Array(ab), u = new Uint32Array(ab);
+    f[0] = this.softBody.solver.gravity[0];
+    f[1] = this.softBody.solver.gravity[1];
+    f[2] = this.softBody.solver.gravity[2];
+    f[3] = h;
+    f[4] = this.softBody.material.damping;
+    f[5] = this.softBody.material.stiffness;
+    f[6] = this.groundY === null ? 0 : this.groundY;
+    f[7] = this.groundY === null ? 0 : 1;
+    u[8] = this.softBody.nodeCount;
+    u[9] = this.softBody.constraints.length;
+    u[10] = colorOffset;
+    u[11] = colorCount;
+    if (this.sphereCollider) {
+      f[12] = this.sphereCollider.center[0];
+      f[13] = this.sphereCollider.center[1];
+      f[14] = this.sphereCollider.center[2];
+      f[15] = this.sphereCollider.radius;
+    } else {
+      f[12] = 0;
+      f[13] = 0;
+      f[14] = 0;
+      f[15] = -1;
+    }
+    this.backend.device.queue.writeBuffer(this.paramsBuffer.handle, 0, ab);
+  }
+  /** 1 substep 分を GPU で実行する。 */
+  substep(h) {
+    const d = this.backend.device, n = this.softBody.nodeCount, C = this.softBody.constraints.length;
+    const encoder = d.createCommandEncoder({ label: this.label });
+    this._writeParams(h);
+    const wgN = Math.ceil(n / this.workgroupSize);
+    const run = (pipeline, bindGroup, count) => {
+      const pass = encoder.beginComputePass();
+      pass.setPipeline(pipeline.handle);
+      pass.setBindGroup(0, bindGroup.handle);
+      pass.dispatchWorkgroups(Math.max(1, Math.ceil(count / this.workgroupSize)), 1, 1);
+      pass.end();
+      this.stats.dispatches++;
+    };
+    run(this.pipelines.predict, this.bindGroups.predict, n);
+    run(this.pipelines.clearLambda, this.bindGroups.clearLambda, C);
+    const iterations = this.softBody.solver.iterations;
+    for (let it = 0; it < iterations; it++) for (const r of this.colorized.ranges) {
+      this._writeParams(h, r.start, r.count);
+      run(this.pipelines.solve, this.bindGroups.solve, r.count);
+    }
+    this._writeParams(h);
+    run(this.pipelines.velocity, this.bindGroups.velocity, n);
+    run(this.pipelines.collide, this.bindGroups.collide, n);
+    d.queue.submit([encoder.finish()]);
+    this.stats.nodes = n;
+    this.stats.constraints = C;
+    return this;
+  }
+  /** Node Buffer を読み戻し、SoftBody の CPU 配列と法線を更新する（Mesh 同期用）。 */
+  async readNodes() {
+    const sb = this.softBody, n = sb.nodeCount, bytes = n * SOFT_GPU_NODE_BYTES;
+    const data = await this.backend.readStorageBuffer(this.nodeBuffer, { offset: 0, size: bytes });
+    const f = new Float32Array(data.buffer, data.byteOffset, bytes / 4);
+    for (let i = 0; i < n; i++) {
+      const o = i * 24, p = i * 3;
+      sb.positions[p] = f[o];
+      sb.positions[p + 1] = f[o + 1];
+      sb.positions[p + 2] = f[o + 2];
+      sb.velocities[p] = f[o + 8];
+      sb.velocities[p + 1] = f[o + 9];
+      sb.velocities[p + 2] = f[o + 10];
+    }
+    sb._updateNormals();
+    this.stats.readbacks++;
+    this.stats.readbackBytes += bytes;
+    return sb.positions;
+  }
+  get bytes() {
+    return (this.nodeBuffer ? this.nodeBuffer.bytes : 0) + (this.constraintBuffer ? this.constraintBuffer.bytes : 0) + (this.lambdaBuffer ? this.lambdaBuffer.bytes : 0) + (this.paramsBuffer ? this.paramsBuffer.bytes : 0);
+  }
+  dispose() {
+    for (const r of [this.nodeBuffer, this.constraintBuffer, this.lambdaBuffer, this.paramsBuffer]) if (r) r.dispose();
+    for (const k of Object.keys(this.bindGroups)) if (this.bindGroups[k]) this.bindGroups[k].dispose();
+    for (const k of Object.keys(this.pipelines)) if (this.pipelines[k]) this.pipelines[k].dispose();
+    this.nodeBuffer = this.constraintBuffer = this.lambdaBuffer = this.paramsBuffer = null;
+    this.bindGroups = {};
+    this.pipelines = {};
+    return true;
+  }
+};
+
+// src/soft-body.js
+var SOFT_NODE_STRIDE = 96;
+var SOFT_NODE_FLOATS = 24;
+var SOFT_CONSTRAINT_BYTES = 16;
+var SOFT_BODY_MODES = Object.freeze(["cpu"]);
+var SoftBodyMaterial = class _SoftBodyMaterial {
+  constructor({ stiffness = 0.8, damping = 0.02, compliance = 0, density = 1, friction = 0.4, restitution = 0.1, volumePreservation = 0 } = {}) {
+    const chk = (v, name, min, max) => {
+      if (typeof v !== "number" || !Number.isFinite(v) || v < min || v > max) throw new RangeError("SoftBodyMaterial." + name + " \u306F " + min + "\u301C" + max + "\u3002");
+      return v;
+    };
+    this.stiffness = chk(stiffness, "stiffness", 0, 1);
+    this.damping = chk(damping, "damping", 0, 1);
+    this.compliance = chk(compliance, "compliance", 0, 1e6);
+    this.density = chk(density, "density", 1e-6, 1e6);
+    this.friction = chk(friction, "friction", 0, 1);
+    this.restitution = chk(restitution, "restitution", 0, 1);
+    this.volumePreservation = chk(volumePreservation, "volumePreservation", 0, 1);
+  }
+  clone() {
+    return new _SoftBodyMaterial(this);
+  }
+};
+var SoftBodyConstraint = class {
+  constructor({ a, b, restLength, type = "structural", compliance = 0 } = {}) {
+    if (!Number.isInteger(a) || !Number.isInteger(b) || a === b) throw new RangeError("SoftBodyConstraint: \u7570\u306A\u308B 2 \u3064\u306E node index \u304C\u5FC5\u8981\u3067\u3059\u3002");
+    this.a = a;
+    this.b = b;
+    this.restLength = restLength;
+    this.type = type;
+    this.compliance = compliance;
+    this.lambda = 0;
+  }
+};
+var SoftBodyNode = class {
+  constructor(body, index) {
+    this.body = body;
+    this.index = index;
+  }
+  get position() {
+    const o = this.index * SOFT_NODE_FLOATS;
+    return [this.body.positions[o], this.body.positions[o + 1], this.body.positions[o + 2]];
+  }
+  get velocity() {
+    const o = this.index * SOFT_NODE_FLOATS;
+    return [this.body.velocities[o], this.body.velocities[o + 1], this.body.velocities[o + 2]];
+  }
+  get normal() {
+    const o = this.index * SOFT_NODE_FLOATS;
+    return [this.body.normals[o], this.body.normals[o + 1], this.body.normals[o + 2]];
+  }
+  get invMass() {
+    return this.body.invMass[this.index];
+  }
+  get restPosition() {
+    const o = this.index * SOFT_NODE_FLOATS;
+    return [this.body.restPositions[o], this.body.restPositions[o + 1], this.body.restPositions[o + 2]];
+  }
+};
+var SoftBodyBuffer = class {
+  constructor(capacity) {
+    this.capacity = capacity;
+    this.data = new Float32Array(capacity * SOFT_NODE_FLOATS);
+  }
+  get bytes() {
+    return this.data.byteLength;
+  }
+};
+var SoftBodySolver = class {
+  constructor({ iterations = 8, substeps = 2, gravity = [0, -9.81, 0], fixedTimeStep = 1 / 60, maxSubSteps = 4 } = {}) {
+    this.iterations = Math.max(1, iterations | 0);
+    this.substeps = Math.max(1, substeps | 0);
+    this.gravity = Array.from(gravity);
+    this.fixed = new FixedTimestep({ fixedDt: fixedTimeStep, maxSubSteps });
+    this.stats = { iterations: this.iterations, substeps: this.substeps, constraints: 0, nodes: 0, contacts: 0, stepMs: 0, lastSubSteps: 0 };
+  }
+  get fixedTimeStep() {
+    return this.fixed.fixedDt;
+  }
+  advance(dt, stepFn) {
+    const n = this.fixed.update(dt, stepFn);
+    this.stats.lastSubSteps = n;
+    return n;
+  }
+};
+var SoftBody = class {
+  constructor(backend, { geometry, material = new SoftBodyMaterial(), iterations = 8, substeps = 2, gravity = [0, -9.81, 0], fixedTimeStep = 1 / 60, maxSubSteps = 4, colliders = [], label = "soft-body" } = {}) {
+    if (!geometry || !geometry.positions) throw new TypeError("SoftBody: Geometry \u304C\u5FC5\u8981\u3067\u3059\u3002");
+    this.backend = backend || null;
+    this.geometry = geometry;
+    this.material = material instanceof SoftBodyMaterial ? material : new SoftBodyMaterial(material);
+    this.label = label;
+    this.mode = "cpu";
+    this.effectiveMode = "cpu";
+    const n = this.nodeCount = geometry.vertexCount;
+    this.positions = Float32Array.from(geometry.positions);
+    this.prevPositions = Float32Array.from(geometry.positions);
+    this.velocities = new Float32Array(n * 3);
+    this.forces = new Float32Array(n * 3);
+    this.normals = geometry.normals ? Float32Array.from(geometry.normals) : new Float32Array(n * 3);
+    this.restPositions = Float32Array.from(geometry.positions);
+    this.invMass = new Float32Array(n).fill(1 / Math.max(1e-6, this.material.density));
+    this.pinned = new Uint8Array(n);
+    this.colliders = [];
+    for (const c of colliders) this.addCollider(c);
+    this.solver = new SoftBodySolver({ iterations, substeps, gravity, fixedTimeStep, maxSubSteps });
+    this.constraints = this._buildConstraints();
+    this.triangles = this._buildTriangles();
+    this.adjacency = this._buildAdjacency();
+    this.solver.stats.nodes = n;
+    this.solver.stats.constraints = this.constraints.length;
+    this.buffer = new SoftBodyBuffer(n);
+    this.stats = this.solver.stats;
+    this.gpuSolver = null;
+    this.requestedMode = "cpu";
+    this.effectiveMode = "cpu";
+  }
+  _buildConstraints() {
+    const idx = this.geometry.indices, pos = this.positions, edges = /* @__PURE__ */ new Map();
+    const key = (a, b) => a < b ? a * 16777216 + b : b * 16777216 + a;
+    const add2 = (a, b, type, compliance) => {
+      if (a === b) return;
+      const k = key(a, b);
+      if (edges.has(k)) {
+        const e = edges.get(k);
+        if (type === "bend") e.adj.push([a, b]);
+        return;
+      }
+      const dx = pos[a * 3] - pos[b * 3], dy = pos[a * 3 + 1] - pos[b * 3 + 1], dz = pos[a * 3 + 2] - pos[b * 3 + 2];
+      edges.set(k, { a, b, restLength: Math.hypot(dx, dy, dz), type, compliance, adj: [] });
+    };
+    if (idx) for (let t = 0; t < idx.length; t += 3) {
+      const a = idx[t], b = idx[t + 1], c = idx[t + 2];
+      add2(a, b, "structural", 0);
+      add2(b, c, "structural", 0);
+      add2(c, a, "structural", 0);
+    }
+    else for (let i = 0; i + 1 < this.nodeCount; i++) add2(i, i + 1, "structural", 0);
+    if (idx) {
+      const edgeTris = /* @__PURE__ */ new Map();
+      for (let t = 0; t < idx.length; t += 3) {
+        const tri = [idx[t], idx[t + 1], idx[t + 2]];
+        for (let k = 0; k < 3; k++) {
+          const a = tri[k], b = tri[(k + 1) % 3], c = tri[(k + 2) % 3], key2 = key(a, b);
+          if (!edgeTris.has(key2)) edgeTris.set(key2, []);
+          edgeTris.get(key2).push([c, a, b]);
+        }
+      }
+      for (const [, list] of edgeTris) if (list.length === 2) add2(list[0][0], list[1][0], "bend", 0.01);
+    }
+    const out = [];
+    for (const e of edges.values()) out.push(new SoftBodyConstraint({ a: e.a, b: e.b, restLength: e.restLength, type: e.type, compliance: e.compliance }));
+    return out;
+  }
+  _buildTriangles() {
+    const idx = this.geometry.indices;
+    if (idx) return Uint32Array.from(idx);
+    const n = this.nodeCount, t = [];
+    for (let i = 0; i + 2 < n; i += 3) t.push(i, i + 1, i + 2);
+    return Uint32Array.from(t);
+  }
+  _buildAdjacency() {
+    const n = this.nodeCount, list = Array.from({ length: n }, () => []);
+    for (let t = 0; t < this.triangles.length; t += 3) for (let k = 0; k < 3; k++) {
+      const v = this.triangles[t + k];
+      if (v < n) list[v].push(t / 3);
+    }
+    const K = Math.max(1, ...list.map((l) => l.length)), data = new Int32Array(n * K).fill(-1), count = new Uint8Array(n);
+    for (let i = 0; i < n; i++) {
+      count[i] = Math.min(K, list[i].length);
+      for (let k = 0; k < count[i]; k++) data[i * K + k] = list[i][k];
+    }
+    return { K, data, count };
+  }
+  get nodeCountValue() {
+    return this.nodeCount;
+  }
+  get constraintCount() {
+    return this.constraints.length;
+  }
+  get memoryBytes() {
+    return this.positions.byteLength + this.prevPositions.byteLength + this.velocities.byteLength + this.forces.byteLength + this.normals.byteLength + this.restPositions.byteLength + this.invMass.byteLength + this.constraints.length * SOFT_CONSTRAINT_BYTES;
+  }
+  getNode(i) {
+    if (!Number.isInteger(i) || i < 0 || i >= this.nodeCount) throw new RangeError("getNode: index \u304C\u7BC4\u56F2\u5916\u3067\u3059\u3002");
+    return new SoftBodyNode(this, i);
+  }
+  pin(indices) {
+    for (const i of indices) {
+      if (i < 0 || i >= this.nodeCount) throw new RangeError("pin: index \u304C\u7BC4\u56F2\u5916\u3067\u3059\u3002");
+      this.pinned[i] = 1;
+      this.invMass[i] = 0;
+    }
+    return this;
+  }
+  unpin(indices) {
+    for (const i of indices) {
+      this.pinned[i] = 0;
+      this.invMass[i] = 1 / Math.max(1e-6, this.material.density);
+    }
+    return this;
+  }
+  addCollider(c) {
+    const type = c.type || "sphere";
+    if (type === "sphere") this.colliders.push({ type, center: Array.from(c.center || [0, 0, 0]), radius: c.radius || 1 });
+    else if (type === "box") this.colliders.push({ type, min: Array.from(c.min || [-1, -1, -1]), max: Array.from(c.max || [1, 1, 1]) });
+    else if (type === "plane") this.colliders.push({ type, y: c.y === void 0 ? 0 : c.y });
+    else throw new RangeError("addCollider: type \u306F sphere | box | plane\u3002");
+    return this;
+  }
+  clearColliders() {
+    this.colliders.length = 0;
+    return this;
+  }
+  /** 1 substep 分の XPBD。 */
+  _substep(h) {
+    const n = this.nodeCount, pos = this.positions, prev = this.prevPositions, vel = this.velocities, g = this.solver.gravity, damp = Math.max(0, 1 - this.material.damping * h);
+    for (let i = 0; i < n; i++) {
+      const o = i * 3;
+      prev[o] = pos[o];
+      prev[o + 1] = pos[o + 1];
+      prev[o + 2] = pos[o + 2];
+      if (this.invMass[i] === 0) continue;
+      vel[o] = (vel[o] + g[0] * h) * damp;
+      vel[o + 1] = (vel[o + 1] + g[1] * h) * damp;
+      vel[o + 2] = (vel[o + 2] + g[2] * h) * damp;
+      pos[o] += vel[o] * h;
+      pos[o + 1] += vel[o + 1] * h;
+      pos[o + 2] += vel[o + 2] * h;
+    }
+    for (const c of this.constraints) c.lambda = 0;
+    const alphaBase = h * h;
+    for (let it = 0; it < this.solver.iterations; it++) {
+      for (const c of this.constraints) {
+        const ia = c.a, ib = c.b, wa = this.invMass[ia], wb = this.invMass[ib];
+        if (wa + wb === 0) continue;
+        const oa = ia * 3, ob = ib * 3;
+        let dx = pos[oa] - pos[ob], dy = pos[oa + 1] - pos[ob + 1], dz = pos[oa + 2] - pos[ob + 2];
+        const len = Math.hypot(dx, dy, dz);
+        if (len < 1e-9) continue;
+        dx /= len;
+        dy /= len;
+        dz /= len;
+        const C = len - c.restLength;
+        const stiff = c.type === "bend" ? this.material.stiffness * 0.5 : this.material.stiffness;
+        const compliance = this.material.compliance + c.compliance + (1 - stiff) * 1e-3;
+        const alpha = compliance / alphaBase;
+        const dlambda = (-C - alpha * c.lambda) / (wa + wb + alpha);
+        c.lambda += dlambda;
+        pos[oa] += dx * dlambda * wa;
+        pos[oa + 1] += dy * dlambda * wa;
+        pos[oa + 2] += dz * dlambda * wa;
+        pos[ob] -= dx * dlambda * wb;
+        pos[ob + 1] -= dy * dlambda * wb;
+        pos[ob + 2] -= dz * dlambda * wb;
+      }
+    }
+    this._collide(h);
+    for (let i = 0; i < n; i++) {
+      const o = i * 3;
+      if (this.invMass[i] === 0) {
+        vel[o] = vel[o + 1] = vel[o + 2] = 0;
+        continue;
+      }
+      vel[o] = (pos[o] - prev[o]) / h;
+      vel[o + 1] = (pos[o + 1] - prev[o + 1]) / h;
+      vel[o + 2] = (pos[o + 2] - prev[o + 2]) / h;
+    }
+    this.solver.stats.contacts = 0;
+    this._collide(h, true);
+  }
+  _collide(h, countOnly = false) {
+    const pos = this.positions, vel = this.velocities, e = this.material.restitution, mu = this.material.friction;
+    let contacts = 0;
+    for (const c of this.colliders) {
+      for (let i = 0; i < this.nodeCount; i++) {
+        if (this.invMass[i] === 0) continue;
+        const o = i * 3;
+        let nx = 0, ny = 0, nz = 0, pen = 0;
+        if (c.type === "plane") {
+          pen = c.y - pos[o + 1];
+          if (pen > 0) {
+            nx = 0;
+            ny = 1;
+            nz = 0;
+          }
+        } else if (c.type === "sphere") {
+          const dx = pos[o] - c.center[0], dy = pos[o + 1] - c.center[1], dz = pos[o + 2] - c.center[2], d = Math.hypot(dx, dy, dz);
+          if (d < c.radius && d > 1e-9) {
+            pen = c.radius - d;
+            nx = dx / d;
+            ny = dy / d;
+            nz = dz / d;
+          }
+        } else {
+          const cx = Math.max(c.min[0], Math.min(pos[o], c.max[0])), cy = Math.max(c.min[1], Math.min(pos[o + 1], c.max[1])), cz = Math.max(c.min[2], Math.min(pos[o + 2], c.max[2]));
+          const dx = pos[o] - cx, dy = pos[o + 1] - cy, dz = pos[o + 2] - cz, d = Math.hypot(dx, dy, dz);
+          if (d > 1e-9 && d < 0.05) {
+            pen = 0.05 - d;
+            nx = dx / d;
+            ny = dy / d;
+            nz = dz / d;
+          } else if (d <= 1e-9 && pos[o] >= c.min[0] && pos[o] <= c.max[0] && pos[o + 1] >= c.min[1] && pos[o + 1] <= c.max[1] && pos[o + 2] >= c.min[2] && pos[o + 2] <= c.max[2]) {
+            pen = 0.05;
+            ny = 1;
+          }
+        }
+        if (pen > 0) {
+          contacts++;
+          if (countOnly) continue;
+          pos[o] += nx * pen;
+          pos[o + 1] += ny * pen;
+          pos[o + 2] += nz * pen;
+          const vn = vel[o] * nx + vel[o + 1] * ny + vel[o + 2] * nz;
+          if (vn < 0) {
+            vel[o] -= (1 + e) * vn * nx;
+            vel[o + 1] -= (1 + e) * vn * ny;
+            vel[o + 2] -= (1 + e) * vn * nz;
+          }
+          const tx = vel[o] - (vel[o] * nx + vel[o + 1] * ny + vel[o + 2] * nz) * nx, ty = vel[o + 1] - (vel[o] * nx + vel[o + 1] * ny + vel[o + 2] * nz) * ny, tz = vel[o + 2] - (vel[o] * nx + vel[o + 1] * ny + vel[o + 2] * nz) * nz;
+          vel[o] -= tx * mu;
+          vel[o + 1] -= ty * mu;
+          vel[o + 2] -= tz * mu;
+        }
+      }
+    }
+    if (countOnly) this.solver.stats.contacts = contacts;
+  }
+  _updateNormals() {
+    const nrm = this.normals, pos = this.positions, tri = this.triangles, adj = this.adjacency;
+    nrm.fill(0);
+    for (let i = 0; i < this.nodeCount; i++) {
+      let nx = 0, ny = 0, nz = 0;
+      for (let k = 0; k < adj.count[i]; k++) {
+        const t = adj.data[i * adj.K + k] * 3;
+        const a = tri[t] * 3, b = tri[t + 1] * 3, c = tri[t + 2] * 3;
+        const ux = pos[b] - pos[a], uy = pos[b + 1] - pos[a + 1], uz = pos[b + 2] - pos[a + 2];
+        const vx = pos[c] - pos[a], vy = pos[c + 1] - pos[a + 1], vz = pos[c + 2] - pos[a + 2];
+        nx += uy * vz - uz * vy;
+        ny += uz * vx - ux * vz;
+        nz += ux * vy - uy * vx;
+      }
+      const l = Math.hypot(nx, ny, nz) || 1;
+      nrm[i * 3] = nx / l;
+      nrm[i * 3 + 1] = ny / l;
+      nrm[i * 3 + 2] = nz / l;
+    }
+  }
+  /** 固定ステップで進める。戻り値は実行した substep 数。 */
+  /** WebGPU Compute の XPBD Solver を有効化する。失敗・非対応時は effectiveMode='cpu'。 */
+  async enableGPU({ sphereCollider = null, groundY = null } = {}) {
+    this.requestedMode = "gpu";
+    if (!this.backend || !this.backend.computeSupported) {
+      this.effectiveMode = "cpu";
+      return this.effectiveMode;
+    }
+    if (!this.gpuSolver) {
+      this.gpuSolver = new SoftBodyGPUSolver(this.backend, this, { sphereCollider, groundY });
+      await this.gpuSolver.initialize();
+    }
+    this.effectiveMode = "gpu";
+    return this.effectiveMode;
+  }
+  disableGPU() {
+    this.requestedMode = "cpu";
+    this.effectiveMode = "cpu";
+    return this;
+  }
+  step(dt) {
+    if (this.gpuSolver && this.effectiveMode === "gpu") {
+      const t02 = now();
+      const n2 = this.solver.advance(dt, (h) => {
+        for (let s = 0; s < this.solver.substeps; s++) this.gpuSolver.substep(h / this.solver.substeps);
+      });
+      this.solver.stats.stepMs = now() - t02;
+      return n2;
+    }
+    const t0 = now();
+    const n = this.solver.advance(dt, (h) => {
+      for (let s = 0; s < this.solver.substeps; s++) this._substep(h / this.solver.substeps);
+      this._updateNormals();
+    });
+    this.solver.stats.stepMs = now() - t0;
+    return n;
+  }
+  /** CPU の結果を描画 Geometry へ反映する（GPU バッファ同期は未実装）。 */
+  async syncGeometryGPU() {
+    if (this.gpuSolver && this.effectiveMode === "gpu") await this.gpuSolver.readNodes();
+    return this.syncGeometry();
+  }
+  syncGeometry() {
+    this.geometry.positions.set(this.positions);
+    if (this.geometry.normals) this.geometry.normals.set(this.normals);
+    this.geometry.needsUpdate();
+    return this;
+  }
+  statsSnapshot() {
+    return { ...this.solver.stats, mode: this.mode, requestedMode: this.requestedMode, effectiveMode: this.effectiveMode, nodes: this.nodeCount, memoryBytes: this.memoryBytes + (this.gpuSolver ? this.gpuSolver.bytes : 0), colliders: this.colliders.length, gpuDispatches: this.gpuSolver ? this.gpuSolver.stats.dispatches : 0, colors: this.gpuSolver ? this.gpuSolver.stats.colors : 0 };
+  }
+  dispose() {
+    if (this.gpuSolver) {
+      this.gpuSolver.dispose();
+      this.gpuSolver = null;
+    }
+    this.constraints.length = 0;
+    this.colliders.length = 0;
+    return true;
+  }
+};
+var SoftBodyWorld = class {
+  constructor(engine) {
+    this.engine = engine;
+    this.bodies = /* @__PURE__ */ new Set();
+    this.disposed = false;
+    this.mode = "cpu";
+  }
+  get supported() {
+    return true;
+  }
+  get effectiveMode() {
+    return "cpu";
+  }
+  // ファサードは 'cpu' 固定（SoftBody は enableGPU() で 'gpu' になり得る）
+  get gpuSupported() {
+    const r = this.engine && this.engine.renderer;
+    return !!(r && r.computeSupported);
+  }
+  create(config = {}) {
+    if (this.disposed) throw new MassiveEngineError2("SoftBodyWorld \u306F\u7834\u68C4\u6E08\u307F\u3067\u3059\u3002", "E_DISPOSED");
+    const backend = this.engine && this.engine.renderer;
+    const body = new SoftBody(backend, config);
+    this.bodies.add(body);
+    return body;
+  }
+  step(dt) {
+    for (const b of this.bodies) b.step(dt);
+    return this;
+  }
+  dispose() {
+    if (this.disposed) return false;
+    this.disposed = true;
+    for (const b of this.bodies) b.dispose();
+    this.bodies.clear();
+    return true;
+  }
+};
+var SoftBodyManager = class {
+  constructor(engine) {
+    this.engine = engine;
+    this.world = new SoftBodyWorld(engine);
+    this.disposed = false;
+  }
+  get supported() {
+    return true;
+  }
+  get gpuSupported() {
+    return this.world.gpuSupported;
+  }
+  get effectiveMode() {
+    return "cpu";
+  }
+  create(config) {
+    return this.world.create(config);
+  }
+  step(dt) {
+    return this.world.step(dt);
+  }
+  dispose() {
+    if (this.disposed) return false;
+    this.disposed = true;
+    this.world.dispose();
+    return true;
+  }
+};
+
+// src/fluid-gpu.js
+var FLUID_GPU_WORKGROUP = 64;
+var FLUID_GPU_PARTICLE_BYTES = 80;
+function fluidSPHShader(workgroupSize = FLUID_GPU_WORKGROUP) {
+  return `
+struct Particle {
+  position: vec4f,   // xyz, radius
+  prev: vec4f,
+  velocity: vec4f,
+  density: vec4f,    // x=density, y=pressure, z=neighbors, w=speed
+  force: vec4f,
+};
+struct Params {
+  kernel: vec4f,     // x=h, y=h2, z=poly6K, w=spikyK
+  material: vec4f,   // x=restDensity, y=stiffness, z=viscosity, w=surfaceTension
+  gravity: vec4f,    // xyz, w=dt
+  counts: vec4u,     // x=particleCount, y=bucketCount, z=bucketCapacity, w=flags
+  grid: vec4f,       // x=cellSize, y=maxCoord, z=damping, w=maxSpeed
+  boxMin: vec4f,
+  boxMax: vec4f,
+  bounds: vec4f,     // x=groundY, y=groundEnabled, z=restitution, w=friction
+  reserved0: vec4f,
+  reserved1: vec4f,
+  reserved2: vec4f,
+  reserved3: vec4f,
+};
+@group(0) @binding(0) var<uniform> params: Params;
+@group(0) @binding(1) var<storage, read_write> particles: array<Particle>;
+@group(0) @binding(2) var<storage, read_write> cellCounts: array<atomic<u32>>;
+@group(0) @binding(3) var<storage, read_write> cellEntries: array<u32>;
+@group(0) @binding(4) var<storage, read_write> stats: array<atomic<u32>>;
+
+fn hashCell(c: vec3i) -> u32 {
+  return ((u32(c.x) * 73856093u) ^ (u32(c.y) * 19349663u) ^ (u32(c.z) * 83492791u)) % params.counts.y;
+}
+fn cellOf(p: vec3f) -> vec3i { return vec3i(floor(p / params.grid.x)); }
+fn clamped(c: vec3i) -> vec3i { let m = i32(params.grid.y); return clamp(c, vec3i(-m), vec3i(m)); }
+fn poly6(r2: f32) -> f32 { let h2 = params.kernel.y; if (r2 >= h2) { return 0.0; } let d = h2 - r2; return params.kernel.z * d * d * d; }
+fn spikyGrad(r: f32) -> f32 { if (r <= 1e-9 || r >= params.kernel.x) { return 0.0; } let d = params.kernel.x - r; return params.kernel.w * d * d / r; }
+fn viscLap(r: f32) -> f32 { if (r >= params.kernel.x) { return 0.0; } return 45.0 / (3.14159265 * pow(params.kernel.x, 6.0)) * (params.kernel.x - r); }
+
+@compute @workgroup_size(${workgroupSize})
+fn buildCells(@builtin(global_invocation_id) gid: vec3u) {
+  let i = gid.x;
+  if (i >= params.counts.x) { return; }
+  let c = clamped(cellOf(particles[i].position.xyz));
+  let h = hashCell(c);
+  let slot = atomicAdd(&cellCounts[h], 1u);
+  if (slot < params.counts.z) { cellEntries[h * params.counts.z + slot] = i; }
+  else { atomicAdd(&stats[0], 1u); }
+}
+@compute @workgroup_size(${workgroupSize})
+fn densityPressure(@builtin(global_invocation_id) gid: vec3u) {
+  let i = gid.x;
+  if (i >= params.counts.x) { return; }
+  var p = particles[i];
+  let ci = clamped(cellOf(p.position.xyz));
+  var rho = poly6(0.0);
+  var neigh = 0u;
+  for (var x = -1; x <= 1; x++) {
+    for (var y = -1; y <= 1; y++) {
+      for (var z = -1; z <= 1; z++) {
+        let h = hashCell(clamped(ci + vec3i(x, y, z)));
+        let cnt = min(atomicLoad(&cellCounts[h]), params.counts.z);
+        for (var s = 0u; s < cnt; s++) {
+          let j = cellEntries[h * params.counts.z + s];
+          if (j == i) { continue; }
+          let d = p.position.xyz - particles[j].position.xyz;
+          let r2 = dot(d, d);
+          if (r2 < params.kernel.y) { rho += poly6(r2); neigh++; }
+        }
+      }
+    }
+  }
+  p.density = vec4f(rho, max(0.0, params.material.y * (rho - params.material.x)), f32(neigh), 0.0);
+  particles[i] = p;
+  atomicAdd(&stats[1], neigh);
+  atomicMax(&stats[2], neigh);
+}
+@compute @workgroup_size(${workgroupSize})
+fn forces(@builtin(global_invocation_id) gid: vec3u) {
+  let i = gid.x;
+  if (i >= params.counts.x) { return; }
+  var p = particles[i];
+  let ci = clamped(cellOf(p.position.xyz));
+  var f = params.gravity.xyz;
+  for (var x = -1; x <= 1; x++) {
+    for (var y = -1; y <= 1; y++) {
+      for (var z = -1; z <= 1; z++) {
+        let h = hashCell(clamped(ci + vec3i(x, y, z)));
+        let cnt = min(atomicLoad(&cellCounts[h]), params.counts.z);
+        for (var s = 0u; s < cnt; s++) {
+          let j = cellEntries[h * params.counts.z + s];
+          if (j == i) { continue; }
+          let q = particles[j];
+          let d = p.position.xyz - q.position.xyz;
+          let r2 = dot(d, d);
+          if (r2 >= params.kernel.y) { continue; }
+          let r = sqrt(r2);
+          let gw = spikyGrad(r);
+          let pf = -(p.density.y + q.density.y) / (2.0 * max(1e-6, q.density.x)) * gw;
+          f += pf * d;
+          let lw = viscLap(r) * params.material.z / max(1e-6, q.density.x);
+          f += lw * (q.velocity.xyz - p.velocity.xyz);
+          let cw = poly6(r2) * params.material.w;
+          f -= cw * d;
+        }
+      }
+    }
+  }
+  let fl = length(f);
+  let maxF = 1e6;
+  if (fl > maxF) { f *= maxF / fl; }
+  p.force = vec4f(f, 0.0);
+  particles[i] = p;
+}
+@compute @workgroup_size(${workgroupSize})
+fn integrate(@builtin(global_invocation_id) gid: vec3u) {
+  let i = gid.x;
+  if (i >= params.counts.x) { return; }
+  var p = particles[i];
+  let h = params.gravity.w;
+  var v = p.velocity.xyz + p.force.xyz * h;
+  v *= max(0.0, 1.0 - params.grid.z * h);
+  let sp = length(v);
+  if (sp > params.grid.w) { v *= params.grid.w / sp; }
+  var pos = p.position.xyz + v * h;
+  let r = p.position.w;
+  // Box container
+  if ((params.counts.w & 2u) != 0u) {
+    for (var k = 0; k < 3; k++) {
+      if (pos[k] < params.boxMin[k] + r) { pos[k] = params.boxMin[k] + r; if (v[k] < 0.0) { v[k] = -v[k] * params.bounds.z; } }
+      else if (pos[k] > params.boxMax[k] - r) { pos[k] = params.boxMax[k] - r; if (v[k] > 0.0) { v[k] = -v[k] * params.bounds.z; } }
+    }
+  }
+  // Ground plane
+  if ((params.counts.w & 1u) != 0u && pos.y < params.bounds.x + r) {
+    pos.y = params.bounds.x + r;
+    if (v.y < 0.0) { v.y = -v.y * params.bounds.z; }
+    v.x *= 1.0 - params.bounds.w;
+    v.z *= 1.0 - params.bounds.w;
+  }
+  p.prev = p.position;
+  p.position = vec4f(pos, r);
+  p.velocity = vec4f(v, 0.0);
+  p.density = vec4f(p.density.x, p.density.y, p.density.z, length(v));
+  particles[i] = p;
+}
+`;
+}
+var GPUSPHFluid = class {
+  constructor(backend, fluidWorld, { workgroupSize = FLUID_GPU_WORKGROUP, bucketCount = 8192, bucketCapacity = 64, maxCoord = 512, cellSize = 0 } = {}) {
+    if (!backend || !backend.device) throw new TypeError("GPUSPHFluid: WebGPU \u30D0\u30C3\u30AF\u30A8\u30F3\u30C9\u304C\u5FC5\u8981\u3067\u3059\u3002");
+    if (!fluidWorld) throw new TypeError("GPUSPHFluid: FluidWorld \u304C\u5FC5\u8981\u3067\u3059\u3002");
+    this.backend = backend;
+    this.fluid = fluidWorld;
+    this.workgroupSize = workgroupSize;
+    this.bucketCount = bucketCount;
+    this.bucketCapacity = bucketCapacity;
+    this.maxCoord = maxCoord;
+    this.cellSize = cellSize || fluidWorld.solver.h;
+    this.particleBuffer = null;
+    this.paramsBuffer = null;
+    this.cellCounts = null;
+    this.cellEntries = null;
+    this.statsBuffer = null;
+    this.pipelines = {};
+    this.bindGroups = {};
+    this._zeroBuckets = new Uint32Array(bucketCount);
+    this._zeroStats = new Uint32Array(4);
+    this.uploadedCount = 0;
+    this.dirty = false;
+    this._uploadScratch = null;
+    this.stats = { passes: 0, particles: 0, overflowCells: 0, avgNeighbors: 0, maxNeighbors: 0, readbackBytes: 0 };
+  }
+  async initialize() {
+    const b = this.backend, f = this.fluid, n = f.count;
+    if (n < 1) throw new MassiveEngineError2("GPUSPHFluid: \u7C92\u5B50\u304C\u3042\u308A\u307E\u305B\u3093\u3002", "E_FLUID_EMPTY");
+    const data = new Float32Array(f.capacity * 20);
+    for (let i = 0; i < f.count; i++) {
+      const o = i * 20, p = i * 3;
+      data[o] = f.positions[p];
+      data[o + 1] = f.positions[p + 1];
+      data[o + 2] = f.positions[p + 2];
+      data[o + 3] = f.material.particleRadius;
+      data[o + 4] = f.positions[p];
+      data[o + 5] = f.positions[p + 1];
+      data[o + 6] = f.positions[p + 2];
+      data[o + 8] = f.velocities[p];
+      data[o + 9] = f.velocities[p + 1];
+      data[o + 10] = f.velocities[p + 2];
+    }
+    this.particleBuffer = b.createBuffer({ data, usage: ["storage", "copy-src", "copy-dst"], label: "sph-particles" });
+    this.uploadedCount = n;
+    this.dirty = false;
+    this.cellCounts = b.createBuffer({ size: this.bucketCount * 4, usage: ["storage", "copy-dst", "copy-src"], label: "sph-cells" });
+    this.cellEntries = b.createBuffer({ size: this.bucketCount * this.bucketCapacity * 4, usage: ["storage", "copy-dst", "copy-src"], label: "sph-entries" });
+    this.statsBuffer = b.createBuffer({ size: 16, usage: ["storage", "copy-dst", "copy-src"], label: "sph-stats" });
+    this.paramsBuffer = b.createBuffer({ size: 192, usage: ["uniform", "copy-dst", "copy-src"], label: "sph-params" });
+    const code = fluidSPHShader(this.workgroupSize), wg = [this.workgroupSize, 1, 1];
+    for (const entry of ["buildCells", "densityPressure", "forces", "integrate"]) this.pipelines[entry] = await b.createComputePipeline({ code, entryPoint: entry, workgroupSize: wg, label: "sph-" + entry });
+    const R = (binding, resource) => ({ binding, resource });
+    this.bindGroups.buildCells = this.pipelines.buildCells.createBindGroup([R(0, this.paramsBuffer), R(1, this.particleBuffer), R(2, this.cellCounts), R(3, this.cellEntries), R(4, this.statsBuffer)]);
+    this.bindGroups.densityPressure = this.pipelines.densityPressure.createBindGroup([R(0, this.paramsBuffer), R(1, this.particleBuffer), R(2, this.cellCounts), R(3, this.cellEntries), R(4, this.statsBuffer)]);
+    this.bindGroups.forces = this.pipelines.forces.createBindGroup([R(0, this.paramsBuffer), R(1, this.particleBuffer), R(2, this.cellCounts), R(3, this.cellEntries)]);
+    this.bindGroups.integrate = this.pipelines.integrate.createBindGroup([R(0, this.paramsBuffer), R(1, this.particleBuffer)]);
+    return this;
+  }
+  _writeParams(h) {
+    const f = this.fluid, m = f.material, s = f.solver, ab = new ArrayBuffer(192), fv = new Float32Array(ab), uv = new Uint32Array(ab);
+    const H = s.h;
+    fv[0] = H;
+    fv[1] = H * H;
+    fv[2] = 315 / (64 * Math.PI * Math.pow(H, 9));
+    fv[3] = -45 / (Math.PI * Math.pow(H, 6));
+    fv[4] = m.restDensity;
+    fv[5] = m.pressure;
+    fv[6] = m.viscosity;
+    fv[7] = m.surfaceTension;
+    fv[8] = f.field.gravity[0];
+    fv[9] = f.field.gravity[1];
+    fv[10] = f.field.gravity[2];
+    fv[11] = h;
+    uv[12] = f.count;
+    uv[13] = this.bucketCount;
+    uv[14] = this.bucketCapacity;
+    uv[15] = (f.groundEnabled ? 1 : 0) | (f.boxEnabled ? 2 : 0);
+    fv[16] = this.cellSize;
+    fv[17] = this.maxCoord;
+    fv[18] = m.damping;
+    fv[19] = 5e3;
+    fv[20] = f.boxMin[0];
+    fv[21] = f.boxMin[1];
+    fv[22] = f.boxMin[2];
+    fv[23] = 0;
+    fv[24] = f.boxMax[0];
+    fv[25] = f.boxMax[1];
+    fv[26] = f.boxMax[2];
+    fv[27] = 0;
+    const boxB = f.boundaries.find((b) => b.type === "box"), planeB = f.boundaries.find((b) => b.type === "plane");
+    const bound = f.boxEnabled && boxB || f.groundEnabled && planeB || null;
+    fv[28] = f.groundY;
+    fv[29] = f.groundEnabled ? 1 : 0;
+    fv[30] = bound ? bound.restitution : 0;
+    fv[31] = bound ? bound.friction : 0;
+    this.backend.device.queue.writeBuffer(this.paramsBuffer.handle, 0, ab);
+  }
+  /** 粒子状態を GPU バッファへ（再）アップロードする。粒子の追加・削除・clear 後に必要。 */
+  upload() {
+    const f = this.fluid, n = f.count;
+    if (!this.particleBuffer) throw new MassiveEngineError2("GPUSPHFluid: initialize() \u304C\u5148\u306B\u5FC5\u8981\u3067\u3059\u3002", "E_FLUID_NOT_INITIALIZED");
+    if (n < 0 || n > f.capacity) throw new MassiveEngineError2("GPUSPHFluid.upload: \u7C92\u5B50\u6570\u304C\u5BB9\u91CF\u5916\u3067\u3059\u3002", "E_FLUID_CAPACITY");
+    if (n < 1) {
+      this.uploadedCount = 0;
+      this.dirty = false;
+      return 0;
+    }
+    const floats = f.capacity * 20;
+    if (!this._uploadScratch || this._uploadScratch.length !== floats) this._uploadScratch = new Float32Array(floats);
+    const data = this._uploadScratch;
+    data.fill(0);
+    for (let i = 0; i < n; i++) {
+      const o = i * 20, p = i * 3;
+      data[o] = f.positions[p];
+      data[o + 1] = f.positions[p + 1];
+      data[o + 2] = f.positions[p + 2];
+      data[o + 3] = f.material.particleRadius;
+      data[o + 4] = f.positions[p];
+      data[o + 5] = f.positions[p + 1];
+      data[o + 6] = f.positions[p + 2];
+      data[o + 8] = f.velocities[p];
+      data[o + 9] = f.velocities[p + 1];
+      data[o + 10] = f.velocities[p + 2];
+    }
+    this.backend.device.queue.writeBuffer(this.particleBuffer.handle, 0, data);
+    this.uploadedCount = n;
+    this.dirty = false;
+    return n;
+  }
+  /** 粒子配列が変わったことを記録する（次の stepAsync で再アップロード）。 */
+  markDirty() {
+    this.dirty = true;
+    return this;
+  }
+  /** CPU 側の粒子数・内容と GPU バッファの同期を保証する。 */
+  ensureUploaded() {
+    if (this.dirty || this.uploadedCount !== this.fluid.count) return this.upload();
+    return this.uploadedCount;
+  }
+  /**
+   * substep を GPU で実行する。
+   * passes を渡すとその Pass だけを実行する（E2E・切り分け用）。省略時は全 Pass。
+   * Pass 名: 'buildCells' | 'densityPressure' | 'forces' | 'integrate'
+   */
+  step(h, passes = null) {
+    const d = this.backend.device, n = this.fluid.count;
+    const names = passes || ["buildCells", "densityPressure", "forces", "integrate"];
+    this._writeParams(h);
+    if (names.includes("buildCells")) {
+      d.queue.writeBuffer(this.cellCounts.handle, 0, this._zeroBuckets);
+      d.queue.writeBuffer(this.statsBuffer.handle, 0, this._zeroStats);
+    }
+    const encoder = d.createCommandEncoder({ label: "sph-step" });
+    const run = (name, count) => {
+      const pass = encoder.beginComputePass();
+      pass.setPipeline(this.pipelines[name].handle);
+      pass.setBindGroup(0, this.bindGroups[name].handle);
+      pass.dispatchWorkgroups(Math.max(1, Math.ceil(count / this.workgroupSize)), 1, 1);
+      pass.end();
+      this.stats.passes++;
+    };
+    for (const name of names) run(name, n);
+    d.queue.submit([encoder.finish()]);
+    this.stats.particles = n;
+    return this;
+  }
+  /** 開発用: 中間 Buffer を読み戻して原因を切り分ける（通常ループでは使わない）。 */
+  async readDiagnostics() {
+    const pb = new Uint32Array((await this.backend.readStorageBuffer(this.paramsBuffer, { offset: 0, size: 128 })).buffer);
+    const pf = new Float32Array(pb.buffer);
+    const cb = new Uint32Array((await this.backend.readStorageBuffer(this.cellCounts, { offset: 0, size: this.bucketCount * 4 })).buffer);
+    let sum = 0, max = 0, nonZero = 0;
+    for (const v of cb) {
+      sum += v;
+      if (v > max) max = v;
+      if (v > 0) nonZero++;
+    }
+    const stats = await this.readStats();
+    return { h: pf[0], h2: pf[1], poly6K: pf[2], particleCount: pb[12], bucketCount: pb[13], bucketCapacity: pb[14], cellSum: sum, cellMax: max, nonZeroCells: nonZero, stats };
+  }
+  async readStats() {
+    const u = new Uint32Array((await this.backend.readStorageBuffer(this.statsBuffer, { offset: 0, size: 16 })).buffer);
+    this.stats.overflowCells = u[0];
+    this.stats.avgNeighbors = this.stats.particles ? u[1] / this.stats.particles : 0;
+    this.stats.maxNeighbors = u[2];
+    return { overflowCells: u[0], avgNeighbors: this.stats.avgNeighbors, maxNeighbors: u[2] };
+  }
+  /** 粒子状態を CPU へ読み戻す（描画・統計用。シミュレーションループの最���化は未実装）。 */
+  async readback() {
+    const f = this.fluid, n = f.count;
+    const data = await this.backend.readStorageBuffer(this.particleBuffer, { offset: 0, size: n * FLUID_GPU_PARTICLE_BYTES });
+    const v = new Float32Array(data.buffer, data.byteOffset, n * 20);
+    for (let i = 0; i < n; i++) {
+      const o = i * 20, p = i * 3;
+      f.buffer.positions[p] = v[o];
+      f.buffer.positions[p + 1] = v[o + 1];
+      f.buffer.positions[p + 2] = v[o + 2];
+      f.buffer.velocities[p] = v[o + 8];
+      f.buffer.velocities[p + 1] = v[o + 9];
+      f.buffer.velocities[p + 2] = v[o + 10];
+      f.buffer.densities[i] = v[o + 12];
+      f.buffer.pressures[i] = v[o + 13];
+      f.buffer.neighborCounts[i] = v[o + 14];
+    }
+    this.stats.readbackBytes += data.byteLength;
+    return data.byteLength;
+  }
+  get bytes() {
+    return (this.particleBuffer ? this.particleBuffer.bytes : 0) + (this.cellCounts ? this.cellCounts.bytes : 0) + (this.cellEntries ? this.cellEntries.bytes : 0) + (this.statsBuffer ? this.statsBuffer.bytes : 0) + (this.paramsBuffer ? this.paramsBuffer.bytes : 0);
+  }
+  dispose() {
+    for (const r of [this.particleBuffer, this.cellCounts, this.cellEntries, this.statsBuffer, this.paramsBuffer]) if (r) r.dispose();
+    for (const k of Object.keys(this.bindGroups)) if (this.bindGroups[k]) this.bindGroups[k].dispose();
+    for (const k of Object.keys(this.pipelines)) if (this.pipelines[k]) this.pipelines[k].dispose();
+    this.particleBuffer = this.cellCounts = this.cellEntries = this.statsBuffer = this.paramsBuffer = null;
+    this.bindGroups = {};
+    this.pipelines = {};
+    this.uploadedCount = 0;
+    this.dirty = false;
+    this._uploadScratch = null;
+    return true;
+  }
+};
+
+// src/fluid.js
+var FLUID_MODES = Object.freeze(["cpu"]);
+var FLUID_DEFAULTS = Object.freeze({
+  maxParticles: 4096,
+  smoothingRadius: 0.25,
+  particleRadius: 0.1,
+  iterations: 1,
+  substeps: 2,
+  fixedTimeStep: 1 / 60,
+  maxSubSteps: 4,
+  gravity: [0, -9.81, 0],
+  maxNeighbors: 64
+});
+var FluidMaterial = class _FluidMaterial {
+  constructor({ density = 1e3, restDensity = 1e3, viscosity = 0.08, pressure = 120, surfaceTension = 0.02, particleRadius = 0.1, stiffness = 1, damping = 0.01, temperature = 20 } = {}) {
+    const chk = (v, n, min, max) => {
+      if (typeof v !== "number" || !Number.isFinite(v) || v < min || v > max) throw new RangeError("FluidMaterial." + n + " \u306F " + min + "\u301C" + max + "\u3002");
+      return v;
+    };
+    this.density = chk(density, "density", 1e-6, 1e9);
+    this.restDensity = chk(restDensity, "restDensity", 1e-6, 1e9);
+    this.viscosity = chk(viscosity, "viscosity", 0, 1e6);
+    this.pressure = chk(pressure, "pressure", 0, 1e9);
+    this.surfaceTension = chk(surfaceTension, "surfaceTension", 0, 1e6);
+    this.particleRadius = chk(particleRadius, "particleRadius", 1e-4, 1e3);
+    this.stiffness = chk(stiffness, "stiffness", 0, 1e6);
+    this.damping = chk(damping, "damping", 0, 1);
+    this.temperature = temperature;
+  }
+  clone() {
+    return new _FluidMaterial(this);
+  }
+};
+var FluidParticle = class {
+  constructor(world, index) {
+    this.world = world;
+    this.index = index;
+  }
+  get position() {
+    const o = this.index * 3;
+    return [this.world.positions[o], this.world.positions[o + 1], this.world.positions[o + 2]];
+  }
+  get velocity() {
+    const o = this.index * 3;
+    return [this.world.velocities[o], this.world.velocities[o + 1], this.world.velocities[o + 2]];
+  }
+  get density() {
+    return this.world.densities[this.index];
+  }
+  get pressure() {
+    return this.world.pressures[this.index];
+  }
+  get neighbors() {
+    return this.world.neighborCounts[this.index];
+  }
+  get alive() {
+    return this.index < this.world.count;
+  }
+};
+var FluidGrid = class {
+  constructor(cellSize = 0.25) {
+    this.cellSize = cellSize;
+    this.cells = /* @__PURE__ */ new Map();
+    this.count = 0;
+    this.queryCount = 0;
+  }
+  // ハッシュ衝突による重複・誤近傍を避けるため、座標の nested Map で厳密に管理する。
+  build(positions, count) {
+    this.cells.clear();
+    this.count = count;
+    this._cellCount = 0;
+    const inv = 1 / this.cellSize;
+    for (let i = 0; i < count; i++) {
+      const o = i * 3, x = Math.floor(positions[o] * inv), y = Math.floor(positions[o + 1] * inv), z = Math.floor(positions[o + 2] * inv);
+      let mx = this.cells.get(x);
+      if (!mx) this.cells.set(x, mx = /* @__PURE__ */ new Map());
+      let my = mx.get(y);
+      if (!my) mx.set(y, my = /* @__PURE__ */ new Map());
+      let a = my.get(z);
+      if (!a) {
+        my.set(z, a = []);
+        this._cellCount++;
+      }
+      a.push(i);
+    }
+    return this;
+  }
+  _cell(x, y, z) {
+    const mx = this.cells.get(x);
+    if (!mx) return void 0;
+    const my = mx.get(y);
+    return my ? my.get(z) : void 0;
+  }
+  /** i の近傍（自分以外）を out に書き込み、件数を返す。 */
+  query(i, positions, maxNeighbors, out) {
+    const inv = 1 / this.cellSize, o = i * 3, cx = Math.floor(positions[o] * inv), cy = Math.floor(positions[o + 1] * inv), cz = Math.floor(positions[o + 2] * inv);
+    let n = 0;
+    for (let x = cx - 1; x <= cx + 1; x++) for (let y = cy - 1; y <= cy + 1; y++) for (let z = cz - 1; z <= cz + 1; z++) {
+      const a = this._cell(x, y, z);
+      if (!a) continue;
+      for (const j of a) {
+        if (j === i) continue;
+        if (n >= maxNeighbors) {
+          this.queryCount++;
+          return n;
+        }
+        out[n++] = j;
+      }
+    }
+    this.queryCount++;
+    return n;
+  }
+  get cellCount() {
+    return this._cellCount || 0;
+  }
+};
+var FluidBoundary = class {
+  constructor({ type = "plane", y = 0, min = [-1, -1, -1], max = [1, 1, 1], center = [0, 0, 0], radius = 1, restitution = 0, friction = 0.2 } = {}) {
+    if (!["plane", "box", "sphere"].includes(type)) throw new RangeError("FluidBoundary: type \u306F 'plane' | 'box' | 'sphere'\u3002");
+    this.type = type;
+    this.y = y;
+    this.min = Array.from(min);
+    this.max = Array.from(max);
+    this.center = Array.from(center);
+    this.radius = radius;
+    this.restitution = restitution;
+    this.friction = friction;
+  }
+};
+var FluidCollider = class extends FluidBoundary {
+  constructor(o = {}) {
+    super(o);
+    this.kind = o.kind || "static";
+  }
+};
+var FluidEmitter = class {
+  constructor({ position = [0, 0, 0], rate = 100, velocity = [0, 0, 0], radius = 0.2, max = 4096, enabled = true } = {}) {
+    this.position = Array.from(position);
+    this.rate = rate;
+    this.velocity = Array.from(velocity);
+    this.radius = radius;
+    this.max = max;
+    this.enabled = enabled;
+    this.acc = 0;
+    this.emitted = 0;
+  }
+};
+var FluidField = class {
+  constructor({ gravity = [0, -9.81, 0], wind = [0, 0, 0], damping = 0 } = {}) {
+    this.gravity = Array.from(gravity);
+    this.wind = Array.from(wind);
+    this.damping = damping;
+  }
+};
+var FluidBuffer = class {
+  constructor(capacity) {
+    this.capacity = capacity;
+    this.positions = new Float32Array(capacity * 3);
+    this.velocities = new Float32Array(capacity * 3);
+    this.forces = new Float32Array(capacity * 3);
+    this.densities = new Float32Array(capacity);
+    this.pressures = new Float32Array(capacity);
+    this.neighborCounts = new Uint16Array(capacity);
+  }
+  get bytes() {
+    return this.positions.byteLength + this.velocities.byteLength + this.forces.byteLength + this.densities.byteLength + this.pressures.byteLength + this.neighborCounts.byteLength;
+  }
+};
+var FluidSolver = class {
+  constructor({ material = new FluidMaterial(), smoothingRadius = 0.25, maxNeighbors = 64, iterations = 1, substeps = 2, fixedTimeStep = 1 / 60, maxSubSteps = 4 } = {}) {
+    this.material = material instanceof FluidMaterial ? material : new FluidMaterial(material);
+    this.h = smoothingRadius;
+    this.maxNeighbors = maxNeighbors;
+    this.iterations = Math.max(1, iterations | 0);
+    this.substeps = Math.max(1, substeps | 0);
+    this.fixed = new FixedTimestep({ fixedDt: fixedTimeStep, maxSubSteps });
+    this.grid = new FluidGrid(this.h);
+    this._nb = new Int32Array(maxNeighbors);
+    this.stats = { densityMs: 0, pressureMs: 0, neighborMs: 0, integrateMs: 0, totalMs: 0, avgDensity: 0, avgSpeed: 0, avgNeighbors: 0, substeps: 0, steps: 0 };
+  }
+  get fixedTimeStep() {
+    return this.fixed.fixedDt;
+  }
+  _kernelPoly6(r2) {
+    const h2 = this.h * this.h;
+    return r2 < h2 ? 315 / (64 * Math.PI * Math.pow(this.h, 9)) * Math.pow(h2 - r2, 3) : 0;
+  }
+  _kernelSpikyGrad(dist) {
+    return dist > 1e-9 && dist < this.h ? -45 / (Math.PI * Math.pow(this.h, 6)) * Math.pow(this.h - dist, 2) / dist : 0;
+  }
+  _kernelViscLap(dist) {
+    return dist < this.h ? 45 / (Math.PI * Math.pow(this.h, 6)) * (this.h - dist) : 0;
+  }
+  /** 1 substep。particles: FluidBuffer。boundaries: FluidBoundary[]。 */
+  substep(particles, count, h, boundaries, field) {
+    const m = this.material, pos = particles.positions, vel = particles.velocities, frc = particles.forces, den = particles.densities, pre = particles.pressures, nb = this._nb;
+    let t = now();
+    this.grid.cellSize = this.h;
+    this.grid.build(pos, count);
+    this.stats.neighborMs = now() - t;
+    t = now();
+    for (let i = 0; i < count; i++) {
+      const oi = i * 3;
+      let rho = 0;
+      const n = this.grid.query(i, pos, this.maxNeighbors, nb);
+      particles.neighborCounts[i] = n;
+      for (let k = 0; k < n; k++) {
+        const j = nb[k], oj = j * 3;
+        const dx = pos[oi] - pos[oj], dy = pos[oi + 1] - pos[oj + 1], dz = pos[oi + 2] - pos[oj + 2];
+        rho += this._kernelPoly6(dx * dx + dy * dy + dz * dz);
+      }
+      rho += this._kernelPoly6(0);
+      den[i] = Math.min(1e9, Math.max(1e-6, rho));
+    }
+    let sumD = 0, sumN = 0;
+    for (let i = 0; i < count; i++) {
+      sumD += den[i];
+      sumN += particles.neighborCounts[i];
+    }
+    this.stats.avgDensity = count ? sumD / count : 0;
+    this.stats.avgNeighbors = count ? sumN / count : 0;
+    this.stats.densityMs = now() - t;
+    t = now();
+    const maxP = m.pressure * 100;
+    for (let i = 0; i < count; i++) {
+      pre[i] = Math.min(maxP, Math.max(0, m.pressure * (den[i] - m.restDensity)));
+    }
+    this.stats.pressureMs = now() - t;
+    t = now();
+    for (let i = 0; i < count; i++) {
+      const oi = i * 3;
+      let fx = 0, fy = 0, fz = 0;
+      const n = particles.neighborCounts[i];
+      for (let k = 0; k < n; k++) {
+        const j = nb[k], oj = j * 3;
+        const dx = pos[oi] - pos[oj], dy = pos[oi + 1] - pos[oj + 1], dz = pos[oi + 2] - pos[oj + 2];
+        const r2 = dx * dx + dy * dy + dz * dz, r = Math.sqrt(r2);
+        const gw = this._kernelSpikyGrad(r);
+        const pf = -(pre[i] + pre[j]) / (2 * Math.max(1e-6, den[j])) * gw;
+        fx += pf * dx;
+        fy += pf * dy;
+        fz += pf * dz;
+        const lw = this._kernelViscLap(r) * m.viscosity / Math.max(1e-6, den[j]);
+        fx += lw * (vel[oj] - vel[oi]);
+        fy += lw * (vel[oj + 1] - vel[oi + 1]);
+        fz += lw * (vel[oj + 2] - vel[oi + 2]);
+        const cw = this._kernelPoly6(r2) * m.surfaceTension;
+        fx -= cw * dx;
+        fy -= cw * dy;
+        fz -= cw * dz;
+      }
+      if (field) {
+        fx += field.gravity[0] + field.wind[0];
+        fy += field.gravity[1] + field.wind[1];
+        fz += field.gravity[2] + field.wind[2];
+      }
+      const l = Math.hypot(fx, fy, fz), maxF = 1e6;
+      if (l > maxF) {
+        fx *= maxF / l;
+        fy *= maxF / l;
+        fz *= maxF / l;
+      }
+      frc[oi] = fx;
+      frc[oi + 1] = fy;
+      frc[oi + 2] = fz;
+    }
+    this.stats.integrateMs = now() - t;
+    t = now();
+    const damp = Math.max(0, 1 - m.damping * h), maxV = 1e4;
+    for (let i = 0; i < count; i++) {
+      const oi = i * 3;
+      let vx = (vel[oi] + frc[oi] * h) * damp, vy = (vel[oi + 1] + frc[oi + 1] * h) * damp, vz = (vel[oi + 2] + frc[oi + 2] * h) * damp;
+      const sp2 = Math.hypot(vx, vy, vz);
+      if (sp2 > maxV) {
+        const k = maxV / sp2;
+        vx *= k;
+        vy *= k;
+        vz *= k;
+      }
+      let px = pos[oi] + vx * h, py = pos[oi + 1] + vy * h, pz = pos[oi + 2] + vz * h;
+      for (const b of boundaries) {
+        if (b.type === "plane") {
+          if (py < b.y) {
+            py = b.y;
+            if (vy < 0) vy = -vy * b.restitution;
+            vx *= 1 - b.friction;
+            vz *= 1 - b.friction;
+          }
+        } else if (b.type === "box") {
+          if (px < b.min[0]) {
+            px = b.min[0];
+            if (vx < 0) vx = -vx * b.restitution;
+          } else if (px > b.max[0]) {
+            px = b.max[0];
+            if (vx > 0) vx = -vx * b.restitution;
+          }
+          if (py < b.min[1]) {
+            py = b.min[1];
+            if (vy < 0) vy = -vy * b.restitution;
+          } else if (py > b.max[1]) {
+            py = b.max[1];
+            if (vy > 0) vy = -vy * b.restitution;
+          }
+          if (pz < b.min[2]) {
+            pz = b.min[2];
+            if (vz < 0) vz = -vz * b.restitution;
+          } else if (pz > b.max[2]) {
+            pz = b.max[2];
+            if (vz > 0) vz = -vz * b.restitution;
+          }
+        } else {
+          const dx = px - b.center[0], dy = py - b.center[1], dz = pz - b.center[2], d = Math.hypot(dx, dy, dz);
+          if (d < b.radius && d > 1e-9) {
+            const k = b.radius / d;
+            px = b.center[0] + dx * k;
+            py = b.center[1] + dy * k;
+            pz = b.center[2] + dz * k;
+            const vn = (vx * dx + vy * dy + vz * dz) / d;
+            if (vn < 0) {
+              vx -= (1 + b.restitution) * vn * dx / d;
+              vy -= (1 + b.restitution) * vn * dy / d;
+              vz -= (1 + b.restitution) * vn * dz / d;
+            }
+          }
+        }
+      }
+      pos[oi] = px;
+      pos[oi + 1] = py;
+      pos[oi + 2] = pz;
+      vel[oi] = vx;
+      vel[oi + 1] = vy;
+      vel[oi + 2] = vz;
+      if (!Number.isFinite(px + py + pz + vx + vy + vz)) {
+        pos[oi] = pos[oi + 1] = pos[oi + 2] = 0;
+        vel[oi] = vel[oi + 1] = vel[oi + 2] = 0;
+      }
+    }
+    let sp = 0;
+    for (let i = 0; i < count; i++) sp += Math.hypot(vel[i * 3], vel[i * 3 + 1], vel[i * 3 + 2]);
+    this.stats.avgSpeed = count ? sp / count : 0;
+    this.stats.integrateMs += now() - t;
+    this.stats.steps++;
+  }
+  /** 固定ステップで進める。 */
+  advance(dt, particles, count, boundaries, field) {
+    const t0 = now();
+    const n = this.fixed.update(dt, (h) => {
+      for (let s = 0; s < this.substeps; s++) this.substep(particles, count, h / this.substeps, boundaries, field);
+    });
+    this.stats.substeps = n;
+    this.stats.totalMs = now() - t0;
+    return n;
+  }
+};
+var FluidRendererBridge = class {
+  constructor(instancedMesh = null, scale = 1) {
+    this.instancedMesh = instancedMesh;
+    this.scale = scale;
+    this.updated = 0;
+  }
+  bind(instancedMesh) {
+    this.instancedMesh = instancedMesh;
+    return this;
+  }
+  sync(world) {
+    if (!this.instancedMesh) return 0;
+    const im = this.instancedMesh, n = Math.min(world.count, im.capacity), s = this.scale;
+    for (let i = 0; i < n; i++) {
+      const o = i * 3;
+      im.setPositionAt(i, world.positions[o], world.positions[o + 1], world.positions[o + 2]);
+      im.setMatrixAt(i, [s, 0, 0, 0, 0, s, 0, 0, 0, 0, s, 0, world.positions[o], world.positions[o + 1], world.positions[o + 2], 1]);
+    }
+    im.markInstancesDirty(0, Math.max(1, n));
+    this.updated = n;
+    return n;
+  }
+};
+var FluidWorld = class {
+  constructor(engine, { maxParticles = FLUID_DEFAULTS.maxParticles, material = {}, smoothingRadius = FLUID_DEFAULTS.smoothingRadius, iterations = 1, substeps = 2, fixedTimeStep = 1 / 60, maxSubSteps = 4, gravity = [0, -9.81, 0], maxNeighbors = 64, field = null } = {}) {
+    this.engine = engine;
+    this.backend = engine ? engine.renderer : null;
+    this.capacity = maxParticles;
+    this.count = 0;
+    this.material = new FluidMaterial(material);
+    this.buffer = new FluidBuffer(maxParticles);
+    this.solver = new FluidSolver({ material: this.material, smoothingRadius, iterations, substeps, fixedTimeStep, maxSubSteps, maxNeighbors });
+    this.field = field || new FluidField({ gravity });
+    this.boundaries = [];
+    this.emitters = [];
+    this.colliders = [];
+    this.bridge = new FluidRendererBridge();
+    this.mode = "cpu";
+    this.requestedMode = "cpu";
+    this.effectiveMode = "cpu";
+    this.gpuSolver = null;
+    this.gpuFallbackReason = null;
+    this.groundY = 0;
+    this.groundEnabled = false;
+    this.boxMin = [-1, -1, -1];
+    this.boxMax = [1, 1, 1];
+    this.boxEnabled = false;
+    this.simTime = 0;
+    this.stats = this.solver.stats;
+  }
+  get positions() {
+    return this.buffer.positions;
+  }
+  get velocities() {
+    return this.buffer.velocities;
+  }
+  get densities() {
+    return this.buffer.densities;
+  }
+  get pressures() {
+    return this.buffer.pressures;
+  }
+  get neighborCounts() {
+    return this.buffer.neighborCounts;
+  }
+  get memoryBytes() {
+    return this.buffer.bytes;
+  }
+  addBoundary(b) {
+    const bb = b instanceof FluidBoundary ? b : new FluidBoundary(b);
+    this.boundaries.push(bb);
+    if (bb.type === "plane") {
+      this.groundY = bb.y;
+      this.groundEnabled = true;
+    } else if (bb.type === "box") {
+      this.boxMin = bb.min.slice();
+      this.boxMax = bb.max.slice();
+      this.boxEnabled = true;
+    }
+    return this;
+  }
+  addCollider(c) {
+    this.colliders.push(c instanceof FluidCollider ? c : new FluidCollider(c));
+    this.boundaries.push(this.colliders[this.colliders.length - 1]);
+    return this;
+  }
+  addEmitter(e) {
+    this.emitters.push(e instanceof FluidEmitter ? e : new FluidEmitter(e));
+    return this;
+  }
+  addParticle({ position = [0, 0, 0], velocity = [0, 0, 0] } = {}) {
+    if (this.count >= this.capacity) return -1;
+    const i = this.count++, o = i * 3;
+    this.buffer.positions[o] = position[0];
+    this.buffer.positions[o + 1] = position[1];
+    this.buffer.positions[o + 2] = position[2];
+    this.buffer.velocities[o] = velocity[0];
+    this.buffer.velocities[o + 1] = velocity[1];
+    this.buffer.velocities[o + 2] = velocity[2];
+    if (this.gpuSolver) this.gpuSolver.markDirty();
+    return i;
+  }
+  /** swap-remove。 */
+  removeParticle(i) {
+    if (!Number.isInteger(i) || i < 0 || i >= this.count) throw new RangeError("removeParticle: index \u304C\u7BC4\u56F2\u5916\u3067\u3059\u3002");
+    const last = --this.count;
+    if (i !== last) {
+      for (let k = 0; k < 3; k++) {
+        this.buffer.positions[i * 3 + k] = this.buffer.positions[last * 3 + k];
+        this.buffer.velocities[i * 3 + k] = this.buffer.velocities[last * 3 + k];
+      }
+      this.buffer.densities[i] = this.buffer.densities[last];
+      this.buffer.pressures[i] = this.buffer.pressures[last];
+      this.buffer.neighborCounts[i] = this.buffer.neighborCounts[last];
+    }
+    if (this.gpuSolver) this.gpuSolver.markDirty();
+    return last;
+  }
+  clearParticles() {
+    this.count = 0;
+    if (this.gpuSolver) this.gpuSolver.markDirty();
+    return this;
+  }
+  getParticle(i) {
+    return new FluidParticle(this, i);
+  }
+  _emit(dt) {
+    for (const em of this.emitters) {
+      if (!em.enabled) continue;
+      em.acc += em.rate * dt;
+      let n = Math.floor(em.acc);
+      em.acc -= n;
+      for (let k = 0; k < n && this.count < this.capacity && em.emitted < em.max; k++) {
+        const a = Math.random() * 6.283185, r = Math.random() * em.radius;
+        this.addParticle({ position: [em.position[0] + Math.cos(a) * r, em.position[1] + (Math.random() - 0.5) * em.radius, em.position[2] + Math.sin(a) * r], velocity: em.velocity.slice() });
+        em.emitted++;
+      }
+    }
+  }
+  step(dt) {
+    this._emit(dt);
+    const n = this.solver.advance(dt, this.buffer, this.count, this.boundaries, this.field);
+    this.simTime += n * this.solver.fixedTimeStep;
+    return n;
+  }
+  syncInstances(instancedMesh) {
+    if (instancedMesh) this.bridge.bind(instancedMesh);
+    return this.bridge.sync(this);
+  }
+  /** WebGPU Compute の SPH Solver を有効化する。非対応なら effectiveMode='cpu'。 */
+  async enableGPU(options = {}) {
+    this.requestedMode = "gpu";
+    if (!this.backend || !this.backend.computeSupported || !this.count) {
+      this.effectiveMode = "cpu";
+      this.gpuFallbackReason = !this.backend || !this.backend.computeSupported ? "Compute unsupported" : "no particles";
+      return this.effectiveMode;
+    }
+    if (this.gpuSolver) this.gpuSolver.dispose();
+    this.gpuSolver = new GPUSPHFluid(this.backend, this, options);
+    await this.gpuSolver.initialize();
+    this.effectiveMode = "gpu";
+    this.gpuFallbackReason = null;
+    return this.effectiveMode;
+  }
+  disableGPU() {
+    if (this.gpuSolver) {
+      this.gpuSolver.dispose();
+      this.gpuSolver = null;
+    }
+    this.requestedMode = "cpu";
+    this.effectiveMode = "cpu";
+    return this;
+  }
+  /** GPU モードでは GPU で SPH を回して readback（描画・統計用）。オーバーフロー時は CPU で再実行。 */
+  async stepAsync(dt) {
+    if (!this.gpuSolver || this.effectiveMode !== "gpu" || !this.count) return this.step(dt);
+    this.gpuSolver.ensureUploaded();
+    const beforePos = this.positions.slice(), beforeVel = this.velocities.slice();
+    let steps = 0;
+    steps = this.solver.fixed.update(dt, (h) => {
+      for (let s = 0; s < this.solver.substeps; s++) this.gpuSolver.step(h / this.solver.substeps);
+    });
+    const gs = await this.gpuSolver.readStats();
+    if (gs.overflowCells > 0) {
+      this.positions.set(beforePos);
+      this.velocities.set(beforeVel);
+      this.gpuFallbackReason = "neighbor bucket overflow";
+      this.effectiveMode = "cpu";
+      this.stats.overflowFallback = true;
+      for (let k = 0; k < steps * this.solver.substeps; k++) this.solver.substep(this.solver.fixedTimeStep / this.solver.substeps, this.buffer, this.count, this.boundaries, this.field);
+      return steps;
+    }
+    await this.gpuSolver.readback();
+    this.simTime += steps * this.solver.fixedTimeStep;
+    return steps;
+  }
+  statsSnapshot() {
+    const s = this.solver.stats;
+    return { particles: this.count, capacity: this.capacity, mode: this.mode, requestedMode: this.requestedMode, effectiveMode: this.effectiveMode, gpuFallbackReason: this.gpuFallbackReason, gpuPasses: this.gpuSolver ? this.gpuSolver.stats.passes : 0, gpuOverflowCells: this.gpuSolver ? this.gpuSolver.stats.overflowCells : 0, gpuMaxNeighbors: this.gpuSolver ? this.gpuSolver.stats.maxNeighbors : 0, gpuBytes: this.gpuSolver ? this.gpuSolver.bytes : 0, avgDensity: s.avgDensity, avgSpeed: s.avgSpeed, avgNeighbors: s.avgNeighbors, densityMs: s.densityMs, pressureMs: s.pressureMs, neighborMs: s.neighborMs, integrateMs: s.integrateMs, totalMs: s.totalMs, substeps: s.substeps, cells: this.solver.grid.cellCount, memoryBytes: this.memoryBytes, simTime: this.simTime };
+  }
+  dispose() {
+    if (this.gpuSolver) {
+      this.gpuSolver.dispose();
+      this.gpuSolver = null;
+    }
+    this.boundaries.length = 0;
+    this.emitters.length = 0;
+    this.colliders.length = 0;
+    this.count = 0;
+    return true;
+  }
+};
+var FluidSimulationManager = class {
+  constructor(engine) {
+    this.engine = engine;
+    this.worlds = /* @__PURE__ */ new Set();
+    this.disposed = false;
+  }
+  get supported() {
+    return true;
+  }
+  get gpuSupported() {
+    const r = this.engine && this.engine.renderer;
+    return !!(r && r.computeSupported);
+  }
+  get effectiveMode() {
+    return "cpu";
+  }
+  // ファサードは 'cpu' 固定（FluidWorld は enableGPU() で 'gpu' になり得る）
+  create(config = {}) {
+    if (this.disposed) throw new MassiveEngineError2("FluidSimulationManager \u306F\u7834\u68C4\u6E08\u307F\u3067\u3059\u3002", "E_DISPOSED");
+    const w = new FluidWorld(this.engine, config);
+    this.worlds.add(w);
+    return w;
+  }
+  step(dt) {
+    for (const w of this.worlds) w.step(dt);
+    return this;
+  }
+  dispose() {
+    if (this.disposed) return false;
+    this.disposed = true;
+    for (const w of this.worlds) w.dispose();
+    this.worlds.clear();
+    return true;
+  }
+};
+
+// src/physics-integration.js
+var PHYSICS_SYSTEMS = Object.freeze(["rigid", "softBody", "particle", "fluid"]);
+var SIMULATION_MODES = Object.freeze(["auto", "gpu", "cpu"]);
+var PHYSICS_PIPELINE_STAGES = Object.freeze([
+  "input-collection",
+  "force-application",
+  "broad-phase",
+  "narrow-phase",
+  "collision-resolution",
+  "rigid-body",
+  "soft-body",
+  "particle-interaction",
+  "fluid",
+  "transform-synchronization",
+  "event-dispatch",
+  "render-synchronization"
+]);
+var PhysicsBackendManager = class {
+  constructor(engine) {
+    this.engine = engine;
+    this._modes = new Map(PHYSICS_SYSTEMS.map((s) => [s, "auto"]));
+    this._enabled = new Map(PHYSICS_SYSTEMS.map((s) => [s, true]));
+  }
+  get renderer() {
+    return this.engine && this.engine.renderer;
+  }
+  get backendName() {
+    const e = this.engine;
+    return e && e.backendName ? e.backendName : this.renderer && this.renderer.backendName || "unknown";
+  }
+  get computeSupported() {
+    const r = this.renderer;
+    return !!(r && r.computeSupported);
+  }
+  setMode(system, mode) {
+    if (!PHYSICS_SYSTEMS.includes(system)) throw new RangeError("PhysicsBackendManager.setMode: \u672A\u77E5\u306E system " + system + "\u3002");
+    if (!SIMULATION_MODES.includes(mode)) throw new RangeError("PhysicsBackendManager.setMode: \u672A\u77E5\u306E mode " + mode + "\u3002");
+    this._modes.set(system, mode);
+    return this;
+  }
+  getMode(system) {
+    return this._modes.get(system);
+  }
+  setEnabled(system, enabled) {
+    if (!PHYSICS_SYSTEMS.includes(system)) throw new RangeError("setEnabled: \u672A\u77E5\u306E system " + system);
+    this._enabled.set(system, !!enabled);
+    return this;
+  }
+  isEnabled(system) {
+    return !!this._enabled.get(system);
+  }
+  /** 実際の実行方式。未対応を gpu と偽らない。 */
+  capabilitiesFor(system) {
+    if (!PHYSICS_SYSTEMS.includes(system)) throw new RangeError("capabilitiesFor: \u672A\u77E5\u306E system " + system);
+    const req = this._modes.get(system), gpu = this.computeSupported;
+    let effective, reason = null;
+    if (!this._enabled.get(system)) {
+      effective = "disabled";
+      reason = "system disabled";
+    } else if (system === "rigid") {
+      effective = gpu ? req === "cpu" ? "cpu" : "gpu" : "cpu";
+      if (!gpu) reason = "Compute unsupported: CPU mirror";
+    } else if (system === "particle") {
+      effective = gpu ? "gpu" : "unsupported";
+      if (!gpu) reason = "Compute unsupported";
+    } else if (system === "softBody" || system === "fluid") {
+      effective = "cpu";
+      reason = gpu ? "CPU facade: GPU solver is opt-in per object via enableGPU()" : "Compute unsupported: CPU fallback";
+    } else effective = "cpu";
+    return { system, requested: req, effective, gpu: effective === "gpu", cpu: effective === "cpu" || effective === "disabled", enabled: this._enabled.get(system), reason };
+  }
+  describe() {
+    const systems = {};
+    for (const s of PHYSICS_SYSTEMS) systems[s] = this.capabilitiesFor(s);
+    return { backend: this.backendName, compute: this.computeSupported, systems };
+  }
+};
+var PhysicsScheduler = class {
+  constructor({ fixedTimeStep = 1 / 60, maxSubSteps = 4, maxDelta = 0.1, timeScale = 1 } = {}) {
+    this.fixed = new FixedTimestep({ fixedDt: fixedTimeStep, maxSubSteps, maxFrameDt: maxDelta, timeScale });
+    this.tick = 0;
+    this.lastSubSteps = 0;
+  }
+  get fixedTimeStep() {
+    return this.fixed.fixedDt;
+  }
+  get paused() {
+    return this.fixed.paused;
+  }
+  get simTime() {
+    return this.tick * this.fixed.fixedDt;
+  }
+  get alpha() {
+    return this.fixed.alpha;
+  }
+  pause() {
+    this.fixed.pause();
+    return this;
+  }
+  resume() {
+    this.fixed.resume();
+    return this;
+  }
+  reset() {
+    this.fixed.reset();
+    this.tick = 0;
+    this.lastSubSteps = 0;
+    return this;
+  }
+  setTimeScale(v) {
+    this.fixed.setTimeScale(v);
+    return this;
+  }
+  advance(dt, stepFn) {
+    this.lastSubSteps = this.fixed.update(dt, (h) => {
+      stepFn(h);
+      this.tick++;
+    });
+    return this.lastSubSteps;
+  }
+};
+var PhysicsPipeline = class {
+  constructor(stages = PHYSICS_PIPELINE_STAGES) {
+    this.order = Array.from(stages);
+    this.handlers = /* @__PURE__ */ new Map();
+    this.timings = {};
+    this.totalMs = 0;
+    this.runs = 0;
+  }
+  register(stage, fn) {
+    if (!this.order.includes(stage)) throw new RangeError("PhysicsPipeline.register: \u672A\u77E5\u306E stage " + stage);
+    if (typeof fn !== "function") throw new TypeError("handler \u306F\u95A2\u6570\u304C\u5FC5\u8981\u3067\u3059\u3002");
+    this.handlers.set(stage, fn);
+    return this;
+  }
+  clear() {
+    this.handlers.clear();
+    return this;
+  }
+  run(context) {
+    const t0 = now();
+    for (const stage of this.order) {
+      const fn = this.handlers.get(stage);
+      if (!fn) {
+        this.timings[stage] = 0;
+        continue;
+      }
+      const t = now();
+      fn(context);
+      this.timings[stage] = now() - t;
+    }
+    this.totalMs = now() - t0;
+    this.runs++;
+    return this;
+  }
+  async runAsync(context) {
+    const t0 = now();
+    for (const stage of this.order) {
+      const fn = this.handlers.get(stage);
+      if (!fn) {
+        this.timings[stage] = 0;
+        continue;
+      }
+      const t = now();
+      await fn(context);
+      this.timings[stage] = now() - t;
+    }
+    this.totalMs = now() - t0;
+    this.runs++;
+    return this;
+  }
+};
+var PhysicsResourceManager = class {
+  constructor() {
+    this.providers = /* @__PURE__ */ new Map();
+    this.snapshotData = null;
+  }
+  register(name, provider) {
+    if (typeof provider !== "function") throw new TypeError("provider \u306F\u95A2\u6570\u304C\u5FC5\u8981\u3067\u3059\u3002");
+    this.providers.set(name, provider);
+    return this;
+  }
+  unregister(name) {
+    return this.providers.delete(name);
+  }
+  snapshot() {
+    const systems = {};
+    let totalBytes = 0, totalCount = 0;
+    for (const [name, fn] of this.providers) {
+      let r;
+      try {
+        r = fn();
+      } catch (_) {
+        r = null;
+      }
+      const bytes = r && typeof r === "object" ? r.bytes || 0 : typeof r === "number" ? r : 0;
+      const count = r && typeof r === "object" ? r.count || 0 : 0;
+      systems[name] = { bytes, count };
+      totalBytes += bytes;
+      totalCount += count;
+    }
+    this.snapshotData = { systems, totalBytes, totalCount };
+    return this.snapshotData;
+  }
+  dispose() {
+    this.providers.clear();
+    this.snapshotData = null;
+    return true;
+  }
+};
+var PhysicsDebugRenderer = class {
+  constructor() {
+    this.enabled = false;
+    this.contacts = [];
+    this.nodes = [];
+    this.particles = [];
+    this.lines = [];
+  }
+  setEnabled(v) {
+    this.enabled = !!v;
+    return this;
+  }
+  pushContact(c) {
+    if (this.enabled) this.contacts.push(c);
+  }
+  pushNode(n) {
+    if (this.enabled) this.nodes.push(n);
+  }
+  pushParticle(pp) {
+    if (this.enabled) this.particles.push(pp);
+  }
+  pushLine(a, b, color = null) {
+    if (this.enabled) this.lines.push({ a: Array.from(a), b: Array.from(b), color });
+  }
+  clear() {
+    this.contacts.length = 0;
+    this.nodes.length = 0;
+    this.particles.length = 0;
+    this.lines.length = 0;
+    return this;
+  }
+  snapshot() {
+    return { enabled: this.enabled, counts: { contacts: this.contacts.length, nodes: this.nodes.length, particles: this.particles.length, lines: this.lines.length }, contacts: this.contacts.slice(0, 256), nodes: this.nodes.slice(0, 256), particles: this.particles.slice(0, 256), lines: this.lines.slice(0, 256) };
+  }
+};
+var PhysicsSimulation = class {
+  constructor(engine, { fixedTimeStep = 1 / 60, maxSubSteps = 4, maxDelta = 0.1 } = {}) {
+    if (!engine) throw new TypeError("PhysicsSimulation: Engine \u304C\u5FC5\u8981\u3067\u3059\u3002");
+    this.engine = engine;
+    this.backends = new PhysicsBackendManager(engine);
+    this.scheduler = new PhysicsScheduler({ fixedTimeStep, maxSubSteps, maxDelta });
+    this.pipeline = new PhysicsPipeline();
+    this.resources = new PhysicsResourceManager();
+    this.debug = new PhysicsDebugRenderer();
+    this.systems = new Map(PHYSICS_SYSTEMS.map((s) => [s, /* @__PURE__ */ new Set()]));
+    this.events = [];
+    this.disposed = false;
+    this._registerDefaultStages();
+  }
+  _registerDefaultStages() {
+    const p = this.pipeline;
+    p.register("input-collection", (ctx) => {
+      ctx.frame = { events: [] };
+    });
+    p.register("force-application", () => {
+    });
+    p.register("broad-phase", () => {
+    });
+    p.register("narrow-phase", () => {
+    });
+    p.register("collision-resolution", (ctx) => {
+      let contacts = 0;
+      for (const w of this.systems.get("rigid")) if (w.collisionSolver && w.collisionSolver.stats) contacts += w.collisionSolver.stats.contacts || 0;
+      ctx.contacts = contacts;
+    });
+    p.register("rigid-body", (ctx, h = ctx.dt) => {
+      const list = Array.from(this.systems.get("rigid")).filter((w) => w && this.backends.isEnabled("rigid"));
+      if (!ctx.asyncRigid) {
+        for (const w of list) if (w.step) w.step(h);
+        return;
+      }
+      return (async () => {
+        for (const w of list) {
+          if (w.stepAsync) await w.stepAsync(h);
+          else if (w.step) w.step(h);
+        }
+      })();
+    });
+    p.register("soft-body", (ctx, h = ctx.dt) => {
+      for (const b of this.systems.get("softBody")) if (this.backends.isEnabled("softBody") && b && b.step) b.step(h);
+    });
+    p.register("particle-interaction", (ctx, h = ctx.dt) => {
+      for (const s of this.systems.get("particle")) if (this.backends.isEnabled("particle") && s && s.update) s.update(h);
+    });
+    p.register("fluid", (ctx, h = ctx.dt) => {
+      const list = Array.from(this.systems.get("fluid")).filter((f) => this.backends.isEnabled("fluid"));
+      if (!ctx.async) {
+        for (const f of list) if (f && f.step) f.step(h);
+        return;
+      }
+      return (async () => {
+        for (const f of list) {
+          if (f.stepAsync) await f.stepAsync(h);
+          else if (f.step) f.step(h);
+        }
+      })();
+    });
+    p.register("transform-synchronization", (ctx) => {
+      const list = Array.from(this.systems.get("softBody"));
+      if (!ctx.async) {
+        for (const b of list) if (b.syncGeometry) b.syncGeometry();
+        return;
+      }
+      return (async () => {
+        for (const b of list) {
+          if (b.syncGeometryGPU) await b.syncGeometryGPU();
+          else if (b.syncGeometry) b.syncGeometry();
+        }
+      })();
+    });
+    p.register("event-dispatch", (ctx) => {
+      const evs = [];
+      for (const w of this.systems.get("rigid")) if (w.collisionEvents && w.collisionEvents.length) evs.push(...w.collisionEvents.map((e) => ({ ...e, source: "rigid" })));
+      this.events = evs;
+      ctx.events = evs;
+    });
+    p.register("render-synchronization", () => {
+    });
+  }
+  attach(system, object) {
+    if (!PHYSICS_SYSTEMS.includes(system)) throw new RangeError("PhysicsSimulation.attach: \u672A\u77E5\u306E system " + system + "\u3002");
+    if (!object) throw new TypeError("attach: object \u304C\u5FC5\u8981\u3067\u3059\u3002");
+    this.systems.get(system).add(object);
+    if (system === "rigid") this.resources.register("rigid:" + this.systems.get("rigid").size, () => ({ bytes: object.stats ? object.stats.bufferBytes || 0 : 0, count: object.bodyCount || 0 }));
+    if (system === "softBody") this.resources.register("soft:" + this.systems.get("softBody").size, () => ({ bytes: object.memoryBytes || 0, count: object.nodeCount || 0 }));
+    if (system === "particle") this.resources.register("particle:" + this.systems.get("particle").size, () => ({ bytes: object.bufferBytes || 0, count: object.capacity || 0 }));
+    if (system === "fluid") this.resources.register("fluid:" + this.systems.get("fluid").size, () => ({ bytes: object.memoryBytes || 0, count: object.count || 0 }));
+    return this;
+  }
+  detach(system, object) {
+    return this.systems.get(system) ? this.systems.get(system).delete(object) : false;
+  }
+  setMode(mode) {
+    if (!SIMULATION_MODES.includes(mode)) throw new RangeError("PhysicsSimulation.setMode: \u672A\u77E5\u306E mode " + mode);
+    for (const s of PHYSICS_SYSTEMS) this.backends.setMode(s, mode);
+    const e = this.engine;
+    if (e.culling) e.culling.setMode(mode === "cpu" ? "cpu" : "gpu");
+    if (e.gpuDriven) e.gpuDriven.setMode(mode === "cpu" ? "cpu" : mode === "gpu" ? "gpu" : "auto");
+    if (e.meshlets) e.meshlets.setMode(mode === "cpu" ? "cpu" : mode === "gpu" ? "gpu" : "auto");
+    if (e.skinning) e.skinning.defaultMode = mode === "cpu" ? "cpu" : mode === "gpu" ? "gpu" : "auto";
+    return this;
+  }
+  setEnabled(system, enabled) {
+    this.backends.setEnabled(system, enabled);
+    return this;
+  }
+  step(dt) {
+    this._assert();
+    return this.scheduler.advance(dt, (h) => this.pipeline.run({ dt: h, sim: this }));
+  }
+  /** GPU Hybrid（Rigid の stepAsync / readback）を含む非同期ステップ。 */
+  async stepAsync(dt) {
+    this._assert();
+    const f = this.scheduler.fixed;
+    if (f.paused || !(dt > 0) || !isFinite(dt)) return 0;
+    f.acc += Math.min(dt, f.maxFrameDt) * f.timeScale;
+    let n = 0;
+    while (f.acc >= f.fixedDt && n < f.maxSubSteps) {
+      await this.pipeline.runAsync({ dt: f.fixedDt, sim: this, async: true, asyncRigid: true });
+      f.acc -= f.fixedDt;
+      n++;
+      this.scheduler.tick++;
+    }
+    if (f.acc >= f.fixedDt) {
+      f.droppedTime += f.acc - f.acc % f.fixedDt;
+      f.acc %= f.fixedDt;
+    }
+    this.scheduler.lastSubSteps = n;
+    return n;
+  }
+  stats() {
+    let rigidBodies = 0, softNodes = 0, particleCount = 0, fluidCount = 0, contacts = 0;
+    for (const w of this.systems.get("rigid")) {
+      rigidBodies += w.activeBodyCount || 0;
+      contacts += w.collisionSolver && w.collisionSolver.stats ? w.collisionSolver.stats.contacts || 0 : 0;
+    }
+    for (const b of this.systems.get("softBody")) softNodes += b.nodeCount || 0;
+    for (const s of this.systems.get("particle")) particleCount += s.capacity || 0;
+    for (const f of this.systems.get("fluid")) fluidCount += f.count || 0;
+    return {
+      activeBodies: rigidBodies,
+      softBodyNodes: softNodes,
+      particleCount,
+      fluidParticleCount: fluidCount,
+      contactCount: contacts,
+      collisionPairs: 0,
+      backends: this.backends.describe(),
+      tick: this.scheduler.tick,
+      simulationTime: this.scheduler.simTime,
+      pipelineMs: this.pipeline.totalMs,
+      pipelineTimings: { ...this.pipeline.timings },
+      resources: this.resources.snapshot(),
+      debug: this.debug.snapshot(),
+      events: this.events.length
+    };
+  }
+  _assert() {
+    if (this.disposed) throw new MassiveEngineError2("PhysicsSimulation \u306F\u7834\u68C4\u6E08\u307F\u3067\u3059\u3002", "E_DISPOSED");
+  }
+  dispose() {
+    if (this.disposed) return false;
+    this.disposed = true;
+    for (const set of this.systems.values()) set.clear();
+    this.pipeline.clear();
+    this.resources.dispose();
+    this.debug.clear();
+    this.events = [];
+    return true;
+  }
+};
+
 // src/engine.js
 var VERSION = "3.0.0";
 var LIVE = /* @__PURE__ */ new WeakMap();
@@ -15329,7 +28408,7 @@ var Engine = class extends Emitter {
     const canvas = o.canvas;
     if (!canvas || typeof canvas.getContext !== "function" || String(canvas.tagName).toLowerCase() !== "canvas") throw new TypeError("MassiveEngine requires options.canvas to be an HTML canvas element.");
     const prior = LIVE.get(canvas);
-    if (prior && !prior.disposed) throw new MassiveEngineError("\u3053\u306E\u30AD\u30E3\u30F3\u30D0\u30B9\u306F\u5225\u306E MassiveEngine \u30A4\u30F3\u30B9\u30BF\u30F3\u30B9\u304C\u4F7F\u7528\u4E2D\u3067\u3059\u3002\u5148\u306B dispose() \u3059\u308B\u304B\u3001\u5225\u306E\u30AD\u30E3\u30F3\u30D0\u30B9\u3092\u4F7F\u3063\u3066\u304F\u3060\u3055\u3044\u3002", "E_CANVAS_IN_USE");
+    if (prior && !prior.disposed) throw new MassiveEngineError2("\u3053\u306E\u30AD\u30E3\u30F3\u30D0\u30B9\u306F\u5225\u306E MassiveEngine \u30A4\u30F3\u30B9\u30BF\u30F3\u30B9\u304C\u4F7F\u7528\u4E2D\u3067\u3059\u3002\u5148\u306B dispose() \u3059\u308B\u304B\u3001\u5225\u306E\u30AD\u30E3\u30F3\u30D0\u30B9\u3092\u4F7F\u3063\u3066\u304F\u3060\u3055\u3044\u3002", "E_CANVAS_IN_USE");
     this.canvas = canvas;
     this.disposed = false;
     this.running = false;
@@ -15337,12 +28416,23 @@ var Engine = class extends Emitter {
     this._resumeAfterHidden = false;
     this._resumeAfterLost = false;
     this.postProcessing = new PostProcessPipeline(o.postProcessing || {});
+    this.hdr = !!o.hdr;
     this._errorHandler = (e, src) => this._reportError(e, src);
     this._onStats = typeof o.onStats === "function" ? o.onStats : null;
     if (typeof o.onError === "function") this.on("error", o.onError);
-    this.backendManager = new BackendManager({ canvas, options: { antialias: o.antialias !== false, powerPreference: o.powerPreference, preserveDrawingBuffer: !!o.preserveDrawingBuffer, gpu: o.gpu }, preference: o.backendPreference || null });
+    this.backendManager = new BackendManager({ canvas, options: { antialias: o.antialias !== false, powerPreference: o.powerPreference, preserveDrawingBuffer: !!o.preserveDrawingBuffer, gpu: o.gpu, requiredFeatures: o.requiredFeatures || null, requiredLimits: o.requiredLimits || null }, preference: o.backendPreference || null });
     this.backendManager.on("fallback", (e) => this.emit("warning", { message: e.reason + " " + e.used + " \u306B\u30D5\u30A9\u30FC\u30EB\u30D0\u30C3\u30AF\u3057\u307E\u3057\u305F\u3002", requested: e.requested, used: e.used }));
     this.renderer = this.backendManager.create({ backend: o.backend || "auto", allowFallback: !!o.allowBackendFallback, preference: o.backendPreference || null });
+    this.particles = new ParticleManager(this);
+    this.culling = new CullingManager(this);
+    this.skinning = new SkinningManager(this);
+    this.meshlets = new MeshletManager(this);
+    this.gpuDriven = new GPUDrivenManager(this);
+    this.advanced = new AdvancedRenderingManager(this);
+    this.gpuPhysics = new GPUPhysicsManager(this);
+    this.softBodies = new SoftBodyManager(this);
+    this.fluids = new FluidSimulationManager(this);
+    this.physicsSimulation = new PhysicsSimulation(this);
     LIVE.set(canvas, this);
     this.gl = this.renderer.gl || null;
     this._initPromise = null;
@@ -15456,7 +28546,7 @@ var Engine = class extends Emitter {
       this._halt();
       this.renderer.handleContextLost();
       this.emit("contextlost", {});
-      this.emit("error", new MassiveEngineError("WebGL \u30B3\u30F3\u30C6\u30AD\u30B9\u30C8\u304C\u5931\u308F\u308C\u307E\u3057\u305F\u3002\u5FA9\u5E30\u3059\u308B\u3068\u81EA\u52D5\u3067\u518D\u958B\u3057\u307E\u3059\u3002", "E_CONTEXT_LOST"));
+      this.emit("error", new MassiveEngineError2("WebGL \u30B3\u30F3\u30C6\u30AD\u30B9\u30C8\u304C\u5931\u308F\u308C\u307E\u3057\u305F\u3002\u5FA9\u5E30\u3059\u308B\u3068\u81EA\u52D5\u3067\u518D\u958B\u3057\u307E\u3059\u3002", "E_CONTEXT_LOST"));
     };
     h.restored = () => {
       try {
@@ -15595,7 +28685,7 @@ var Engine = class extends Emitter {
     if (!this.emit("error", err) && typeof console !== "undefined") console.error("MassiveEngine error" + (source ? " [" + source + "]" : "") + ":", err);
   }
   _assertAlive() {
-    if (this.disposed) throw new MassiveEngineError("MassiveEngine \u30A4\u30F3\u30B9\u30BF\u30F3\u30B9\u306F\u7834\u68C4\u6E08\u307F\u3067\u3059\u3002", "E_DISPOSED");
+    if (this.disposed) throw new MassiveEngineError2("MassiveEngine \u30A4\u30F3\u30B9\u30BF\u30F3\u30B9\u306F\u7834\u68C4\u6E08\u307F\u3067\u3059\u3002", "E_DISPOSED");
   }
   /* ---------------- ライフサイクル ---------------- */
   get isRunning() {
@@ -15607,7 +28697,7 @@ var Engine = class extends Emitter {
       this._startWhenReady = true;
       return this;
     }
-    if (this._contextLost) throw new MassiveEngineError("WebGL \u30B3\u30F3\u30C6\u30AD\u30B9\u30C8\u304C\u5229\u7528\u3067\u304D\u307E\u305B\u3093\u3002\u5FA9\u5E30\u3092\u5F85\u3064\u304B\u3001dispose() \u3057\u3066\u518D\u4F5C\u6210\u3057\u3066\u304F\u3060\u3055\u3044\u3002", "E_CONTEXT_LOST");
+    if (this._contextLost) throw new MassiveEngineError2("WebGL \u30B3\u30F3\u30C6\u30AD\u30B9\u30C8\u304C\u5229\u7528\u3067\u304D\u307E\u305B\u3093\u3002\u5FA9\u5E30\u3092\u5F85\u3064\u304B\u3001dispose() \u3057\u3066\u518D\u4F5C\u6210\u3057\u3066\u304F\u3060\u3055\u3044\u3002", "E_CONTEXT_LOST");
     if (this.running) return this;
     if (this._pauseWhenHidden && typeof document !== "undefined" && document.hidden) {
       this._resumeAfterHidden = true;
@@ -15677,6 +28767,46 @@ var Engine = class extends Emitter {
     this.emit("dispose", {});
     this._unbind();
     if (this.controls) this.controls.dispose();
+    if (this.physicsSimulation) {
+      this.physicsSimulation.dispose();
+      this.physicsSimulation = null;
+    }
+    if (this.fluids) {
+      this.fluids.dispose();
+      this.fluids = null;
+    }
+    if (this.softBodies) {
+      this.softBodies.dispose();
+      this.softBodies = null;
+    }
+    if (this.gpuPhysics) {
+      this.gpuPhysics.dispose();
+      this.gpuPhysics = null;
+    }
+    if (this.advanced) {
+      this.advanced.dispose();
+      this.advanced = null;
+    }
+    if (this.gpuDriven) {
+      this.gpuDriven.dispose();
+      this.gpuDriven = null;
+    }
+    if (this.meshlets) {
+      this.meshlets.dispose();
+      this.meshlets = null;
+    }
+    if (this.skinning) {
+      this.skinning.dispose();
+      this.skinning = null;
+    }
+    if (this.culling) {
+      this.culling.dispose();
+      this.culling = null;
+    }
+    if (this.particles) {
+      this.particles.dispose();
+      this.particles = null;
+    }
     if (this.particleField) this.particleField.dispose();
     if (this.physics) this.physics.dispose ? this.physics.dispose() : 0;
     this.physics = null;
@@ -15849,11 +28979,11 @@ var Engine = class extends Emitter {
     return this.quality.shadows && s.shadow > 0 && this.renderer.shadowSupported;
   }
   _renderFrame() {
-    if (this._pendingBackend) throw new MassiveEngineError("WebGPU \u30D0\u30C3\u30AF\u30A8\u30F3\u30C9\u306E\u521D\u671F\u5316\u304C\u5B8C\u4E86\u3057\u3066\u3044\u307E\u305B\u3093\u3002await engine.initializeAsync() \u3092\u5148\u306B\u547C\u3093\u3067\u304F\u3060\u3055\u3044\u3002", "E_BACKEND_NOT_READY");
+    if (this._pendingBackend) throw new MassiveEngineError2("WebGPU \u30D0\u30C3\u30AF\u30A8\u30F3\u30C9\u306E\u521D\u671F\u5316\u304C\u5B8C\u4E86\u3057\u3066\u3044\u307E\u305B\u3093\u3002await engine.initializeAsync() \u3092\u5148\u306B\u547C\u3093\u3067\u304F\u3060\u3055\u3044\u3002", "E_BACKEND_NOT_READY");
     this.resize();
     this.emit("beforeRender", {});
     const st = ADAPTIVE_STEPS[this.adaptive.enabled ? this.adaptive.level : 0];
-    const ctx = { time: this._time, shadows: this._shadowsOn(), shadowMapSize: Math.max(256, Math.round(this.quality.shadowMapSize * (st.shadow || 1))), lodBias: this.quality.lodBias * st.lod, shadowCenter: this.controls ? Array.from(this.controls.target) : null, postProcessing: this.postProcessing };
+    const ctx = { time: this._time, shadows: this._shadowsOn(), shadowMapSize: Math.max(256, Math.round(this.quality.shadowMapSize * (st.shadow || 1))), lodBias: this.quality.lodBias * st.lod, shadowCenter: this.controls ? Array.from(this.controls.target) : null, postProcessing: this.postProcessing, hdr: this.hdr };
     this.renderer.render(this.scene, this.camera, ctx);
     this.emit("afterRender", {});
   }
@@ -15873,7 +29003,7 @@ var Engine = class extends Emitter {
   }
   /** 描画して RGBA ピクセルを返す（検証・サムネイル用）。WebGPU では captureAsync() を使う。 */
   capture() {
-    if (this.backendName === "webgpu") throw new MassiveEngineError("WebGPU \u306E\u8AAD\u307F\u623B\u3057\u306F\u975E\u540C\u671F\u3067\u3059\u3002captureAsync() \u3092\u4F7F\u3063\u3066\u304F\u3060\u3055\u3044\u3002", "E_BACKEND_UNSUPPORTED");
+    if (this.backendName === "webgpu") throw new MassiveEngineError2("WebGPU \u306E\u8AAD\u307F\u623B\u3057\u306F\u975E\u540C\u671F\u3067\u3059\u3002captureAsync() \u3092\u4F7F\u3063\u3066\u304F\u3060\u3055\u3044\u3002", "E_BACKEND_UNSUPPORTED");
     this.renderOnce();
     return this.renderer.readPixels();
   }
@@ -15927,6 +29057,10 @@ var Engine = class extends Emitter {
   /** バックエンドの能力レポート（limits / extensions / core・enhanced・optional の分類）。 */
   get capabilities() {
     return this.backendManager ? this.backendManager.capabilities : null;
+  }
+  /** GPU Compute（ComputePipeline / StorageBuffer）をこのバックエンドで実行できるか。WebGL2 は false。 */
+  get isComputeSupported() {
+    return !!(this.renderer && this.renderer.computeSupported);
   }
   /* ---------------- 統計 ---------------- */
   _publishStats() {
@@ -16005,6 +29139,12 @@ var Engine = class extends Emitter {
   }
   setBackground(c) {
     parseColor(c, this.scene.background);
+    return this;
+  }
+  /** P3: IBL 用の環境マップを設定する（null で解除）。 */
+  setEnvironment(env) {
+    this._assertAlive();
+    this.scene.environment = env || null;
     return this;
   }
   addDefaultLights() {
@@ -16188,7 +29328,7 @@ var Engine = class extends Emitter {
           this._jobBudget = o[k];
           break;
         case "physics":
-          if (!this.physics) throw new MassiveEngineError("\u7269\u7406\u304C\u6709\u52B9\u3067\u306F\u3042\u308A\u307E\u305B\u3093\u3002enablePhysics() \u3092\u5148\u306B\u547C\u3093\u3067\u304F\u3060\u3055\u3044\u3002", "E_NO_PHYSICS");
+          if (!this.physics) throw new MassiveEngineError2("\u7269\u7406\u304C\u6709\u52B9\u3067\u306F\u3042\u308A\u307E\u305B\u3093\u3002enablePhysics() \u3092\u5148\u306B\u547C\u3093\u3067\u304F\u3060\u3055\u3044\u3002", "E_NO_PHYSICS");
           this.physics.setOptions(o[k]);
           break;
         default:
@@ -16201,7 +29341,7 @@ var Engine = class extends Emitter {
   /** 物理ワールドを有効化。{worker:true} で Web Worker 上で実行（Worker 非対応ならメインスレッドへフォールバック）。 */
   enablePhysics(options = {}, { worker = false } = {}) {
     this._assertAlive();
-    if (this.physics) throw new MassiveEngineError("\u7269\u7406\u306F\u65E2\u306B\u6709\u52B9\u3067\u3059\u3002disablePhysics() \u3092\u5148\u306B\u547C\u3093\u3067\u304F\u3060\u3055\u3044\u3002", "E_PHYSICS_EXISTS");
+    if (this.physics) throw new MassiveEngineError2("\u7269\u7406\u306F\u65E2\u306B\u6709\u52B9\u3067\u3059\u3002disablePhysics() \u3092\u5148\u306B\u547C\u3093\u3067\u304F\u3060\u3055\u3044\u3002", "E_PHYSICS_EXISTS");
     const useWorker = worker || options.worker;
     const o = Object.assign({}, options);
     delete o.worker;
@@ -16210,7 +29350,7 @@ var Engine = class extends Emitter {
         this.physics = new PhysicsWorkerClient(o, { onError: (e) => this._reportError(e, "physics-worker"), onWarning: (m) => this._reportError(new Error(m), "physics-warning") });
         return this.physics;
       } catch (e) {
-        this._reportError(new MassiveEngineError("\u7269\u7406\u30EF\u30FC\u30AB\u30FC\u3092\u8D77\u52D5\u3067\u304D\u306A\u3044\u305F\u3081\u30E1\u30A4\u30F3\u30B9\u30EC\u30C3\u30C9\u3067\u5B9F\u884C\u3057\u307E\u3059: " + e.message, "E_WORKER_UNAVAILABLE", e), "physics");
+        this._reportError(new MassiveEngineError2("\u7269\u7406\u30EF\u30FC\u30AB\u30FC\u3092\u8D77\u52D5\u3067\u304D\u306A\u3044\u305F\u3081\u30E1\u30A4\u30F3\u30B9\u30EC\u30C3\u30C9\u3067\u5B9F\u884C\u3057\u307E\u3059: " + e.message, "E_WORKER_UNAVAILABLE", e), "physics");
       }
     }
     o.onWarning = o.onWarning || ((m) => this.emit("warning", { message: m }));
@@ -16220,7 +29360,7 @@ var Engine = class extends Emitter {
   /** 1.2: 3D 剛体物理（RigidBodyWorld）。既存の enablePhysics() とは独立に併用できる。固定タイムステップ・Node 同期は自動。 */
   enableRigidBodyPhysics(options = {}) {
     this._assertAlive();
-    if (this.rigid) throw new MassiveEngineError("\u525B\u4F53\u7269\u7406\u306F\u65E2\u306B\u6709\u52B9\u3067\u3059\u3002disableRigidBodyPhysics() \u3092\u5148\u306B\u547C\u3093\u3067\u304F\u3060\u3055\u3044\u3002", "E_RIGID_EXISTS");
+    if (this.rigid) throw new MassiveEngineError2("\u525B\u4F53\u7269\u7406\u306F\u65E2\u306B\u6709\u52B9\u3067\u3059\u3002disableRigidBodyPhysics() \u3092\u5148\u306B\u547C\u3093\u3067\u304F\u3060\u3055\u3044\u3002", "E_RIGID_EXISTS");
     const o = Object.assign({}, options);
     o.onWarning = o.onWarning || ((m) => this.emit("warning", { message: m }));
     this.rigid = new RigidBodyWorld(o);
@@ -16244,7 +29384,7 @@ var Engine = class extends Emitter {
   /** 衝突判定ワールド（CollisionWorld）を有効化し、固定タイムステップで自動的に step する。 */
   enableCollision(options = {}) {
     this._assertAlive();
-    if (this.collision) throw new MassiveEngineError("\u885D\u7A81\u30EF\u30FC\u30EB\u30C9\u306F\u65E2\u306B\u6709\u52B9\u3067\u3059\u3002", "E_COLLISION_EXISTS");
+    if (this.collision) throw new MassiveEngineError2("\u885D\u7A81\u30EF\u30FC\u30EB\u30C9\u306F\u65E2\u306B\u6709\u52B9\u3067\u3059\u3002", "E_COLLISION_EXISTS");
     const o = Object.assign({}, options), ts = { fixedDt: o.fixedDt, maxSubSteps: o.maxSubSteps, timeScale: o.timeScale };
     delete o.fixedDt;
     delete o.maxSubSteps;
@@ -16377,7 +29517,7 @@ var Engine = class extends Emitter {
   /* ---------------- 試作版 API 互換 ---------------- */
   _pf(name) {
     this._assertAlive();
-    if (!this.particleField) throw new MassiveEngineError(name + "() \u306F create({count}) \u306E\u4E92\u63DB\u30E2\u30FC\u30C9\u3067\u306E\u307F\u4F7F\u3048\u307E\u3059\u3002", "E_NOT_PARTICLE_MODE");
+    if (!this.particleField) throw new MassiveEngineError2(name + "() \u306F create({count}) \u306E\u4E92\u63DB\u30E2\u30FC\u30C9\u3067\u306E\u307F\u4F7F\u3048\u307E\u3059\u3002", "E_NOT_PARTICLE_MODE");
     return this.particleField;
   }
   setCount(n) {
@@ -16459,7 +29599,7 @@ var VoxelWorld = class {
   }
   /** ブロックを設定。範囲 0..255。変更されたチャンク（境界なら隣も）が再構築対象になる。戻り値: 変更があったか */
   setBlock(x, y, z, id) {
-    if (this.disposed) throw new MassiveEngineError("VoxelWorld \u306F\u7834\u68C4\u6E08\u307F\u3067\u3059\u3002", "E_DISPOSED");
+    if (this.disposed) throw new MassiveEngineError2("VoxelWorld \u306F\u7834\u68C4\u6E08\u307F\u3067\u3059\u3002", "E_DISPOSED");
     if (!Number.isInteger(x) || !Number.isInteger(y) || !Number.isInteger(z)) throw new TypeError("setBlock: \u5EA7\u6A19\u306F\u6574\u6570\u304C\u5FC5\u8981\u3067\u3059\u3002");
     if (!(id >= 0 && id <= 255) || id !== (id | 0)) throw new RangeError("setBlock: id \u306F 0\u301C255 \u306E\u6574\u6570\u3002");
     const cs = this.chunkSize, c = this._chunk(fl(x / cs), fl(y / cs), fl(z / cs), id !== 0);
@@ -16630,273 +29770,6 @@ var VoxelWorld = class {
     this.root.removeFromParent();
     this.stats.chunks = 0;
     this.stats.meshedChunks = 0;
-  }
-};
-
-// src/animation.js
-var c1 = 1.70158;
-var c3 = c1 + 1;
-var c4 = 2 * Math.PI / 3;
-var bounceOut = (x) => {
-  const n = 7.5625, d = 2.75;
-  if (x < 1 / d) return n * x * x;
-  if (x < 2 / d) return n * (x -= 1.5 / d) * x + 0.75;
-  if (x < 2.5 / d) return n * (x -= 2.25 / d) * x + 0.9375;
-  return n * (x -= 2.625 / d) * x + 0.984375;
-};
-var Easing = {
-  linear: (t) => t,
-  easeIn: (t) => t * t,
-  easeOut: (t) => 1 - (1 - t) * (1 - t),
-  easeInOut: (t) => t < 0.5 ? 2 * t * t : 1 - Math.pow(-2 * t + 2, 2) / 2,
-  cubicIn: (t) => t * t * t,
-  cubicOut: (t) => 1 - Math.pow(1 - t, 3),
-  cubicInOut: (t) => t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2,
-  sineIn: (t) => 1 - Math.cos(t * Math.PI / 2),
-  sineOut: (t) => Math.sin(t * Math.PI / 2),
-  sineInOut: (t) => -(Math.cos(Math.PI * t) - 1) / 2,
-  expoOut: (t) => t === 1 ? 1 : 1 - Math.pow(2, -10 * t),
-  backOut: (t) => 1 + c3 * Math.pow(t - 1, 3) + c1 * Math.pow(t - 1, 2),
-  bounceOut,
-  elasticOut: (t) => t === 0 ? 0 : t === 1 ? 1 : Math.pow(2, -10 * t) * Math.sin((t * 10 - 0.75) * c4) + 1,
-  step: (t) => t < 1 ? 0 : 1
-};
-var getEase = (e) => typeof e === "function" ? e : e === void 0 ? Easing.linear : Easing[e] || (() => {
-  throw new MassiveEngineError("\u672A\u77E5\u306E easing: " + e, "E_ANIM");
-})();
-var COMP = { position: 3, scale: 3, rotation: 4 };
-var Track = class {
-  constructor(path, keys) {
-    this.path = path;
-    this.comps = COMP[path] || 0;
-    if (!Array.isArray(keys) || keys.length === 0) throw new MassiveEngineError("Track: keys \u304C\u7A7A\u3067\u3059\u3002", "E_ANIM");
-    const k = keys.slice().sort((a, b) => a.time - b.time);
-    if (!this.comps) this.comps = Array.isArray(k[0].value) ? k[0].value.length : 1;
-    this.times = new Float64Array(k.length);
-    this.values = new Float64Array(k.length * this.comps);
-    this.eases = [];
-    k.forEach((key, i) => {
-      const v = Array.isArray(key.value) || ArrayBuffer.isView(key.value) ? key.value : [key.value];
-      if (v.length !== this.comps) throw new MassiveEngineError(`Track(${path}): value \u306F ${this.comps} \u8981\u7D20\u304C\u5FC5\u8981\u3067\u3059\u3002`, "E_ANIM");
-      if (!(key.time >= 0) || !isFinite(key.time)) throw new MassiveEngineError("Track: time \u306F 0 \u4EE5\u4E0A\u306E\u6709\u9650\u6570\u3002", "E_ANIM");
-      this.times[i] = key.time;
-      for (let c = 0; c < this.comps; c++) this.values[i * this.comps + c] = v[c];
-      this.eases.push(getEase(key.easing));
-    });
-    this.end = this.times[k.length - 1];
-  }
-  /** 時刻 t の値を out（長さ comps）へ。範囲外は端の値。 */
-  sample(t, out) {
-    const n = this.times.length, C = this.comps, T = this.times, V = this.values;
-    if (n === 1 || t <= T[0]) {
-      for (let c = 0; c < C; c++) out[c] = V[c];
-      return out;
-    }
-    if (t >= T[n - 1]) {
-      for (let c = 0; c < C; c++) out[c] = V[(n - 1) * C + c];
-      return out;
-    }
-    let lo = 0, hi = n - 1;
-    while (hi - lo > 1) {
-      const m = lo + hi >> 1;
-      if (T[m] <= t) lo = m;
-      else hi = m;
-    }
-    const u = this.eases[lo]((t - T[lo]) / (T[hi] - T[lo])), a = lo * C, b = hi * C;
-    if (this.path === "rotation") {
-      let bx = V[b], by = V[b + 1], bz = V[b + 2], bw = V[b + 3], d = V[a] * bx + V[a + 1] * by + V[a + 2] * bz + V[a + 3] * bw;
-      if (d < 0) {
-        d = -d;
-        bx = -bx;
-        by = -by;
-        bz = -bz;
-        bw = -bw;
-      }
-      let s0, s1;
-      if (1 - d > 1e-6) {
-        const om = Math.acos(d > 1 ? 1 : d), so = Math.sin(om);
-        s0 = Math.sin((1 - u) * om) / so;
-        s1 = Math.sin(u * om) / so;
-      } else {
-        s0 = 1 - u;
-        s1 = u;
-      }
-      const x = s0 * V[a] + s1 * bx, y = s0 * V[a + 1] + s1 * by, z = s0 * V[a + 2] + s1 * bz, w = s0 * V[a + 3] + s1 * bw, l = Math.hypot(x, y, z, w) || 1;
-      out[0] = x / l;
-      out[1] = y / l;
-      out[2] = z / l;
-      out[3] = w / l;
-      return out;
-    }
-    for (let c = 0; c < C; c++) out[c] = V[a + c] + (V[b + c] - V[a + c]) * u;
-    return out;
-  }
-};
-var AnimationClip = class {
-  /** o: { duration(省略時は最後のキー時刻), loop:'repeat'|'once'|'pingpong', tracks:[{path, keys}], events:[{time,name,data}] } */
-  constructor(name, o = {}) {
-    this.name = name;
-    this.loop = o.loop || "repeat";
-    if (!["repeat", "once", "pingpong"].includes(this.loop)) throw new MassiveEngineError("loop \u306F 'repeat' | 'once' | 'pingpong'", "E_ANIM");
-    this.tracks = (o.tracks || []).map((t) => t instanceof Track ? t : new Track(t.path, t.keys));
-    this.duration = o.duration !== void 0 ? o.duration : this.tracks.reduce((m, t) => Math.max(m, t.end), 0);
-    if (!(this.duration > 0)) throw new MassiveEngineError("AnimationClip: duration \u306F\u6B63\u306E\u6570\u304C\u5FC5\u8981\u3067\u3059\u3002", "E_ANIM");
-    this.events = (o.events || []).map((e) => ({ time: e.time, name: e.name, data: e.data })).sort((a, b) => a.time - b.time);
-  }
-};
-var _tmp = new Float64Array(4);
-var Animator = class extends Emitter {
-  /** target: Node（position/quaternion/scale と markDirty を持つもの）。null なら values のみ更新。 */
-  constructor(target = null) {
-    super();
-    this.target = target;
-    this.clips = /* @__PURE__ */ new Map();
-    this.states = /* @__PURE__ */ new Map();
-    this.active = [];
-    this.values = {};
-    this.paused = false;
-    this.speed = 1;
-    this.currentState = null;
-    this._acc = /* @__PURE__ */ new Map();
-  }
-  addClip(clip) {
-    this.clips.set(clip.name, clip);
-    return this;
-  }
-  /** 状態を定義（名前 → クリップ + 再生設定）。 */
-  addState(name, clipName, { speed = 1, loop } = {}) {
-    if (!this.clips.has(clipName)) throw new MassiveEngineError("\u672A\u767B\u9332\u306E\u30AF\u30EA\u30C3\u30D7: " + clipName, "E_ANIM");
-    this.states.set(name, { clip: clipName, speed, loop });
-    return this;
-  }
-  /** 状態へ遷移（fade 秒でクロスフェード）。 */
-  go(stateName, { fade: fade2 = 0.2 } = {}) {
-    const s = this.states.get(stateName);
-    if (!s) throw new MassiveEngineError("\u672A\u5B9A\u7FA9\u306E\u72B6\u614B: " + stateName, "E_ANIM");
-    if (this.currentState === stateName) return this;
-    this.currentState = stateName;
-    return this.play(s.clip, { fade: fade2, speed: s.speed, loop: s.loop, exclusive: true });
-  }
-  play(clipName, { fade: fade2 = 0, speed = 1, loop, weight = 1, startTime = 0, exclusive = true } = {}) {
-    const clip = this.clips.get(clipName);
-    if (!clip) throw new MassiveEngineError("\u672A\u767B\u9332\u306E\u30AF\u30EA\u30C3\u30D7: " + clipName, "E_ANIM");
-    if (exclusive) for (const a of this.active) {
-      a.fadeOut = fade2 > 0 ? 1 / fade2 : Infinity;
-    }
-    const ex = this.active.find((a) => a.clip === clip && a.fadeOut === 0);
-    if (ex) {
-      ex.speed = speed;
-      return this;
-    }
-    this.active.push({ clip, time: startTime, dir: 1, speed, loop: loop || clip.loop, weight: fade2 > 0 ? 0 : weight, target: weight, fadeIn: fade2 > 0 ? 1 / fade2 : Infinity, fadeOut: 0, done: false });
-    return this;
-  }
-  stop(clipName) {
-    if (!clipName) {
-      this.active.length = 0;
-      return this;
-    }
-    this.active = this.active.filter((a) => a.clip.name !== clipName);
-    return this;
-  }
-  pause() {
-    this.paused = true;
-    return this;
-  }
-  resume() {
-    this.paused = false;
-    return this;
-  }
-  isPlaying(clipName) {
-    return this.active.some((a) => a.clip.name === clipName && !a.done);
-  }
-  getTime(clipName) {
-    const a = this.active.find((x) => x.clip.name === clipName);
-    return a ? a.time : 0;
-  }
-  _advance(a, dt) {
-    const clip = a.clip, D = clip.duration, prev = a.time;
-    let t = prev + dt * a.speed * this.speed * a.dir, wrapped = 0;
-    if (a.loop === "repeat") {
-      if (t >= D) {
-        wrapped = Math.floor(t / D);
-        t -= wrapped * D;
-      } else if (t < 0) {
-        wrapped = -Math.ceil(-t / D);
-        t = (t % D + D) % D;
-      }
-    } else if (a.loop === "once") {
-      if (t >= D) {
-        t = D;
-        a.done = true;
-      } else if (t < 0) {
-        t = 0;
-        a.done = true;
-      }
-    } else {
-      if (t >= D) {
-        t = 2 * D - t;
-        a.dir = -1;
-      } else if (t < 0) {
-        t = -t;
-        a.dir = 1;
-      }
-    }
-    if (clip.events.length && dt * a.speed * this.speed * a.dir >= 0 && a.loop !== "pingpong") {
-      for (const e of clip.events) {
-        const hit = wrapped > 0 ? e.time > prev || e.time <= t || wrapped > 1 : e.time > prev && e.time <= t;
-        if (hit) this.emit("event", { name: e.name, data: e.data, clip: clip.name, time: e.time });
-      }
-    } else if (clip.events.length && a.loop === "pingpong") {
-      const lo = Math.min(prev, t), hi = Math.max(prev, t);
-      for (const e of clip.events) if (e.time > lo && e.time <= hi) this.emit("event", { name: e.name, data: e.data, clip: clip.name, time: e.time });
-    }
-    if (wrapped !== 0) this.emit("loop", { clip: clip.name, count: Math.abs(wrapped) });
-    a.time = t;
-    if (a.done) this.emit("finished", { clip: clip.name });
-  }
-  update(dt) {
-    if (this.paused || !(dt > 0)) return this;
-    for (const a of this.active) {
-      this._advance(a, dt);
-      if (a.fadeOut > 0) a.weight = Math.max(0, a.weight - dt * a.fadeOut);
-      else if (a.weight < a.target) a.weight = Math.min(a.target, a.weight + dt * a.fadeIn);
-    }
-    this.active = this.active.filter((a) => !(a.fadeOut > 0 && a.weight <= 0) && !(a.done && a.loop === "once" && a.fadeOut === 0 && false));
-    this._apply();
-    return this;
-  }
-  _apply() {
-    const acc = this._acc;
-    acc.clear();
-    for (const a of this.active) {
-      const w = a.weight;
-      if (!(w > 0)) continue;
-      for (const tr of a.clip.tracks) {
-        let e = acc.get(tr.path);
-        if (!e) {
-          e = { w: 0, v: new Float64Array(tr.comps) };
-          acc.set(tr.path, e);
-        }
-        tr.sample(a.time, _tmp);
-        if (tr.path === "rotation" && e.w > 0 && e.v[0] * _tmp[0] + e.v[1] * _tmp[1] + e.v[2] * _tmp[2] + e.v[3] * _tmp[3] < 0) for (let c = 0; c < 4; c++) e.v[c] -= w * _tmp[c];
-        else for (let c = 0; c < tr.comps; c++) e.v[c] += w * _tmp[c];
-        e.w += w;
-      }
-    }
-    const T = this.target;
-    for (const [path, e] of acc) {
-      const v = e.v, inv = e.w > 0 ? 1 / e.w : 0;
-      for (let c = 0; c < v.length; c++) v[c] *= inv;
-      if (path === "rotation") {
-        const l = Math.hypot(v[0], v[1], v[2], v[3]) || 1;
-        if (T) T.setQuaternion(v[0] / l, v[1] / l, v[2] / l, v[3] / l);
-      } else if (path === "position") {
-        if (T) T.setPosition(v[0], v[1], v[2]);
-      } else if (path === "scale") {
-        if (T) T.setScale(v[0], v[1], v[2]);
-      } else if (path.startsWith("value:")) this.values[path.slice(6)] = v.length === 1 ? v[0] : Array.from(v);
-    }
   }
 };
 
@@ -17255,8 +30128,8 @@ var World = class {
   }
   /* ---------------- コンポーネント定義 ---------------- */
   defineComponent(name, schema, opts) {
-    if (this.componentsByName.has(name)) throw new MassiveEngineError("\u30B3\u30F3\u30DD\u30FC\u30CD\u30F3\u30C8\u306F\u65E2\u306B\u5B9A\u7FA9\u3055\u308C\u3066\u3044\u307E\u3059: " + name, "E_ECS");
-    if (this.components.length >= this.maxComponents) throw new MassiveEngineError("\u30B3\u30F3\u30DD\u30FC\u30CD\u30F3\u30C8\u7A2E\u6570\u306E\u4E0A\u9650 " + this.maxComponents + " \u306B\u9054\u3057\u307E\u3057\u305F\uFF08new World({maxComponents}) \u3067\u5897\u3084\u305B\u307E\u3059\uFF09\u3002", "E_ECS");
+    if (this.componentsByName.has(name)) throw new MassiveEngineError2("\u30B3\u30F3\u30DD\u30FC\u30CD\u30F3\u30C8\u306F\u65E2\u306B\u5B9A\u7FA9\u3055\u308C\u3066\u3044\u307E\u3059: " + name, "E_ECS");
+    if (this.components.length >= this.maxComponents) throw new MassiveEngineError2("\u30B3\u30F3\u30DD\u30FC\u30CD\u30F3\u30C8\u7A2E\u6570\u306E\u4E0A\u9650 " + this.maxComponents + " \u306B\u9054\u3057\u307E\u3057\u305F\uFF08new World({maxComponents}) \u3067\u5897\u3084\u305B\u307E\u3059\uFF09\u3002", "E_ECS");
     if (schema && schema.object === true) {
       opts = schema;
       schema = null;
@@ -17268,7 +30141,7 @@ var World = class {
   }
   component(nameOrType) {
     const c = typeof nameOrType === "string" ? this.componentsByName.get(nameOrType) : nameOrType;
-    if (!c || c.world !== this) throw new MassiveEngineError("\u672A\u5B9A\u7FA9\u306E\u30B3\u30F3\u30DD\u30FC\u30CD\u30F3\u30C8: " + (c && c.name || nameOrType), "E_ECS");
+    if (!c || c.world !== this) throw new MassiveEngineError2("\u672A\u5B9A\u7FA9\u306E\u30B3\u30F3\u30DD\u30FC\u30CD\u30F3\u30C8: " + (c && c.name || nameOrType), "E_ECS");
     return c;
   }
   /* ---------------- エンティティ ---------------- */
@@ -17347,7 +30220,7 @@ var World = class {
   }
   _need(h) {
     const i = this.indexOf(h);
-    if (i < 0) throw new MassiveEngineError("\u7121\u52B9\u307E\u305F\u306F\u524A\u9664\u6E08\u307F\u306E\u30A8\u30F3\u30C6\u30A3\u30C6\u30A3\u3067\u3059: " + h, "E_ENTITY");
+    if (i < 0) throw new MassiveEngineError2("\u7121\u52B9\u307E\u305F\u306F\u524A\u9664\u6E08\u307F\u306E\u30A8\u30F3\u30C6\u30A3\u30C6\u30A3\u3067\u3059: " + h, "E_ENTITY");
     return i;
   }
   /* ---------------- コンポーネント操作 ---------------- */
@@ -17542,7 +30415,7 @@ var World = class {
   setParent(h, parent = 0) {
     const i = this._need(h);
     const p = parent ? this._need(parent) : -1;
-    for (let a = p; a >= 0; a = this.parent[a]) if (a === i) throw new MassiveEngineError("\u5FAA\u74B0\u3059\u308B\u89AA\u5B50\u95A2\u4FC2\u306B\u306A\u308A\u307E\u3059\u3002", "E_ENTITY");
+    for (let a = p; a >= 0; a = this.parent[a]) if (a === i) throw new MassiveEngineError2("\u5FAA\u74B0\u3059\u308B\u89AA\u5B50\u95A2\u4FC2\u306B\u306A\u308A\u307E\u3059\u3002", "E_ENTITY");
     if (this.parent[i] === p) return this;
     if (this.parent[i] >= 0) this._unlink(i);
     if (p >= 0) {
@@ -17637,7 +30510,7 @@ var World = class {
     let b = this.tags.get(tag);
     if (b === void 0) {
       if (!create2) return -1;
-      if (this.tags.size >= 32) throw new MassiveEngineError("\u30BF\u30B0\u306F 32 \u7A2E\u307E\u3067\uFF08" + tag + "\uFF09\u3002", "E_ECS");
+      if (this.tags.size >= 32) throw new MassiveEngineError2("\u30BF\u30B0\u306F 32 \u7A2E\u307E\u3067\uFF08" + tag + "\uFF09\u3002", "E_ECS");
       b = this.tags.size;
       this.tags.set(tag, b);
     }
@@ -17865,7 +30738,7 @@ var World = class {
   }
   _prefab(p) {
     const d = typeof p === "string" ? this.prefabs.get(p) : p;
-    if (!d) throw new MassiveEngineError("\u672A\u767B\u9332\u306E\u30D7\u30EC\u30CF\u30D6: " + p, "E_ECS");
+    if (!d) throw new MassiveEngineError2("\u672A\u767B\u9332\u306E\u30D7\u30EC\u30CF\u30D6: " + p, "E_ECS");
     return d;
   }
   /** プレハブから生成。overrides は { components: {...}, name, layer, parent, owner } で上書き。 */
@@ -18747,11 +31620,11 @@ var SceneContext = class {
     return !this.cancelled;
   }
   _check() {
-    if (this.cancelled) throw new MassiveEngineError("\u3053\u306E\u30B7\u30FC\u30F3\uFF08" + this.name + "\uFF09\u306F\u65E2\u306B\u89E3\u653E\u3055\u308C\u3066\u3044\u307E\u3059\u3002", "E_SCENE_GONE");
+    if (this.cancelled) throw new MassiveEngineError2("\u3053\u306E\u30B7\u30FC\u30F3\uFF08" + this.name + "\uFF09\u306F\u65E2\u306B\u89E3\u653E\u3055\u308C\u3066\u3044\u307E\u3059\u3002", "E_SCENE_GONE");
   }
   _checkMutable() {
     this._check();
-    if (this.preloading) throw new MassiveEngineError("\u30D7\u30EA\u30ED\u30FC\u30C9\u4E2D\u306F\u30EA\u30BD\u30FC\u30B9\u306E\u6E96\u5099\u3060\u3051\u884C\u3048\u307E\u3059\u3002\u30B2\u30FC\u30E0\u30AA\u30D6\u30B8\u30A7\u30AF\u30C8\u7B49\u306F onLoad / onEnter \u3067\u4F5C\u6210\u3057\u3066\u304F\u3060\u3055\u3044\u3002", "E_SCENE_PRELOAD_MUTATION");
+    if (this.preloading) throw new MassiveEngineError2("\u30D7\u30EA\u30ED\u30FC\u30C9\u4E2D\u306F\u30EA\u30BD\u30FC\u30B9\u306E\u6E96\u5099\u3060\u3051\u884C\u3048\u307E\u3059\u3002\u30B2\u30FC\u30E0\u30AA\u30D6\u30B8\u30A7\u30AF\u30C8\u7B49\u306F onLoad / onEnter \u3067\u4F5C\u6210\u3057\u3066\u304F\u3060\u3055\u3044\u3002", "E_SCENE_PRELOAD_MUTATION");
   }
   /** GameObjects.create のショートカット（このシーンの所有になる）。 */
   spawn(def) {
@@ -18807,7 +31680,7 @@ var SceneContext = class {
   addCollider(def) {
     this._checkMutable();
     const w = this.game.collision;
-    if (!w) throw new MassiveEngineError("\u885D\u7A81\u30EF\u30FC\u30EB\u30C9\u304C\u6709\u52B9\u3067\u306F\u3042\u308A\u307E\u305B\u3093\uFF08new Game({ collision: true })\uFF09\u3002", "E_NO_COLLISION");
+    if (!w) throw new MassiveEngineError2("\u885D\u7A81\u30EF\u30FC\u30EB\u30C9\u304C\u6709\u52B9\u3067\u306F\u3042\u308A\u307E\u305B\u3093\uFF08new Game({ collision: true })\uFF09\u3002", "E_NO_COLLISION");
     const h = w.add(def);
     this._colliders.push(h);
     return h;
@@ -18849,7 +31722,7 @@ var SceneContext = class {
     const g = await this.game.resources.loadOBJ(url);
     if (this.cancelled) {
       this.game.resources.releaseOBJ(url);
-      throw new MassiveEngineError("\u8AAD\u307F\u8FBC\u307F\u4E2D\u306B\u30B7\u30FC\u30F3\u304C\u53D6\u308A\u6D88\u3055\u308C\u307E\u3057\u305F: " + url, "E_SCENE_GONE");
+      throw new MassiveEngineError2("\u8AAD\u307F\u8FBC\u307F\u4E2D\u306B\u30B7\u30FC\u30F3\u304C\u53D6\u308A\u6D88\u3055\u308C\u307E\u3057\u305F: " + url, "E_SCENE_GONE");
     }
     this._released.push(() => this.game.resources.releaseOBJ(url));
     return g;
@@ -18922,7 +31795,7 @@ var ScenePreloadContext = class {
     return !this.cancelled;
   }
   _check() {
-    if (this.cancelled) throw new MassiveEngineError("\u3053\u306E\u30D7\u30EA\u30ED\u30FC\u30C9\uFF08" + this.name + "\uFF09\u306F\u65E2\u306B\u89E3\u653E\u3055\u308C\u3066\u3044\u307E\u3059\u3002", "E_SCENE_GONE");
+    if (this.cancelled) throw new MassiveEngineError2("\u3053\u306E\u30D7\u30EA\u30ED\u30FC\u30C9\uFF08" + this.name + "\uFF09\u306F\u65E2\u306B\u89E3\u653E\u3055\u308C\u3066\u3044\u307E\u3059\u3002", "E_SCENE_GONE");
   }
   setProgress(p) {
     this._check();
@@ -18941,7 +31814,7 @@ var ScenePreloadContext = class {
     const r = this.manager.game.resources, g = await r.loadOBJ(url);
     if (this.cancelled) {
       r.releaseOBJ(url);
-      throw new MassiveEngineError("\u30D7\u30EA\u30ED\u30FC\u30C9\u4E2D\u306B\u30B7\u30FC\u30F3\u6E96\u5099\u304C\u53D6\u308A\u6D88\u3055\u308C\u307E\u3057\u305F: " + url, "E_SCENE_GONE");
+      throw new MassiveEngineError2("\u30D7\u30EA\u30ED\u30FC\u30C9\u4E2D\u306B\u30B7\u30FC\u30F3\u6E96\u5099\u304C\u53D6\u308A\u6D88\u3055\u308C\u307E\u3057\u305F: " + url, "E_SCENE_GONE");
     }
     this._released.push(() => r.releaseOBJ(url));
     return g;
@@ -18989,7 +31862,7 @@ var SceneManager = class extends Emitter {
   register(name, def) {
     if (typeof name !== "string" || !name) throw new TypeError("\u30B7\u30FC\u30F3\u540D\u304C\u5FC5\u8981\u3067\u3059\u3002");
     if (!def || typeof def !== "object" && typeof def !== "function") throw new TypeError("\u30B7\u30FC\u30F3\u5B9A\u7FA9\u306F\u30AA\u30D6\u30B8\u30A7\u30AF\u30C8\u30FB\u30AF\u30E9\u30B9\u30FB\u95A2\u6570\u306E\u3044\u305A\u308C\u304B\u3002");
-    if (this.defs.has(name)) throw new MassiveEngineError("\u540C\u540D\u306E\u30B7\u30FC\u30F3\u304C\u767B\u9332\u6E08\u307F\u3067\u3059: " + name, "E_SCENE_EXISTS");
+    if (this.defs.has(name)) throw new MassiveEngineError2("\u540C\u540D\u306E\u30B7\u30FC\u30F3\u304C\u767B\u9332\u6E08\u307F\u3067\u3059: " + name, "E_SCENE_EXISTS");
     this.defs.set(name, def);
     return this;
   }
@@ -19049,7 +31922,7 @@ var SceneManager = class extends Emitter {
    * params は JSON 化可能な値に限り、同じ内容の params を load() に渡すと準備結果が使われる。
    */
   preload(name, params = {}) {
-    if (!this.defs.has(name)) return Promise.reject(new MassiveEngineError("\u672A\u767B\u9332\u306E\u30B7\u30FC\u30F3: " + name, "E_SCENE_MISSING"));
+    if (!this.defs.has(name)) return Promise.reject(new MassiveEngineError2("\u672A\u767B\u9332\u306E\u30B7\u30FC\u30F3: " + name, "E_SCENE_MISSING"));
     const paramsKey = this._paramsKey(params), map = this._preloadMap(name, true), existing = map.get(paramsKey);
     if (existing) return existing.promise;
     const ctx = new ScenePreloadContext(this, name, params, this.current);
@@ -19059,7 +31932,7 @@ var SceneManager = class extends Emitter {
       try {
         if (ctx.cancelled) return false;
         const inst = this._instantiate(this.defs.get(name), ctx);
-        if (!inst || typeof inst.onPreload !== "function") throw new MassiveEngineError("\u30D7\u30EA\u30ED\u30FC\u30C9\u306B\u306F\u30B7\u30FC\u30F3\u306E onPreload(ctx) \u304C\u5FC5\u8981\u3067\u3059: " + name, "E_SCENE_PRELOAD_HOOK");
+        if (!inst || typeof inst.onPreload !== "function") throw new MassiveEngineError2("\u30D7\u30EA\u30ED\u30FC\u30C9\u306B\u306F\u30B7\u30FC\u30F3\u306E onPreload(ctx) \u304C\u5FC5\u8981\u3067\u3059: " + name, "E_SCENE_PRELOAD_HOOK");
         entry.data = await inst.onPreload(ctx);
         if (ctx.cancelled) return false;
         entry.ready = true;
@@ -19109,7 +31982,7 @@ var SceneManager = class extends Emitter {
    * @returns {Promise<boolean>} 入場できたら true
    */
   async load(name, params = {}) {
-    if (!this.defs.has(name)) throw new MassiveEngineError("\u672A\u767B\u9332\u306E\u30B7\u30FC\u30F3: " + name, "E_SCENE_MISSING");
+    if (!this.defs.has(name)) throw new MassiveEngineError2("\u672A\u767B\u9332\u306E\u30B7\u30FC\u30F3: " + name, "E_SCENE_MISSING");
     const token = ++this._token;
     await Promise.resolve();
     if (token !== this._token) return false;
@@ -19435,8 +32308,8 @@ var GameObjects = class {
   /** 既存エンティティへ後から剛体を付ける。 */
   attachBody(h, def, { collidesWith } = {}) {
     const i = this.world.indexOf(h);
-    if (i < 0) throw new MassiveEngineError("\u7121\u52B9\u306A\u30A8\u30F3\u30C6\u30A3\u30C6\u30A3", "E_ENTITY");
-    if (this.world.hasIndex(i, this.C.Body)) throw new MassiveEngineError("\u65E2\u306B\u525B\u4F53\u304C\u3042\u308A\u307E\u3059\u3002", "E_ENTITY");
+    if (i < 0) throw new MassiveEngineError2("\u7121\u52B9\u306A\u30A8\u30F3\u30C6\u30A3\u30C6\u30A3", "E_ENTITY");
+    if (this.world.hasIndex(i, this.C.Body)) throw new MassiveEngineError2("\u65E2\u306B\u525B\u4F53\u304C\u3042\u308A\u307E\u3059\u3002", "E_ENTITY");
     return this._makeBody(h, i, { body: def, sensor: def.sensor, collidesWith }, null);
   }
   /** キャラクター: カプセル剛体（回転しない・スリープしない）。body で上書き。 */
@@ -20154,12 +33027,12 @@ var TerrainGenerator = class {
   }
   /** 高さ・傾斜からマテリアルと色。 */
   _shade(x, z, h, ny, out) {
-    const o = this.options, slope = 1 - ny, rel = h - this.seaLevel, D = this.detail;
-    const jitter = D.noise(x * 0.05, z * 0.05) * 0.5 + D.noise(x * 0.4, z * 0.4, 3) * 0.25;
+    const o = this.options, slope = 1 - ny, rel = h - this.seaLevel, D2 = this.detail;
+    const jitter = D2.noise(x * 0.05, z * 0.05) * 0.5 + D2.noise(x * 0.4, z * 0.4, 3) * 0.25;
     const wSand = (1 - smooth(1.5, 5.5, rel + jitter * 3)) * (1 - smooth(0.25, 0.45, slope));
     const wSnow = smooth(this.heightScale * 0.55, this.heightScale * 0.68, rel + jitter * 6) * (1 - smooth(0.3, 0.5, slope));
     const wRock = smooth(0.22 + jitter * 0.05, 0.42 + jitter * 0.05, slope) + smooth(this.heightScale * 0.45, this.heightScale * 0.7, rel) * 0.4;
-    const wDirt = smooth(0.15, 0.55, D.fbm(x * 0.012, z * 0.012, { octaves: 2, seedOffset: 9 })) * 0.6 * (1 - wSnow);
+    const wDirt = smooth(0.15, 0.55, D2.fbm(x * 0.012, z * 0.012, { octaves: 2, seedOffset: 9 })) * 0.6 * (1 - wSnow);
     let wGrass = Math.max(0.05, 1 - Math.min(1, wSand + wSnow + wRock + wDirt));
     const ws = [wGrass, Math.min(1, wRock), wSand, wSnow, wDirt];
     let sum = 0, best = 0;
@@ -20345,7 +33218,7 @@ function makeDetailTextureData(size = 64, seed = 1) {
 }
 
 // src/generated/terrain-worker-source.js
-var terrain_worker_source_default = '(()=>{function W(h){if(typeof h=="number"&&isFinite(h))return(Math.floor(h)|0)^2654435769;let s=String(h===void 0?"massive":h),e=2166136261;for(let n=0;n<s.length;n++)e^=s.charCodeAt(n),e=Math.imul(e,16777619)>>>0;return e|0}function J(h,s=0,e=0){let n=(h|0)^Math.imul(s|0,668265261)^Math.imul(e|0,374761393);return n=Math.imul(n^n>>>15,2246822507),n=Math.imul(n^n>>>13,3266489909),(n^n>>>16)>>>0}function nt(h){let s=h>>>0;return function(){s=s+1831565813>>>0;let e=s;return e=Math.imul(e^e>>>15,e|1),e^=e+Math.imul(e^e>>>7,e|61),((e^e>>>14)>>>0)/4294967296}}var O=new Float64Array(512);for(let h=0;h<256;h++){let s=h/256*Math.PI*2;O[h*2]=Math.cos(s),O[h*2+1]=Math.sin(s)}var et=h=>h*h*h*(h*(h*6-15)+10),U=class{constructor(s){this.seed=W(s)}noise(s,e,n=0){let t=this.seed+n*2654435761|0,r=Math.floor(s),i=Math.floor(e),o=s-r,p=e-i,w=(M,d,b,v)=>{let g=(J(t,M,d)&255)*2;return O[g]*b+O[g+1]*v},f=et(o),x=et(p),m=w(r,i,o,p),c=w(r+1,i,o-1,p),u=w(r,i+1,o,p-1),a=w(r+1,i+1,o-1,p-1);return(m+f*(c-m)+x*(u-m)+f*x*(m-c-u+a))*1.4142}fbm(s,e,{octaves:n=5,lacunarity:t=2,gain:r=.5,seedOffset:i=0}={}){let o=1,p=1,w=0,f=0;for(let x=0;x<n;x++)w+=o*this.noise(s*p,e*p,i+x),f+=o,o*=r,p*=t;return w/f}ridged(s,e,{octaves:n=4,lacunarity:t=2,gain:r=.5,seedOffset:i=100}={}){let o=1,p=1,w=0,f=0;for(let x=0;x<n;x++){let m=1-Math.abs(this.noise(s*p,e*p,i+x));m*=m,w+=o*m,f+=o,o*=r,p*=t}return w/f}};var T=class{constructor(s){let{heights:e,nx:n,nz:t,cell:r}=s;if(!(n>=1&&t>=1)||!Number.isInteger(n)||!Number.isInteger(t))throw new RangeError("HeightfieldData: nx, nz \\u306F 1 \\u4EE5\\u4E0A\\u306E\\u6574\\u6570\\u304C\\u5FC5\\u8981\\u3067\\u3059\\u3002");if(!(r>0)||!isFinite(r))throw new RangeError("HeightfieldData: cell \\u306F\\u6B63\\u306E\\u6709\\u9650\\u6570\\u304C\\u5FC5\\u8981\\u3067\\u3059\\u3002");if(!e||e.length!==(n+1)*(t+1))throw new RangeError("HeightfieldData: heights \\u306E\\u9577\\u3055\\u306F (nx+1)*(nz+1) \\u304C\\u5FC5\\u8981\\u3067\\u3059\\u3002");this.heights=e,this.nx=n,this.nz=t,this.cell=r,this.minY=1/0,this.maxY=-1/0;for(let i=0;i<e.length;i++){let o=e[i];if(!isFinite(o))throw new RangeError("HeightfieldData: heights \\u306B\\u6709\\u9650\\u3067\\u306A\\u3044\\u5024\\u304C\\u3042\\u308A\\u307E\\u3059\\u3002");o<this.minY&&(this.minY=o),o>this.maxY&&(this.maxY=o)}this.sizeX=n*r,this.sizeZ=t*r}get byteSize(){return this.heights.byteLength}},L={h:0,nx:0,ny:1,nz:0};function K(h,s,e){let n=h.cell,t=s/n,r=e/n;if(!(t>=0&&r>=0&&t<=h.nx&&r<=h.nz))return!1;let i=Math.floor(t),o=Math.floor(r);i>=h.nx&&(i=h.nx-1),o>=h.nz&&(o=h.nz-1);let p=t-i,w=r-o,f=h.nx+1,x=h.heights,m=o*f+i,c=x[m],u=x[m+1],a=x[m+f],M=x[m+f+1],d,b;p>=w?(L.h=c+p*(u-c)+w*(M-u),d=u-c,b=M-u):(L.h=c+p*(M-a)+w*(a-c),d=M-a,b=a-c);let v=Math.sqrt(d*d+n*n+b*b);return L.nx=-d/v,L.ny=n/v,L.nz=-b/v,!0}var rt=Object.freeze({grass:0,rock:1,sand:2,snow:3,dirt:4}),ct=Object.freeze([{name:"grass",color:[.27,.46,.16],friction:.8},{name:"rock",color:[.43,.41,.38],friction:.9},{name:"sand",color:[.76,.69,.46],friction:.6},{name:"snow",color:[.92,.94,.97],friction:.3},{name:"dirt",color:[.4,.3,.19],friction:.75}]),j=(h,s,e)=>{let n=e<=h?0:e>=s?1:(e-h)/(s-h);return n*n*(3-2*n)},C=class h{constructor(s,e,n,t){this.cx=s,this.cz=e,this.chunkSize=n,this.cells=t,this.cell=n/t;let r=(t+1)*(t+1);this.heights=new Float32Array(r),this.normals=new Float32Array(r*3),this.colors=new Float32Array(r*3),this.materials=new Uint8Array(r),this.minY=0,this.maxY=0,this.trees=new Float32Array(0),this.rocks=new Float32Array(0),this.hf=null}static fromArrays(s,e,n,t,r){let i=Object.create(h.prototype);i.cx=s,i.cz=e,i.chunkSize=n,i.cells=t,i.cell=n/t;let o=(t+1)*(t+1);if(!r||r.heights.length!==o||r.normals.length!==o*3||r.colors.length!==o*3||r.materials.length!==o)throw new RangeError("TerrainChunkData.fromArrays: \\u914D\\u5217\\u306E\\u9577\\u3055\\u304C cells \\u3068\\u4E00\\u81F4\\u3057\\u307E\\u305B\\u3093\\u3002");return i.heights=r.heights,i.normals=r.normals,i.colors=r.colors,i.materials=r.materials,i.trees=r.trees,i.rocks=r.rocks,i.minY=r.minY,i.maxY=r.maxY,i.hf=new T({heights:i.heights,nx:t,nz:t,cell:i.cell}),i}index(s,e){return e*(this.cells+1)+s}get treeCount(){return this.trees.length/5}get rockCount(){return this.rocks.length/5}heightAtLocal(s,e){return K(this.hf,s,e)?L.h:NaN}applyHeightBrush(s,e,n,t,r=1,i=0){if(!(n>0)||!["raise","lower","flatten"].includes(t)||!Number.isFinite(s+e+r+i))throw new RangeError("applyHeightBrush: invalid brush parameters");let o=this.cx*this.chunkSize,p=this.cz*this.chunkSize,w=this.cell,f=this.cells+1,x=0;for(let u=0;u<f;u++)for(let a=0;a<f;a++){let M=o+a*w-s,d=p+u*w-e,b=Math.hypot(M,d);if(b>n)continue;let v=Math.max(0,1-b/n),g=v*v*(3-2*v),z=this.index(a,u),I=this.heights[z];this.heights[z]=t==="flatten"?I+(i-I)*Math.min(1,Math.abs(r)*g):I+(t==="raise"?1:-1)*Math.abs(r)*g,this.heights[z]!==I&&x++}if(!x)return 0;let m=1/0,c=-1/0;for(let u=0;u<f;u++)for(let a=0;a<f;a++){let M=this.index(a,u),d=this.index(Math.max(0,a-1),u),b=this.index(Math.min(this.cells,a+1),u),v=this.index(a,Math.max(0,u-1)),g=this.index(a,Math.min(this.cells,u+1)),z=(this.heights[b]-this.heights[d])/(Math.max(1,Math.min(this.cells,a+1)-Math.max(0,a-1))*w),I=(this.heights[g]-this.heights[v])/(Math.max(1,Math.min(this.cells,u+1)-Math.max(0,u-1))*w),k=1/Math.hypot(z,1,I);this.normals[M*3]=-z*k,this.normals[M*3+1]=k,this.normals[M*3+2]=-I*k,this.heights[M]<m&&(m=this.heights[M]),this.heights[M]>c&&(c=this.heights[M])}return this.minY=m,this.maxY=c,this.hf=new T({heights:this.heights,nx:this.cells,nz:this.cells,cell:this.cell}),x}normalAtLocal(s,e,n=[0,1,0]){return K(this.hf,s,e)?(n[0]=L.nx,n[1]=L.ny,n[2]=L.nz,n):null}get byteSize(){return this.heights.byteLength+this.normals.byteLength+this.colors.byteLength+this.materials.byteLength+this.trees.byteLength+this.rocks.byteLength}dominantMaterial(s=0,e=0,n=this.cells,t=this.cells){let r=[0,0,0,0,0];for(let o=e;o<=t;o++)for(let p=s;p<=n;p++)r[this.materials[this.index(p,o)]]++;let i=0;for(let o=1;o<r.length;o++)r[o]>r[i]&&(i=o);return i}},D=class{constructor(s={}){this.options=Object.assign({seed:"massive-engine",heightScale:70,frequency:1/700,seaLevel:0,octaves:5,treeDensity:1,rockDensity:1,warp:!0},s),this.seed=this.options.seed,this.seedInt=W(this.seed),this.noise=new U(this.seed),this.heightScale=this.options.heightScale,this.seaLevel=this.options.seaLevel,this.detail=new U(this.seedInt^1540483477)}heightAt(s,e){let n=this.options,t=n.frequency,r=this.noise,i=s,o=e;n.warp&&(i+=r.noise(s*t*2,e*t*2,40)*60,o+=r.noise(s*t*2+17.3,e*t*2-9.1,41)*60);let p=r.fbm(i*t,o*t,{octaves:3,seedOffset:0}),w=r.fbm(i*t*4,o*t*4,{octaves:n.octaves-1,seedOffset:10}),f=r.ridged(i*t*1.6,o*t*1.6,{octaves:4,seedOffset:20}),x=j(0,.55,p),m=p*.45+w*.22*(.5+.5*x)+f*f*.95*x;return this.seaLevel+(m+.12)*this.heightScale}normalAt(s,e,n=1,t=[0,1,0]){let r=this.heightAt(s+n,e)-this.heightAt(s-n,e),i=this.heightAt(s,e+n)-this.heightAt(s,e-n),o=Math.hypot(r,2*n,i);return t[0]=-r/o,t[1]=2*n/o,t[2]=-i/o,t}_shade(s,e,n,t,r){let i=this.options,o=1-t,p=n-this.seaLevel,w=this.detail,f=w.noise(s*.05,e*.05)*.5+w.noise(s*.4,e*.4,3)*.25,x=(1-j(1.5,5.5,p+f*3))*(1-j(.25,.45,o)),m=j(this.heightScale*.55,this.heightScale*.68,p+f*6)*(1-j(.3,.5,o)),c=j(.22+f*.05,.42+f*.05,o)+j(this.heightScale*.45,this.heightScale*.7,p)*.4,u=j(.15,.55,w.fbm(s*.012,e*.012,{octaves:2,seedOffset:9}))*.6*(1-m),M=[Math.max(.05,1-Math.min(1,x+m+c+u)),Math.min(1,c),x,m,u],d=0,b=0;for(let k=0;k<5;k++)d+=M[k],M[k]>M[b]&&(b=k);let v=0,g=0,z=0;for(let k=0;k<5;k++){let A=ct[k].color,y=M[k]/d;v+=A[0]*y,g+=A[1]*y,z+=A[2]*y}let I=1+f*.22;return r[0]=Math.min(1,v*I),r[1]=Math.min(1,g*I),r[2]=Math.min(1,z*I),b}generateChunk(s,e,{chunkSize:n=64,cells:t=32}={}){if(!Number.isInteger(t)||t<2)throw new RangeError("generateChunk: cells \\u306F 2 \\u4EE5\\u4E0A\\u306E\\u6574\\u6570\\u304C\\u5FC5\\u8981\\u3067\\u3059\\u3002");let r=new C(s,e,n,t),i=r.cell,o=s*n,p=e*n,w=t+1,f=t+3,x=new Float64Array(f*f);for(let a=-1;a<=t+1;a++)for(let M=-1;M<=t+1;M++)x[(a+1)*f+(M+1)]=this.heightAt(o+M*i,p+a*i);let m=1/0,c=-1/0,u=[0,0,0];for(let a=0;a<=t;a++)for(let M=0;M<=t;M++){let d=(a+1)*f+(M+1),b=x[d],v=a*w+M,g=(x[d+1]-x[d-1])/(2*i),z=(x[d+f]-x[d-f])/(2*i),I=Math.hypot(g,1,z),k=-g/I,A=1/I,y=-z/I;r.heights[v]=b,r.normals[v*3]=k,r.normals[v*3+1]=A,r.normals[v*3+2]=y,r.materials[v]=this._shade(o+M*i,p+a*i,b,A,u),r.colors[v*3]=u[0],r.colors[v*3+1]=u[1],r.colors[v*3+2]=u[2],b<m&&(m=b),b>c&&(c=b)}return r.minY=m,r.maxY=c,r.hf=new T({heights:r.heights,nx:t,nz:t,cell:i}),this._scatter(r),r}_scatter(s){let e=this.options,n=nt(J(this.seedInt,s.cx,s.cz)),t=s.chunkSize,r=[],i=[],o=Math.round(60*e.treeDensity),p=Math.round(14*e.rockDensity),w=s.cx*t,f=s.cz*t,x=[0,1,0];for(let m=0;m<o;m++){let c=n()*t,u=n()*t,a=n(),M=n(),d=n();if(this.detail.fbm((w+c)*.006,(f+u)*.006,{octaves:2,seedOffset:7})*2.5<-.15+a*.7||!s.normalAtLocal(c,u,x))continue;let v=s.heightAtLocal(c,u),g=v-this.seaLevel;if(x[1]<.86||g<5||g>this.heightScale*.5)continue;let z=s.index(Math.min(s.cells,Math.round(c/s.cell)),Math.min(s.cells,Math.round(u/s.cell)));s.materials[z]!==rt.grass&&s.materials[z]!==rt.dirt||r.push(c,v,u,.8+M*.9,d*Math.PI*2)}for(let m=0;m<p;m++){let c=n()*t,u=n()*t,a=n(),M=n();if(!s.normalAtLocal(c,u,x))continue;let d=s.heightAtLocal(c,u);d-this.seaLevel<this.heightScale*.03||i.push(c,d,u,.5+a*1.4,M*Math.PI*2)}s.trees=Float32Array.from(r),s.rocks=Float32Array.from(i)}};function it(h,s=1,e={}){let n=h.cells;if(!Number.isInteger(s)||s<1||n%s)throw new RangeError("buildTerrainArrays: step \\u306F cells("+n+") \\u3092\\u5272\\u308A\\u5207\\u308B\\u6B63\\u306E\\u6574\\u6570\\u304C\\u5FC5\\u8981\\u3067\\u3059\\u3002");let t=n/s+1,r=e.skirt!==!1,i=e.skirtDepth===void 0?h.cell*s*.6+.6:e.skirtDepth,o=(e.uvPerChunk||8)/h.chunkSize,p=t*t,w=r?4*t:0,f=p+w,x=6*(t-1)*(t-1),m=r?4*(t-1)*6:0,c=e.morphStep|0,u=c>s&&c%s===0&&n%c===0,a=u?new Float32Array(f):null,M=new Float32Array(f*3),d=new Float32Array(f*3),b=new Float32Array(f*3),v=new Float32Array(f*2),g=f>65535?new Uint32Array(x+m):new Uint16Array(x+m),z=n+1,I=h.cell,k=(y,E,l,R)=>{let F=l*s*z+E*s,_=E*s*I,N=l*s*I;if(M[y*3]=_,M[y*3+1]=h.heights[F]-R,M[y*3+2]=N,d[y*3]=h.normals[F*3],d[y*3+1]=h.normals[F*3+1],d[y*3+2]=h.normals[F*3+2],a)if(R)a[y]=a[l*t+E];else{let X=E*s,Z=l*s,$=n/c,P=Math.min(Math.floor(X/c),$-1),Y=Math.min(Math.floor(Z/c),$-1),q=(X-P*c)/c,V=(Z-Y*c)/c,G=h.heights,H=G[Y*c*z+P*c],S=G[Y*c*z+(P+1)*c],tt=G[(Y+1)*c*z+P*c],st=G[(Y+1)*c*z+(P+1)*c];a[y]=(q>=V?H+q*(S-H)+V*(st-S):H+q*(st-tt)+V*(tt-H))-G[F]}b[y*3]=h.colors[F*3],b[y*3+1]=h.colors[F*3+1],b[y*3+2]=h.colors[F*3+2],v[y*2]=_*o,v[y*2+1]=N*o};for(let y=0;y<t;y++)for(let E=0;E<t;E++)k(y*t+E,E,y,0);let A=0;for(let y=0;y<t-1;y++)for(let E=0;E<t-1;E++){let l=y*t+E,R=l+1,F=l+t,_=F+1;g[A++]=l,g[A++]=_,g[A++]=R,g[A++]=l,g[A++]=F,g[A++]=_}if(r){let y=[p,p+t,p+2*t,p+3*t];for(let l=0;l<t;l++)k(y[0]+l,l,0,i),k(y[1]+l,l,t-1,i),k(y[2]+l,0,l,i),k(y[3]+l,t-1,l,i);let E=(l,R,F,_,N)=>{N?(g[A++]=l,g[A++]=_,g[A++]=R,g[A++]=l,g[A++]=F,g[A++]=_):(g[A++]=l,g[A++]=R,g[A++]=_,g[A++]=l,g[A++]=_,g[A++]=F)};for(let l=0;l<t-1;l++)E(l,l+1,y[0]+l,y[0]+l+1,!1),E((t-1)*t+l,(t-1)*t+l+1,y[1]+l,y[1]+l+1,!0),E(l*t,(l+1)*t,y[2]+l,y[2]+l+1,!0),E(l*t+t-1,(l+1)*t+t-1,y[3]+l,y[3]+l+1,!1)}return{positions:M,normals:d,colors:b,uvs:v,indices:g,morph:a}}var Q=()=>typeof performance<"u"?performance.now():Date.now();function ot(h,s){let e=Q(),n=h.generateChunk(s.cx,s.cz,{chunkSize:s.chunkSize,cells:s.cells}),t=Q(),r=[];if(s.meshLods!==!1)for(let i=0;i<s.steps.length;i++)r.push(it(n,s.steps[i],{morphStep:s.geomorph!==!1&&s.steps[i+1]||0}));return{data:n,lods:r,genMs:t-e,meshMs:Q()-t}}function ht(h,s){let e=s.data,n=[],t=i=>(i&&n.indexOf(i.buffer)<0&&n.push(i.buffer),i);return{msg:{type:"result",id:h,cx:e.cx,cz:e.cz,chunkSize:e.chunkSize,cells:e.cells,genMs:s.genMs,meshMs:s.meshMs,minY:e.minY,maxY:e.maxY,heights:t(e.heights),normals:t(e.normals),colors:t(e.colors),materials:t(e.materials),trees:t(e.trees),rocks:t(e.rocks),lods:s.lods.map(i=>({positions:t(i.positions),normals:t(i.normals),colors:t(i.colors),uvs:t(i.uvs),indices:t(i.indices),morph:t(i.morph)}))},buffers:n}}var B=null;self.onmessage=h=>{let s=h.data;try{switch(s.type){case"init":B=new D(s.terrain||{}),self.postMessage({type:"ready"});break;case"gen":{B||(B=new D(s.terrain||{}));let e=ot(B,s.job),n=ht(s.id,e);self.postMessage(n.msg,n.buffers);break}case"__test_crash":queueMicrotask(()=>{throw new Error("\\u30C6\\u30B9\\u30C8\\u7528\\u306E\\u7570\\u5E38\\u7D42\\u4E86")});break;case"__test_hang":for(;;);}}catch(e){self.postMessage({type:"fail",id:s.id,message:String(e&&e.message||e)})}};})();\n';
+var terrain_worker_source_default = '(()=>{function W(h){if(typeof h=="number"&&isFinite(h))return(Math.floor(h)|0)^2654435769;let s=String(h===void 0?"massive":h),n=2166136261;for(let e=0;e<s.length;e++)n^=s.charCodeAt(e),n=Math.imul(n,16777619)>>>0;return n|0}function J(h,s=0,n=0){let e=(h|0)^Math.imul(s|0,668265261)^Math.imul(n|0,374761393);return e=Math.imul(e^e>>>15,2246822507),e=Math.imul(e^e>>>13,3266489909),(e^e>>>16)>>>0}function et(h){let s=h>>>0;return function(){s=s+1831565813>>>0;let n=s;return n=Math.imul(n^n>>>15,n|1),n^=n+Math.imul(n^n>>>7,n|61),((n^n>>>14)>>>0)/4294967296}}var O=new Float64Array(512);for(let h=0;h<256;h++){let s=h/256*Math.PI*2;O[h*2]=Math.cos(s),O[h*2+1]=Math.sin(s)}var nt=h=>h*h*h*(h*(h*6-15)+10),U=class{constructor(s){this.seed=W(s)}noise(s,n,e=0){let t=this.seed+e*2654435761|0,r=Math.floor(s),i=Math.floor(n),o=s-r,p=n-i,w=(y,d,b,v)=>{let m=(J(t,y,d)&255)*2;return O[m]*b+O[m+1]*v},f=nt(o),x=nt(p),g=w(r,i,o,p),c=w(r+1,i,o-1,p),u=w(r,i+1,o,p-1),a=w(r+1,i+1,o-1,p-1);return(g+f*(c-g)+x*(u-g)+f*x*(g-c-u+a))*1.4142}fbm(s,n,{octaves:e=5,lacunarity:t=2,gain:r=.5,seedOffset:i=0}={}){let o=1,p=1,w=0,f=0;for(let x=0;x<e;x++)w+=o*this.noise(s*p,n*p,i+x),f+=o,o*=r,p*=t;return w/f}ridged(s,n,{octaves:e=4,lacunarity:t=2,gain:r=.5,seedOffset:i=100}={}){let o=1,p=1,w=0,f=0;for(let x=0;x<e;x++){let g=1-Math.abs(this.noise(s*p,n*p,i+x));g*=g,w+=o*g,f+=o,o*=r,p*=t}return w/f}};var R=class{constructor(s){let{heights:n,nx:e,nz:t,cell:r}=s;if(!(e>=1&&t>=1)||!Number.isInteger(e)||!Number.isInteger(t))throw new RangeError("HeightfieldData: nx, nz \\u306F 1 \\u4EE5\\u4E0A\\u306E\\u6574\\u6570\\u304C\\u5FC5\\u8981\\u3067\\u3059\\u3002");if(!(r>0)||!isFinite(r))throw new RangeError("HeightfieldData: cell \\u306F\\u6B63\\u306E\\u6709\\u9650\\u6570\\u304C\\u5FC5\\u8981\\u3067\\u3059\\u3002");if(!n||n.length!==(e+1)*(t+1))throw new RangeError("HeightfieldData: heights \\u306E\\u9577\\u3055\\u306F (nx+1)*(nz+1) \\u304C\\u5FC5\\u8981\\u3067\\u3059\\u3002");this.heights=n,this.nx=e,this.nz=t,this.cell=r,this.minY=1/0,this.maxY=-1/0;for(let i=0;i<n.length;i++){let o=n[i];if(!isFinite(o))throw new RangeError("HeightfieldData: heights \\u306B\\u6709\\u9650\\u3067\\u306A\\u3044\\u5024\\u304C\\u3042\\u308A\\u307E\\u3059\\u3002");o<this.minY&&(this.minY=o),o>this.maxY&&(this.maxY=o)}this.sizeX=e*r,this.sizeZ=t*r}get byteSize(){return this.heights.byteLength}},L={h:0,nx:0,ny:1,nz:0};function K(h,s,n){let e=h.cell,t=s/e,r=n/e;if(!(t>=0&&r>=0&&t<=h.nx&&r<=h.nz))return!1;let i=Math.floor(t),o=Math.floor(r);i>=h.nx&&(i=h.nx-1),o>=h.nz&&(o=h.nz-1);let p=t-i,w=r-o,f=h.nx+1,x=h.heights,g=o*f+i,c=x[g],u=x[g+1],a=x[g+f],y=x[g+f+1],d,b;p>=w?(L.h=c+p*(u-c)+w*(y-u),d=u-c,b=y-u):(L.h=c+p*(y-a)+w*(a-c),d=y-a,b=a-c);let v=Math.sqrt(d*d+e*e+b*b);return L.nx=-d/v,L.ny=e/v,L.nz=-b/v,!0}var rt=Object.freeze({grass:0,rock:1,sand:2,snow:3,dirt:4}),ct=Object.freeze([{name:"grass",color:[.27,.46,.16],friction:.8},{name:"rock",color:[.43,.41,.38],friction:.9},{name:"sand",color:[.76,.69,.46],friction:.6},{name:"snow",color:[.92,.94,.97],friction:.3},{name:"dirt",color:[.4,.3,.19],friction:.75}]),T=(h,s,n)=>{let e=n<=h?0:n>=s?1:(n-h)/(s-h);return e*e*(3-2*e)},C=class h{constructor(s,n,e,t){this.cx=s,this.cz=n,this.chunkSize=e,this.cells=t,this.cell=e/t;let r=(t+1)*(t+1);this.heights=new Float32Array(r),this.normals=new Float32Array(r*3),this.colors=new Float32Array(r*3),this.materials=new Uint8Array(r),this.minY=0,this.maxY=0,this.trees=new Float32Array(0),this.rocks=new Float32Array(0),this.hf=null}static fromArrays(s,n,e,t,r){let i=Object.create(h.prototype);i.cx=s,i.cz=n,i.chunkSize=e,i.cells=t,i.cell=e/t;let o=(t+1)*(t+1);if(!r||r.heights.length!==o||r.normals.length!==o*3||r.colors.length!==o*3||r.materials.length!==o)throw new RangeError("TerrainChunkData.fromArrays: \\u914D\\u5217\\u306E\\u9577\\u3055\\u304C cells \\u3068\\u4E00\\u81F4\\u3057\\u307E\\u305B\\u3093\\u3002");return i.heights=r.heights,i.normals=r.normals,i.colors=r.colors,i.materials=r.materials,i.trees=r.trees,i.rocks=r.rocks,i.minY=r.minY,i.maxY=r.maxY,i.hf=new R({heights:i.heights,nx:t,nz:t,cell:i.cell}),i}index(s,n){return n*(this.cells+1)+s}get treeCount(){return this.trees.length/5}get rockCount(){return this.rocks.length/5}heightAtLocal(s,n){return K(this.hf,s,n)?L.h:NaN}applyHeightBrush(s,n,e,t,r=1,i=0){if(!(e>0)||!["raise","lower","flatten"].includes(t)||!Number.isFinite(s+n+r+i))throw new RangeError("applyHeightBrush: invalid brush parameters");let o=this.cx*this.chunkSize,p=this.cz*this.chunkSize,w=this.cell,f=this.cells+1,x=0;for(let u=0;u<f;u++)for(let a=0;a<f;a++){let y=o+a*w-s,d=p+u*w-n,b=Math.hypot(y,d);if(b>e)continue;let v=Math.max(0,1-b/e),m=v*v*(3-2*v),z=this.index(a,u),I=this.heights[z];this.heights[z]=t==="flatten"?I+(i-I)*Math.min(1,Math.abs(r)*m):I+(t==="raise"?1:-1)*Math.abs(r)*m,this.heights[z]!==I&&x++}if(!x)return 0;let g=1/0,c=-1/0;for(let u=0;u<f;u++)for(let a=0;a<f;a++){let y=this.index(a,u),d=this.index(Math.max(0,a-1),u),b=this.index(Math.min(this.cells,a+1),u),v=this.index(a,Math.max(0,u-1)),m=this.index(a,Math.min(this.cells,u+1)),z=(this.heights[b]-this.heights[d])/(Math.max(1,Math.min(this.cells,a+1)-Math.max(0,a-1))*w),I=(this.heights[m]-this.heights[v])/(Math.max(1,Math.min(this.cells,u+1)-Math.max(0,u-1))*w),k=1/Math.hypot(z,1,I);this.normals[y*3]=-z*k,this.normals[y*3+1]=k,this.normals[y*3+2]=-I*k,this.heights[y]<g&&(g=this.heights[y]),this.heights[y]>c&&(c=this.heights[y])}return this.minY=g,this.maxY=c,this.hf=new R({heights:this.heights,nx:this.cells,nz:this.cells,cell:this.cell}),x}normalAtLocal(s,n,e=[0,1,0]){return K(this.hf,s,n)?(e[0]=L.nx,e[1]=L.ny,e[2]=L.nz,e):null}get byteSize(){return this.heights.byteLength+this.normals.byteLength+this.colors.byteLength+this.materials.byteLength+this.trees.byteLength+this.rocks.byteLength}dominantMaterial(s=0,n=0,e=this.cells,t=this.cells){let r=[0,0,0,0,0];for(let o=n;o<=t;o++)for(let p=s;p<=e;p++)r[this.materials[this.index(p,o)]]++;let i=0;for(let o=1;o<r.length;o++)r[o]>r[i]&&(i=o);return i}},N=class{constructor(s={}){this.options=Object.assign({seed:"massive-engine",heightScale:70,frequency:1/700,seaLevel:0,octaves:5,treeDensity:1,rockDensity:1,warp:!0},s),this.seed=this.options.seed,this.seedInt=W(this.seed),this.noise=new U(this.seed),this.heightScale=this.options.heightScale,this.seaLevel=this.options.seaLevel,this.detail=new U(this.seedInt^1540483477)}heightAt(s,n){let e=this.options,t=e.frequency,r=this.noise,i=s,o=n;e.warp&&(i+=r.noise(s*t*2,n*t*2,40)*60,o+=r.noise(s*t*2+17.3,n*t*2-9.1,41)*60);let p=r.fbm(i*t,o*t,{octaves:3,seedOffset:0}),w=r.fbm(i*t*4,o*t*4,{octaves:e.octaves-1,seedOffset:10}),f=r.ridged(i*t*1.6,o*t*1.6,{octaves:4,seedOffset:20}),x=T(0,.55,p),g=p*.45+w*.22*(.5+.5*x)+f*f*.95*x;return this.seaLevel+(g+.12)*this.heightScale}normalAt(s,n,e=1,t=[0,1,0]){let r=this.heightAt(s+e,n)-this.heightAt(s-e,n),i=this.heightAt(s,n+e)-this.heightAt(s,n-e),o=Math.hypot(r,2*e,i);return t[0]=-r/o,t[1]=2*e/o,t[2]=-i/o,t}_shade(s,n,e,t,r){let i=this.options,o=1-t,p=e-this.seaLevel,w=this.detail,f=w.noise(s*.05,n*.05)*.5+w.noise(s*.4,n*.4,3)*.25,x=(1-T(1.5,5.5,p+f*3))*(1-T(.25,.45,o)),g=T(this.heightScale*.55,this.heightScale*.68,p+f*6)*(1-T(.3,.5,o)),c=T(.22+f*.05,.42+f*.05,o)+T(this.heightScale*.45,this.heightScale*.7,p)*.4,u=T(.15,.55,w.fbm(s*.012,n*.012,{octaves:2,seedOffset:9}))*.6*(1-g),y=[Math.max(.05,1-Math.min(1,x+g+c+u)),Math.min(1,c),x,g,u],d=0,b=0;for(let k=0;k<5;k++)d+=y[k],y[k]>y[b]&&(b=k);let v=0,m=0,z=0;for(let k=0;k<5;k++){let A=ct[k].color,M=y[k]/d;v+=A[0]*M,m+=A[1]*M,z+=A[2]*M}let I=1+f*.22;return r[0]=Math.min(1,v*I),r[1]=Math.min(1,m*I),r[2]=Math.min(1,z*I),b}generateChunk(s,n,{chunkSize:e=64,cells:t=32}={}){if(!Number.isInteger(t)||t<2)throw new RangeError("generateChunk: cells \\u306F 2 \\u4EE5\\u4E0A\\u306E\\u6574\\u6570\\u304C\\u5FC5\\u8981\\u3067\\u3059\\u3002");let r=new C(s,n,e,t),i=r.cell,o=s*e,p=n*e,w=t+1,f=t+3,x=new Float64Array(f*f);for(let a=-1;a<=t+1;a++)for(let y=-1;y<=t+1;y++)x[(a+1)*f+(y+1)]=this.heightAt(o+y*i,p+a*i);let g=1/0,c=-1/0,u=[0,0,0];for(let a=0;a<=t;a++)for(let y=0;y<=t;y++){let d=(a+1)*f+(y+1),b=x[d],v=a*w+y,m=(x[d+1]-x[d-1])/(2*i),z=(x[d+f]-x[d-f])/(2*i),I=Math.hypot(m,1,z),k=-m/I,A=1/I,M=-z/I;r.heights[v]=b,r.normals[v*3]=k,r.normals[v*3+1]=A,r.normals[v*3+2]=M,r.materials[v]=this._shade(o+y*i,p+a*i,b,A,u),r.colors[v*3]=u[0],r.colors[v*3+1]=u[1],r.colors[v*3+2]=u[2],b<g&&(g=b),b>c&&(c=b)}return r.minY=g,r.maxY=c,r.hf=new R({heights:r.heights,nx:t,nz:t,cell:i}),this._scatter(r),r}_scatter(s){let n=this.options,e=et(J(this.seedInt,s.cx,s.cz)),t=s.chunkSize,r=[],i=[],o=Math.round(60*n.treeDensity),p=Math.round(14*n.rockDensity),w=s.cx*t,f=s.cz*t,x=[0,1,0];for(let g=0;g<o;g++){let c=e()*t,u=e()*t,a=e(),y=e(),d=e();if(this.detail.fbm((w+c)*.006,(f+u)*.006,{octaves:2,seedOffset:7})*2.5<-.15+a*.7||!s.normalAtLocal(c,u,x))continue;let v=s.heightAtLocal(c,u),m=v-this.seaLevel;if(x[1]<.86||m<5||m>this.heightScale*.5)continue;let z=s.index(Math.min(s.cells,Math.round(c/s.cell)),Math.min(s.cells,Math.round(u/s.cell)));s.materials[z]!==rt.grass&&s.materials[z]!==rt.dirt||r.push(c,v,u,.8+y*.9,d*Math.PI*2)}for(let g=0;g<p;g++){let c=e()*t,u=e()*t,a=e(),y=e();if(!s.normalAtLocal(c,u,x))continue;let d=s.heightAtLocal(c,u);d-this.seaLevel<this.heightScale*.03||i.push(c,d,u,.5+a*1.4,y*Math.PI*2)}s.trees=Float32Array.from(r),s.rocks=Float32Array.from(i)}};function it(h,s=1,n={}){let e=h.cells;if(!Number.isInteger(s)||s<1||e%s)throw new RangeError("buildTerrainArrays: step \\u306F cells("+e+") \\u3092\\u5272\\u308A\\u5207\\u308B\\u6B63\\u306E\\u6574\\u6570\\u304C\\u5FC5\\u8981\\u3067\\u3059\\u3002");let t=e/s+1,r=n.skirt!==!1,i=n.skirtDepth===void 0?h.cell*s*.6+.6:n.skirtDepth,o=(n.uvPerChunk||8)/h.chunkSize,p=t*t,w=r?4*t:0,f=p+w,x=6*(t-1)*(t-1),g=r?4*(t-1)*6:0,c=n.morphStep|0,u=c>s&&c%s===0&&e%c===0,a=u?new Float32Array(f):null,y=new Float32Array(f*3),d=new Float32Array(f*3),b=new Float32Array(f*3),v=new Float32Array(f*2),m=f>65535?new Uint32Array(x+g):new Uint16Array(x+g),z=e+1,I=h.cell,k=(M,E,l,j)=>{let F=l*s*z+E*s,_=E*s*I,D=l*s*I;if(y[M*3]=_,y[M*3+1]=h.heights[F]-j,y[M*3+2]=D,d[M*3]=h.normals[F*3],d[M*3+1]=h.normals[F*3+1],d[M*3+2]=h.normals[F*3+2],a)if(j)a[M]=a[l*t+E];else{let X=E*s,Z=l*s,$=e/c,G=Math.min(Math.floor(X/c),$-1),P=Math.min(Math.floor(Z/c),$-1),q=(X-G*c)/c,V=(Z-P*c)/c,Y=h.heights,H=Y[P*c*z+G*c],S=Y[P*c*z+(G+1)*c],tt=Y[(P+1)*c*z+G*c],st=Y[(P+1)*c*z+(G+1)*c];a[M]=(q>=V?H+q*(S-H)+V*(st-S):H+q*(st-tt)+V*(tt-H))-Y[F]}b[M*3]=h.colors[F*3],b[M*3+1]=h.colors[F*3+1],b[M*3+2]=h.colors[F*3+2],v[M*2]=_*o,v[M*2+1]=D*o};for(let M=0;M<t;M++)for(let E=0;E<t;E++)k(M*t+E,E,M,0);let A=0;for(let M=0;M<t-1;M++)for(let E=0;E<t-1;E++){let l=M*t+E,j=l+1,F=l+t,_=F+1;m[A++]=l,m[A++]=_,m[A++]=j,m[A++]=l,m[A++]=F,m[A++]=_}if(r){let M=[p,p+t,p+2*t,p+3*t];for(let l=0;l<t;l++)k(M[0]+l,l,0,i),k(M[1]+l,l,t-1,i),k(M[2]+l,0,l,i),k(M[3]+l,t-1,l,i);let E=(l,j,F,_,D)=>{D?(m[A++]=l,m[A++]=_,m[A++]=j,m[A++]=l,m[A++]=F,m[A++]=_):(m[A++]=l,m[A++]=j,m[A++]=_,m[A++]=l,m[A++]=_,m[A++]=F)};for(let l=0;l<t-1;l++)E(l,l+1,M[0]+l,M[0]+l+1,!1),E((t-1)*t+l,(t-1)*t+l+1,M[1]+l,M[1]+l+1,!0),E(l*t,(l+1)*t,M[2]+l,M[2]+l+1,!0),E(l*t+t-1,(l+1)*t+t-1,M[3]+l,M[3]+l+1,!1)}return{positions:y,normals:d,colors:b,uvs:v,indices:m,morph:a}}var Q=()=>typeof performance<"u"?performance.now():Date.now();function ot(h,s){let n=Q(),e=h.generateChunk(s.cx,s.cz,{chunkSize:s.chunkSize,cells:s.cells}),t=Q(),r=[];if(s.meshLods!==!1)for(let i=0;i<s.steps.length;i++)r.push(it(e,s.steps[i],{morphStep:s.geomorph!==!1&&s.steps[i+1]||0}));return{data:e,lods:r,genMs:t-n,meshMs:Q()-t}}function ht(h,s){let n=s.data,e=[],t=i=>(i&&e.indexOf(i.buffer)<0&&e.push(i.buffer),i);return{msg:{type:"result",id:h,cx:n.cx,cz:n.cz,chunkSize:n.chunkSize,cells:n.cells,genMs:s.genMs,meshMs:s.meshMs,minY:n.minY,maxY:n.maxY,heights:t(n.heights),normals:t(n.normals),colors:t(n.colors),materials:t(n.materials),trees:t(n.trees),rocks:t(n.rocks),lods:s.lods.map(i=>({positions:t(i.positions),normals:t(i.normals),colors:t(i.colors),uvs:t(i.uvs),indices:t(i.indices),morph:t(i.morph)}))},buffers:e}}var B=null;self.onmessage=h=>{let s=h.data;try{switch(s.type){case"init":B=new N(s.terrain||{}),self.postMessage({type:"ready"});break;case"gen":{B||(B=new N(s.terrain||{}));let n=ot(B,s.job),e=ht(s.id,n);self.postMessage(e.msg,e.buffers);break}case"__test_crash":queueMicrotask(()=>{throw new Error("\\u30C6\\u30B9\\u30C8\\u7528\\u306E\\u7570\\u5E38\\u7D42\\u4E86")});break;case"__test_hang":for(;;);}}catch(n){self.postMessage({type:"fail",id:s.id,message:String(n&&n.message||n)})}};})();\n';
 
 // src/world/terrain-job.js
 var tnow = () => typeof performance !== "undefined" ? performance.now() : Date.now();
@@ -20431,7 +33304,7 @@ function defaultWorkerFactory() {
 var TASK_ID = 1;
 var TerrainWorkerPool = class {
   /**
-   * @param {{terrain?:object, workers?:number, timeoutMs?:number, maxRetries?:number, maxRestarts?:number, factory?:Function}} o
+   * @param {{terrain:(object|undefined), workers:(number|undefined), timeoutMs:(number|undefined), maxRetries:(number|undefined), maxRestarts:(number|undefined), factory:(Function|undefined)}} o
    *  workers(既定: ブラウザ = min(4, hardwareConcurrency-1) 以上 1 / Node = 2)  timeoutMs(15000)  maxRetries(2)  maxRestarts(8)  factory(テスト用: () => Worker 互換)
    */
   constructor(o = {}) {
@@ -20470,7 +33343,7 @@ var TerrainWorkerPool = class {
   }
   /** 仕事を投入する。priority は小さいほど先。tag は呼び出し側の目印（reprioritize で使う）。 */
   submit(job, priority = 0, tag = null) {
-    if (!this.available) throw new MassiveEngineError("TerrainWorkerPool: " + (this.disabledReason || "\u5229\u7528\u3067\u304D\u307E\u305B\u3093"), "E_WORKER_UNAVAILABLE");
+    if (!this.available) throw new MassiveEngineError2("TerrainWorkerPool: " + (this.disabledReason || "\u5229\u7528\u3067\u304D\u307E\u305B\u3093"), "E_WORKER_UNAVAILABLE");
     const t = { id: TASK_ID++, job, priority, tag, state: "queued", result: null, error: null, retries: 0, submittedAt: now(), startedAt: 0, doneAt: 0, workerId: -1 };
     this._insert(t);
     this.stats.submitted++;
@@ -20567,7 +33440,7 @@ var TerrainWorkerPool = class {
     }
     slot.task = null;
     if (m.type === "fail") {
-      this._fail(t, new MassiveEngineError("\u30EF\u30FC\u30AB\u30FC\u306E\u5730\u5F62\u751F\u6210\u304C\u5931\u6557: " + m.message, "E_WORKER_JOB"));
+      this._fail(t, new MassiveEngineError2("\u30EF\u30FC\u30AB\u30FC\u306E\u5730\u5F62\u751F\u6210\u304C\u5931\u6557: " + m.message, "E_WORKER_JOB"));
       this._pump();
       return;
     }
@@ -20604,7 +33477,7 @@ var TerrainWorkerPool = class {
     this.stats.restarts++;
     if (this.stats.restarts > this.maxRestarts) {
       this._disable("Worker \u304C\u7E70\u308A\u8FD4\u3057\u7570\u5E38\u7D42\u4E86\u3057\u305F\u305F\u3081\u7121\u52B9\u5316\u3057\u307E\u3057\u305F\uFF08" + msg + "\uFF09");
-      if (t) this._fail(t, new MassiveEngineError(this.disabledReason, "E_WORKER_DISABLED"));
+      if (t) this._fail(t, new MassiveEngineError2(this.disabledReason, "E_WORKER_DISABLED"));
       return;
     }
     try {
@@ -20613,10 +33486,10 @@ var TerrainWorkerPool = class {
       const i = this.slots.indexOf(slot);
       if (i >= 0) this.slots.splice(i, 1);
       this._disable("Worker \u3092\u518D\u8D77\u52D5\u3067\u304D\u307E\u305B\u3093: " + (e && e.message || e));
-      if (t) this._fail(t, new MassiveEngineError(this.disabledReason, "E_WORKER_DISABLED"));
+      if (t) this._fail(t, new MassiveEngineError2(this.disabledReason, "E_WORKER_DISABLED"));
       return;
     }
-    if (t) this._requeueOrFail(t, new MassiveEngineError("\u30EF\u30FC\u30AB\u30FC\u304C\u7570\u5E38\u7D42\u4E86: " + msg, "E_WORKER"));
+    if (t) this._requeueOrFail(t, new MassiveEngineError2("\u30EF\u30FC\u30AB\u30FC\u304C\u7570\u5E38\u7D42\u4E86: " + msg, "E_WORKER"));
     this._pump();
   }
   _requeueOrFail(t, err) {
@@ -20637,10 +33510,10 @@ var TerrainWorkerPool = class {
   _disable(reason) {
     this.disabled = true;
     this.disabledReason = reason;
-    for (const t of this.queue.splice(0)) this._fail(t, new MassiveEngineError(reason, "E_WORKER_DISABLED"));
+    for (const t of this.queue.splice(0)) this._fail(t, new MassiveEngineError2(reason, "E_WORKER_DISABLED"));
     for (const s of this.slots) {
       if (s.task) {
-        this._fail(s.task, new MassiveEngineError(reason, "E_WORKER_DISABLED"));
+        this._fail(s.task, new MassiveEngineError2(reason, "E_WORKER_DISABLED"));
         s.task = null;
       }
       if (s.w) {
@@ -21050,7 +33923,7 @@ var LODGroup = class {
   }
 };
 var LODManager = class {
-  /** @param {{staticMoveThreshold?:number, farEvalInterval?:number}} [o] */
+  /** @param {{staticMoveThreshold:(number|undefined), farEvalInterval:(number|undefined)}} [o] */
   constructor(o = {}) {
     this.groups = /* @__PURE__ */ new Set();
     this.fading = /* @__PURE__ */ new Set();
@@ -21268,7 +34141,7 @@ var ObjectPool = class {
 
 // src/world/physics.js
 var ChunkPhysics = class {
-  /** @param {import('../rigid/world.js').RigidBodyWorld} rigid @param {{tileCells?:number, props?:boolean, group?:number}} o */
+  /** @param {import('../rigid/world.js').RigidBodyWorld} rigid @param {{tileCells:(number|undefined), props:(boolean|undefined), group:(number|undefined)}} o */
   constructor(rigid, o = {}) {
     this.rigid = rigid;
     this.tileCells = o.tileCells || 8;
@@ -21345,7 +34218,7 @@ var ChunkEntityManager = class {
   }
   /**
    * @param {number} h ECS ハンドル
-   * @param {{freezeUntilGround?:boolean, dormantLogic?:Function, logicInterval?:number, throttle?:boolean}} [o]
+   * @param {{freezeUntilGround:(boolean|undefined), dormantLogic:(Function|undefined), logicInterval:(number|undefined), throttle:(boolean|undefined)}} [o]
    */
   track(h, o = {}) {
     if (this.recs.has(h)) return h;
@@ -22074,7 +34947,7 @@ var StreamingWorld = class extends Emitter {
   /* ---------------- 毎フレーム ---------------- */
   /**
    * 1 フレームぶんの処理（同じ Game フレームで 2 回呼んでも 2 回目は何もしない）。
-   * @param {{budgetMs?:number, dt?:number, force?:boolean}} [o] budgetMs を Infinity にすると予算なし（ロード画面・テスト用）。dt は休眠ロジック等に渡す経過秒（省略時は Game の dt）
+   * @param {{budgetMs:(number|undefined), dt:(number|undefined), force:(boolean|undefined)}} [o] budgetMs を Infinity にすると予算なし（ロード画面・テスト用）。dt は休眠ロジック等に渡す経過秒（省略時は Game の dt）
    */
   update(o = {}) {
     if (this.disposed) return this;
@@ -22157,7 +35030,7 @@ var StreamingWorld = class extends Emitter {
     const S = this.chunkSize, R = this.effLoadRadius, px = this.center.x / S, pz = this.center.z / S, max = this.options.maxLoadedChunks, want = [], t = now();
     const sp = Math.hypot(this.velocity.x, this.velocity.z), spN = Math.min(1, sp / this.options.lodSpeedRef), ahead = this.memory.stage >= 2 ? 0 : this.options.lookAhead * 2 * spN, fx = sp > 1 ? this.velocity.x / sp : 0, fz = sp > 1 ? this.velocity.z / sp : 0;
     this.aheadChunks = ahead;
-    const U2 = this.options.unloadRadius + ahead, Rm = R + ahead;
+    const U6 = this.options.unloadRadius + ahead, Rm = R + ahead;
     for (let cz = Math.floor(pz - Rm - 1); cz <= Math.ceil(pz + Rm); cz++) for (let cx = Math.floor(px - Rm - 1); cx <= Math.ceil(px + Rm); cx++) {
       const dx = cx + 0.5 - px, dz = cz + 0.5 - pz, d = Math.hypot(dx, dz);
       let ok = d <= R;
@@ -22182,7 +35055,7 @@ var StreamingWorld = class extends Emitter {
         if (!wantKeys.has(c.key)) this._cancel(c);
         continue;
       }
-      if (d > U2) list.push(c);
+      if (d > U6) list.push(c);
     }
     let over = this.chunks.size - max;
     if (over > 0) {
@@ -22444,11 +35317,11 @@ var StreamingWorld = class extends Emitter {
     const list = this._unloadList;
     if (!list.length) return;
     let n = unlimited ? Infinity : this.options.maxUnloadsPerFrame;
-    const U2 = this.options.unloadRadius + (this.aheadChunks || 0);
+    const U6 = this.options.unloadRadius + (this.aheadChunks || 0);
     while (list.length && n-- > 0) {
       const c = list.shift();
       if (c.state !== CHUNK_STATE.LOADED || this.chunks.get(c.key) !== c) continue;
-      if (this.chunkDistance(c) <= U2 && this.chunks.size <= this.options.maxLoadedChunks) {
+      if (this.chunkDistance(c) <= U6 && this.chunks.size <= this.options.maxLoadedChunks) {
         this.stats.counters.staleUnloadsSkipped++;
         continue;
       }
@@ -22738,7 +35611,7 @@ var c0Prop = (sw) => sw.options.propMaxLod;
 
 // src/world/origin.js
 var FloatingOrigin = class extends Emitter {
-  /** @param {{threshold?:number, snap?:number, axes?:'xz'|'xyz', x?:number, y?:number, z?:number}} [o] */
+  /** @param {{threshold:(number|undefined), snap:(number|undefined), axes:('xz'|'xyz'|undefined), x:(number|undefined), y:(number|undefined), z:(number|undefined)}} [o] */
   constructor(o = {}) {
     super();
     this.threshold = o.threshold === void 0 ? 1024 : o.threshold;
@@ -22793,7 +35666,7 @@ var FloatingOrigin = class extends Emitter {
   }
   /** 原点を (dx,dy,dz) だけ動かす（描画座標は -d）。dx 等は snap の倍数にすることを推奨。 */
   shift(dx, dy = 0, dz = 0) {
-    if (this._shifting) throw new MassiveEngineError("FloatingOrigin.shift: \u518D\u914D\u7F6E\u4E2D\u306B\u518D\u5165\u3067\u304D\u307E\u305B\u3093\u3002", "E_ORIGIN");
+    if (this._shifting) throw new MassiveEngineError2("FloatingOrigin.shift: \u518D\u914D\u7F6E\u4E2D\u306B\u518D\u5165\u3067\u304D\u307E\u305B\u3093\u3002", "E_ORIGIN");
     if (!(isFinite(dx) && isFinite(dy) && isFinite(dz))) throw new RangeError("FloatingOrigin.shift: \u6709\u9650\u6570\u304C\u5FC5\u8981\u3067\u3059\u3002");
     if (dx === 0 && dy === 0 && dz === 0) return false;
     this._shifting = true;
@@ -22828,10 +35701,10 @@ var FloatingOrigin = class extends Emitter {
    *  - 剛体ワールド（RigidBodyWorld.shiftOrigin）  - ECS の Transform（x,y,z）  - シーン直下の子ノード（userData.noOriginShift が true のものを除く）
    *  - カメラ位置・OrbitControls の target（Engine があるとき）
    * @param {import('../game/game.js').Game} game
-   * @param {{nodes?:boolean, camera?:boolean, ecs?:boolean, physics?:boolean}} [o] 同期する対象（既定すべて true）
+   * @param {{nodes:(boolean|undefined), camera:(boolean|undefined), ecs:(boolean|undefined), physics:(boolean|undefined)}} [o] 同期する対象（既定すべて true）
    */
   attachGame(game, o = {}) {
-    if (this.game) throw new MassiveEngineError("FloatingOrigin: \u3059\u3067\u306B Game \u306B\u63A5\u7D9A\u6E08\u307F\u3067\u3059\u3002", "E_ORIGIN");
+    if (this.game) throw new MassiveEngineError2("FloatingOrigin: \u3059\u3067\u306B Game \u306B\u63A5\u7D9A\u6E08\u307F\u3067\u3059\u3002", "E_ORIGIN");
     this.game = game;
     game.origin = this;
     const un = [];
@@ -23053,13 +35926,13 @@ var Game = class extends Emitter {
     return this;
   }
   _assertAlive() {
-    if (this.disposed) throw new MassiveEngineError("Game \u306F\u7834\u68C4\u6E08\u307F\u3067\u3059\u3002", "E_DISPOSED");
+    if (this.disposed) throw new MassiveEngineError2("Game \u306F\u7834\u68C4\u6E08\u307F\u3067\u3059\u3002", "E_DISPOSED");
   }
   /* ---------------- 物理・衝突 ---------------- */
   /** 剛体物理（RigidBodyWorld）を有効化。固定刻みは Game のものに揃う。 */
   enablePhysics(options = {}) {
     this._assertAlive();
-    if (this.rigid) throw new MassiveEngineError("\u7269\u7406\u306F\u65E2\u306B\u6709\u52B9\u3067\u3059\u3002", "E_PHYSICS_EXISTS");
+    if (this.rigid) throw new MassiveEngineError2("\u7269\u7406\u306F\u65E2\u306B\u6709\u52B9\u3067\u3059\u3002", "E_PHYSICS_EXISTS");
     const o = Object.assign({ interpolate: true, onWarning: (m) => this.emit("warning", { message: m }) }, options);
     o.fixedTimeStep = this._fixedDt;
     delete o.maxFrameDt;
@@ -23086,12 +35959,12 @@ var Game = class extends Emitter {
     return this;
   }
   _needPhysics() {
-    if (!this.rigid) throw new MassiveEngineError("\u7269\u7406\u304C\u6709\u52B9\u3067\u306F\u3042\u308A\u307E\u305B\u3093\uFF08new Game({ physics: true }) \u304B enablePhysics()\uFF09\u3002", "E_NO_PHYSICS");
+    if (!this.rigid) throw new MassiveEngineError2("\u7269\u7406\u304C\u6709\u52B9\u3067\u306F\u3042\u308A\u307E\u305B\u3093\uFF08new Game({ physics: true }) \u304B enablePhysics()\uFF09\u3002", "E_NO_PHYSICS");
     return this.rigid;
   }
   enableCollision(options = {}) {
     this._assertAlive();
-    if (this.collision) throw new MassiveEngineError("\u885D\u7A81\u30EF\u30FC\u30EB\u30C9\u306F\u65E2\u306B\u6709\u52B9\u3067\u3059\u3002", "E_COLLISION_EXISTS");
+    if (this.collision) throw new MassiveEngineError2("\u885D\u7A81\u30EF\u30FC\u30EB\u30C9\u306F\u65E2\u306B\u6709\u52B9\u3067\u3059\u3002", "E_COLLISION_EXISTS");
     this.collision = new CollisionWorld(Object.assign({ onWarning: (m) => this.emit("warning", { message: m }) }, options));
     return this.collision;
   }
@@ -23586,13 +36459,13 @@ var HingeConstraint = class {
     this.ax = norm3(this.ax);
     this.bx = norm3(this.bx);
     this.t1 = perp32(this.ax);
-    this.t2 = cross3(this.ax, this.t1);
-    this.axisError = cross3(this.ax, this.bx);
+    this.t2 = cross32(this.ax, this.t1);
+    this.axisError = cross32(this.ax, this.bx);
     this.ra = rotate(A, ia, perpendicular(this.axisA));
     this.rb = rotate(A, ib, perpendicular(this.axisB));
     this.ra = norm3(this.ra);
     this.rb = norm3(this.rb);
-    let sin = dot3(this.ax, cross3(this.ra, this.rb));
+    let sin = dot3(this.ax, cross32(this.ra, this.rb));
     let cos = Math.max(-1, Math.min(1, dot3(this.ra, this.rb)));
     let angle = Math.atan2(sin, cos);
     if (this.referenceAngle === void 0) this.referenceAngle = angle;
@@ -23720,7 +36593,7 @@ var SliderConstraint = class {
     if (!setup(w, this)) return;
     this.axis = norm3(rotate(w.rotm, this.ia * 9, this.axisA));
     this.t1 = perp32(this.axis);
-    this.t2 = cross3(this.axis, this.t1);
+    this.t2 = cross32(this.axis, this.t1);
     this.dt = dt;
     const d = [this.pb[0] - this.pa[0], this.pb[1] - this.pa[1], this.pb[2] - this.pa[2]], along = dot3(d, this.axis);
     this.rows = [{ n: this.t1, C: dot3(d, this.t1) }, { n: this.t2, C: dot3(d, this.t2) }];
@@ -23778,7 +36651,7 @@ var ConeConstraint = class {
     this.ax = norm3(rotate(w.rotm, this.ia * 9, this.axisA));
     this.bx = norm3(rotate(w.rotm, this.ib * 9, this.axisB));
     this.angle = Math.acos(clamp3(dot3(this.ax, this.bx), -1, 1));
-    this.n = cross3(this.ax, this.bx);
+    this.n = cross32(this.ax, this.bx);
     const l = Math.hypot(...this.n);
     this.n = l > 1e-9 ? this.n.map((v) => v / l) : perp32(this.ax);
     this.error = Math.max(0, this.angle - this.maxAngle);
@@ -23888,12 +36761,12 @@ function rotate(R, i, v) {
 function dot3(a, b) {
   return a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
 }
-function cross3(a, b) {
+function cross32(a, b) {
   return [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
 }
 function perp32(a) {
   const u = Math.abs(a[0]) < 0.8 ? [1, 0, 0] : [0, 1, 0];
-  return norm3(cross3(a, u));
+  return norm3(cross32(a, u));
 }
 function perpendicular(a) {
   return perp32(norm3(a));
@@ -23925,6 +36798,109 @@ function applyAngularImpulse(w, a, b, n, lambda) {
   w.ang[vb + 1] += w.iw[ib + 3] * x + w.iw[ib + 4] * y + w.iw[ib + 5] * z;
   w.ang[vb + 2] += w.iw[ib + 6] * x + w.iw[ib + 7] * y + w.iw[ib + 8] * z;
 }
+
+// src/ibl.js
+var Y00 = 0.282095;
+var Y1 = 0.488603;
+var Y2 = 1.092548;
+var Y20 = 0.315392;
+var Y22 = 0.546274;
+function shBasis(x, y, z, out = new Float64Array(9)) {
+  out[0] = Y00;
+  out[1] = Y1 * y;
+  out[2] = Y1 * z;
+  out[3] = Y1 * x;
+  out[4] = Y2 * x * y;
+  out[5] = Y2 * y * z;
+  out[6] = Y20 * (3 * z * z - 1);
+  out[7] = Y2 * x * z;
+  out[8] = Y22 * (x * x - y * y);
+  return out;
+}
+var CONVOLVE = [Math.PI, 2 * Math.PI / 3, 2 * Math.PI / 3, 2 * Math.PI / 3, Math.PI / 4, Math.PI / 4, Math.PI / 4, Math.PI / 4, Math.PI / 4];
+function shConvolveIrradiance(proj) {
+  const out = new Float32Array(27);
+  for (let k = 0; k < 9; k++) for (let c = 0; c < 3; c++) out[k * 3 + c] = proj[k * 3 + c] * CONVOLVE[k];
+  return out;
+}
+function shIrradiance(coeffs, n) {
+  const [x, y, z] = n, b = shBasis(x, y, z);
+  let r = 0, g = 0, b2 = 0;
+  for (let k = 0; k < 9; k++) {
+    r += coeffs[k * 3] * b[k];
+    g += coeffs[k * 3 + 1] * b[k];
+    b2 += coeffs[k * 3 + 2] * b[k];
+  }
+  return [r, g, b2];
+}
+function encodeRGBE(r, g, b, out = new Uint8Array(4)) {
+  const m = Math.max(r, g, b);
+  if (!(m > 1e-32) || !Number.isFinite(m)) {
+    out[0] = out[1] = out[2] = out[3] = 0;
+    return out;
+  }
+  let e = Math.ceil(Math.log2(m));
+  const scale = 256 / Math.pow(2, e);
+  out[0] = Math.max(0, Math.min(255, Math.floor(r * scale)));
+  out[1] = Math.max(0, Math.min(255, Math.floor(g * scale)));
+  out[2] = Math.max(0, Math.min(255, Math.floor(b * scale)));
+  out[3] = Math.max(0, Math.min(255, e + 128));
+  return out;
+}
+function decodeRGBE(r, g, b, e) {
+  if (e === 0) return [0, 0, 0];
+  const f = Math.pow(2, e - 128 - 8);
+  return [r * f, g * f, b * f];
+}
+var EnvironmentMap = class {
+  /**
+   * @param {{width:number,height:number,data?:Float32Array,rgbe?:Uint8Array}} hdr parseHDR の戻り値（または同等のデータ）
+   * @param {{intensity?:number,name?:string}} [options]
+   */
+  constructor(hdr, { intensity = 1, name = "" } = {}) {
+    if (!hdr || !(hdr.width > 0) || !(hdr.height > 0)) throw new TypeError("EnvironmentMap: {width,height,data} \u304C\u5FC5\u8981\u3067\u3059\u3002");
+    const w = this.width = hdr.width | 0, h = this.height = hdr.height | 0;
+    if (!hdr.data && !hdr.rgbe) throw new TypeError("EnvironmentMap: data\uFF08Float32Array RGB\uFF09\u307E\u305F\u306F rgbe \u304C\u5FC5\u8981\u3067\u3059\u3002");
+    this.name = name;
+    this.intensity = Number.isFinite(intensity) ? Math.max(0, intensity) : 1;
+    if (hdr.rgbe && hdr.rgbe.length === w * h * 4) this.rgbe = Uint8Array.from(hdr.rgbe);
+    else {
+      this.rgbe = new Uint8Array(w * h * 4);
+      for (let i = 0; i < w * h; i++) encodeRGBE(hdr.data[i * 3], hdr.data[i * 3 + 1], hdr.data[i * 3 + 2], this.rgbe.subarray(i * 4, i * 4 + 4));
+    }
+    this.mipCount = Math.floor(Math.log2(Math.max(w, h))) + 1;
+    this.sh = this._project(hdr.data);
+    this.texture = new Texture({ data: this.rgbe, width: w, height: h }, { name: name || "environment", minFilter: "mipmap", magFilter: "linear", wrapS: "repeat", wrapT: "clamp", flipY: false });
+  }
+  _project(data) {
+    const w = this.width, h = this.height, proj = new Float32Array(27), b = new Float64Array(9);
+    const get = (x, y) => {
+      const o = (y * w + x) * 3;
+      return data ? [data[o], data[o + 1], data[o + 2]] : decodeRGBE(this.rgbe[(y * w + x) * 4], this.rgbe[(y * w + x) * 4 + 1], this.rgbe[(y * w + x) * 4 + 2], this.rgbe[(y * w + x) * 4 + 3]);
+    };
+    for (let y = 0; y < h; y++) {
+      const v = (y + 0.5) / h, theta = (1 - v) * Math.PI, st = Math.sin(theta), ct = Math.cos(theta), dw = st * (Math.PI / h) * (2 * Math.PI / w);
+      for (let x = 0; x < w; x++) {
+        const phi = ((x + 0.5) / w - 0.5) * 2 * Math.PI, dx = st * Math.cos(phi), dy = ct, dz = st * Math.sin(phi);
+        shBasis(dx, dy, dz, b);
+        const c = get(x, y);
+        for (let k = 0; k < 9; k++) {
+          proj[k * 3] += c[0] * b[k] * dw;
+          proj[k * 3 + 1] += c[1] * b[k] * dw;
+          proj[k * 3 + 2] += c[2] * b[k] * dw;
+        }
+      }
+    }
+    return shConvolveIrradiance(proj);
+  }
+  /** roughness（0..1）に対応する mip レベル。 */
+  lodForRoughness(roughness) {
+    return Math.max(0, Math.min(this.mipCount - 1, roughness * (this.mipCount - 1)));
+  }
+  dispose() {
+    this.texture.dispose();
+  }
+};
 
 // src/navigation.js
 var NavigationGrid = class _NavigationGrid {
@@ -23982,7 +36958,7 @@ var NavigationGrid = class _NavigationGrid {
     return out;
   }
   /** Array endpoints are [cellX,cellZ]; object endpoints use world-space {x,z}. */
-  findPath(start, goal, { maxVisited = this.width * this.height, smooth: smooth2 = false } = {}) {
+  findPath(start, goal, { maxVisited = this.width * this.height, smooth: smooth3 = false } = {}) {
     if (!(Number.isInteger(maxVisited) && maxVisited > 0)) throw new RangeError("maxVisited must be a positive integer");
     let [sx, sz] = Array.isArray(start) ? start : this.worldToCell(start.x, start.z), [gx, gz] = Array.isArray(goal) ? goal : this.worldToCell(goal.x, goal.z);
     if (![sx, sz, gx, gz].every(Number.isInteger)) return null;
@@ -24047,7 +37023,7 @@ var NavigationGrid = class _NavigationGrid {
       if (i === si) break;
     }
     cells.reverse();
-    const route = smooth2 ? this._smoothCells(cells) : cells;
+    const route = smooth3 ? this._smoothCells(cells) : cells;
     return route.map((c) => this.cellToWorld(c[0], c[1]));
   }
   _lineClear(a, b) {
@@ -24204,6 +37180,68 @@ var CharacterController = class {
   }
 };
 
+// src/sun.js
+var SUN_AZIMUTH_RANGE = Object.freeze([-180, 180]);
+var SUN_ELEVATION_RANGE = Object.freeze([-10, 90]);
+var D = Math.PI / 180;
+var num2 = (v, d) => Number.isFinite(v) ? v : d;
+var clamp4 = (v, a, b) => Math.max(a, Math.min(b, v));
+var wrap180 = (a) => a > 180 || a < -180 ? ((a + 180) % 360 + 360) % 360 - 180 : a;
+function sunVector(azimuthDeg, elevationDeg) {
+  const a = wrap180(num2(azimuthDeg, 0)) * D, e = clamp4(num2(elevationDeg, 45), -90, 90) * D, c = Math.cos(e);
+  return [c * Math.sin(a), Math.sin(e), -c * Math.cos(a)];
+}
+function sunAnglesFromVector(x, y, z) {
+  const l = Math.hypot(x, y, z) || 1;
+  return { azimuthDeg: Math.atan2(x, -z) / D, elevationDeg: Math.asin(clamp4(y / l, -1, 1)) / D };
+}
+function sunAnglesFromTime(hours) {
+  const a = num2(hours, 12) / 24 * Math.PI * 2 - Math.PI / 2;
+  return sunAnglesFromVector(Math.cos(a), Math.sin(a), 0.25);
+}
+var KEYS = [
+  //  高度  太陽色              強さ  環境光色            強さ  天頂                 地平線               霧
+  [-10, [0.45, 0.55, 0.85], 0, [0.4, 0.5, 0.82], 0.3, [6e-3, 0.012, 0.05], [0.03, 0.06, 0.15], [0.03, 0.056, 0.135]],
+  [-4, [0.95, 0.4, 0.25], 0, [0.46, 0.52, 0.82], 0.31, [0.04, 0.07, 0.22], [0.42, 0.18, 0.26], [0.28, 0.16, 0.28]],
+  [0, [1, 0.45, 0.22], 0.25, [0.6, 0.62, 0.82], 0.33, [0.12, 0.2, 0.5], [0.95, 0.4, 0.26], [0.72, 0.36, 0.36]],
+  [8, [1, 0.6, 0.3], 0.9, [0.64, 0.74, 0.9], 0.36, [0.17, 0.34, 0.7], [1, 0.54, 0.38], [0.88, 0.54, 0.46]],
+  [20, [1, 0.82, 0.58], 1, [0.78, 0.87, 0.98], 0.4, [0.15, 0.42, 0.8], [0.82, 0.76, 0.74], [0.74, 0.72, 0.76]],
+  [45, [1, 0.95, 0.87], 1.05, [0.86, 0.94, 1], 0.42, [0.05, 0.29, 0.76], [0.48, 0.73, 0.98], [0.48, 0.7, 0.93]],
+  [90, [1, 0.98, 0.94], 1.1, [0.88, 0.95, 1], 0.43, [0.03, 0.24, 0.72], [0.44, 0.7, 0.98], [0.44, 0.68, 0.93]]
+];
+var mix = (a, b, t) => Array.isArray(a) ? a.map((v, i) => v + (b[i] - v) * t) : a + (b - a) * t;
+var smooth2 = (a, b, x) => {
+  const t = clamp4((x - a) / (b - a), 0, 1);
+  return t * t * (3 - 2 * t);
+};
+function sunLighting(elevationDeg, azimuthDeg = 0) {
+  const e = clamp4(num2(elevationDeg, 45), -10, 90), az = wrap180(num2(azimuthDeg, 0));
+  let i = 0;
+  while (i < KEYS.length - 2 && e > KEYS[i + 1][0]) i++;
+  const A = KEYS[i], B = KEYS[i + 1], t = clamp4((e - A[0]) / (B[0] - A[0]), 0, 1);
+  const k = A.map((v, j) => j === 0 ? e : mix(v, B[j], t));
+  const moon = e < -2;
+  const moonAmount = moon ? 0.22 * (1 - smooth2(-7, -2, e)) : 0;
+  const lightElevation = moon ? 35 : Math.max(e, 1.5), lightAzimuth = moon ? wrap180(az + 180) : az;
+  return {
+    elevationDeg: e,
+    azimuthDeg: az,
+    moon,
+    lightAzimuthDeg: lightAzimuth,
+    lightElevationDeg: lightElevation,
+    sunColor: moon ? [0.55, 0.68, 1] : k[1],
+    sunIntensity: moon ? moonAmount : k[2] * smooth2(-2, 0, e),
+    ambientColor: k[3],
+    ambientIntensity: k[4],
+    skyTop: k[5],
+    skyHorizon: k[6],
+    fogColor: k[7],
+    daylight: smooth2(-6, 12, e),
+    starOpacity: 1 - smooth2(-8, 2, e),
+    discVisibility: smooth2(-1.5, 1.5, e)
+  };
+}
+
 // src/environment.js
 function smoothstep(edge0, edge1, x) {
   const t = Math.max(0, Math.min(1, (x - edge0) / (edge1 - edge0)));
@@ -24236,6 +37274,11 @@ var DayNightCycle = class {
     this._elapsed += dt;
     if (this.updateRate > 0 && this._elapsed < this.updateRate) return this;
     this._elapsed = 0;
+    if (this.manualSun) {
+      this._applyManualSun();
+      this.time = (this.time + dt / this.dayLength * 24) % 24;
+      return this;
+    }
     const a = this.time / 24 * Math.PI * 2 - Math.PI / 2, y = Math.sin(a), day = Math.max(0, y), dx = Math.cos(a), dy = Math.max(-0.2, y), dz = 0.25, l = Math.hypot(dx, dy, dz) || 1;
     if (this.sun) {
       if (this.sun.direction) {
@@ -24266,6 +37309,35 @@ var DayNightCycle = class {
     }
     this.time = (this.time + dt / this.dayLength * 24) % 24;
     return this;
+  }
+  /** 太陽を方位角・高度角（度）で直接指定する。以後は時刻で太陽が上書きされない。方位の基準は sun.js を参照。 */
+  setSunAngles(azimuthDeg, elevationDeg) {
+    if (!Number.isFinite(azimuthDeg) || !Number.isFinite(elevationDeg)) throw new TypeError("sun angles must be finite");
+    this.manualSun = { azimuthDeg, elevationDeg: Math.max(SUN_ELEVATION_RANGE[0], Math.min(SUN_ELEVATION_RANGE[1], elevationDeg)) };
+    this._applyManualSun();
+    return this;
+  }
+  /** 時刻駆動へ戻す。 */
+  clearSunAngles() {
+    this.manualSun = null;
+    this._elapsed = this.updateRate;
+    return this.update(0);
+  }
+  _applyManualSun() {
+    const m = this.manualSun, l = sunLighting(m.elevationDeg, m.azimuthDeg), v = sunVector(l.lightAzimuthDeg, l.lightElevationDeg);
+    if (this.sun) {
+      if (this.sun.direction) for (let i = 0; i < 3; i++) this.sun.direction[i] = -v[i];
+      this.sun.intensity = l.sunIntensity;
+      if (this.sun.color) for (let i = 0; i < 3; i++) this.sun.color[i] = l.sunColor[i];
+    }
+    if (this.ambient) {
+      this.ambient.intensity = l.ambientIntensity;
+      if (this.ambient.color) for (let i = 0; i < 3; i++) this.ambient.color[i] = l.ambientColor[i];
+    }
+    if (this.sky) {
+      this.sky.setColors({ topColor: l.skyTop, horizonColor: l.skyHorizon, starOpacity: l.starOpacity });
+      this.sky.setSunAngles(m.azimuthDeg, m.elevationDeg);
+    } else if (this.scene) for (let i = 0; i < 3; i++) this.scene.background[i] = l.skyHorizon[i];
   }
   serialize() {
     return { version: 1, time: this.time, dayLength: this.dayLength };
@@ -24326,9 +37398,11 @@ var SkySystem = class {
   }
   setTime(hours) {
     if (!Number.isFinite(hours)) throw new TypeError("time must be finite");
+    this._colorKey = null;
     this.timeOfDay = (hours % 24 + 24) % 24;
     const daylight = Math.max(0, Math.sin(this.timeOfDay / 24 * Math.PI * 2 - Math.PI / 2));
     this.sunDirection = [Math.cos(this.timeOfDay / 24 * Math.PI * 2 - Math.PI / 2), Math.sin(this.timeOfDay / 24 * Math.PI * 2 - Math.PI / 2), 0.25];
+    this._syncDisc();
     if (this.mesh) {
       const c = this.mesh.geometry.colors, p = this.mesh.geometry.positions;
       for (let i = 0; i < c.length; i += 3) {
@@ -24347,6 +37421,53 @@ var SkySystem = class {
   setSunDirection(x, y, z) {
     const l = Math.hypot(x, y, z) || 1;
     this.sunDirection = [x / l, y / l, z / l];
+    this._syncDisc();
+    return this;
+  }
+  /** 太陽の方向を方位角・高度角（度）で指定する。 */
+  setSunAngles(azimuthDeg, elevationDeg) {
+    if (!Number.isFinite(azimuthDeg) || !Number.isFinite(elevationDeg)) throw new TypeError("sun angles must be finite");
+    const v = sunVector(azimuthDeg, elevationDeg);
+    return this.setSunDirection(v[0], v[1], v[2]);
+  }
+  /**
+   * 空シェーダで描く太陽の円盤とにじみ。sizeDeg は直径（実際の太陽は約0.53度）。
+   * glow はにじみの強さ(0-4)。intensity は円盤の明るさ（HDR 時はブルームが拾う）。地平線より下では描かない。
+   */
+  setSunDisc({ enabled = true, sizeDeg = 3, glow = 1, color = null, intensity = 6 } = {}) {
+    if (![sizeDeg, glow, intensity].every(Number.isFinite)) throw new TypeError("sun disc values must be finite");
+    if (!this.mesh) return this;
+    this.mesh.material.sunDisc = { enabled: !!enabled, sizeDeg: Math.max(0.1, Math.min(30, sizeDeg)), glow: Math.max(0, Math.min(4, glow)), intensity: Math.max(0, Math.min(50, intensity)), color: color ? color.slice(0, 3) : null, dir: [0, 1, 0], tint: [1, 1, 1], visibility: 1 };
+    this._syncDisc();
+    return this;
+  }
+  _syncDisc() {
+    const d = this.mesh?.material.sunDisc;
+    if (!d) return;
+    const v = this.sunDirection, el = Math.asin(Math.max(-1, Math.min(1, v[1]))) * 180 / Math.PI, l = sunLighting(el);
+    d.dir = v.slice();
+    d.tint = d.color || (el < -2 ? [1, 0.45, 0.22] : l.sunColor);
+    d.visibility = l.discVisibility;
+  }
+  /** 空の色を差し替える（太陽の高度との連動用）。starOpacity は 0-1。 */
+  setColors({ topColor, horizonColor, starOpacity = 0 } = {}) {
+    for (const c of [topColor, horizonColor]) if (!c || c.length < 3 || ![c[0], c[1], c[2]].every(Number.isFinite)) throw new TypeError("sky colors must be finite [r,g,b]");
+    const key = [...topColor, ...horizonColor].join();
+    if (key !== this._colorKey) {
+      this._colorKey = key;
+      this.topColor = Array.from(topColor).slice(0, 3);
+      this.horizonColor = Array.from(horizonColor).slice(0, 3);
+      if (this.mesh) {
+        const c = this.mesh.geometry.colors, p = this.mesh.geometry.positions;
+        for (let i = 0; i < c.length; i += 3) {
+          const t = smoothstep(-0.02, 0.5, p[i + 1]);
+          for (let k = 0; k < 3; k++) c[i + k] = this.horizonColor[k] * (1 - t) + this.topColor[k] * t;
+        }
+        this.mesh.geometry.needsUpdate({ bounds: false });
+      }
+      if (this.scene) for (let i = 0; i < 3; i++) this.scene.background[i] = this.horizonColor[i];
+    }
+    if (this.starMesh) this.starMesh.material.opacity = Math.max(0, Math.min(1, starOpacity)) * 0.9;
     return this;
   }
   serialize() {
@@ -24367,7 +37488,7 @@ var SkySystem = class {
   }
   update(camera) {
     if (camera && this.mesh) {
-      const p = camera.getWorldPosition();
+      const p = typeof camera.getWorldPosition === "function" ? camera.getWorldPosition() : camera.position || [0, 0, 0];
       this.mesh.setPosition(p[0], p[1], p[2]);
       this.starMesh?.setPosition(p[0], p[1], p[2]);
     }
@@ -24394,7 +37515,7 @@ function createStars(count, seed) {
     }
     idx.push(o, o + 1, o + 2, o, o + 2, o + 3);
   }
-  return new Mesh(new Geometry({ name: "sky-stars", positions: p, colors: c, indices: idx }), new Material({ vertexColors: true, unlit: true, transparent: true, opacity: 0, depthTest: false, depthWrite: false, doubleSided: true, name: "stars" }), { name: "SkyStars", frustumCulled: false });
+  return new Mesh(new Geometry({ name: "sky-stars", positions: p, colors: c, indices: idx }), new Material({ vertexColors: true, unlit: true, transparent: true, opacity: 0, depthTest: true, depthWrite: false, doubleSided: true, name: "stars" }), { name: "SkyStars", frustumCulled: false });
 }
 var FogSystem = class _FogSystem {
   constructor({ color = [0.65, 0.72, 0.8], density = 0.01, near = 10, far = 500, heightFalloff = 0, baseHeight = 0 } = {}) {
@@ -24491,502 +37612,1649 @@ var WaterSystem = class {
   }
 };
 
-// src/ik.js
-var EPS3 = 1e-9;
-var _a = new Float64Array(3);
-var _b = new Float64Array(3);
-function worldQuat(node, out) {
-  const m = node.updateWorldMatrix();
-  const sx = Math.hypot(m[0], m[1], m[2]) || 1, sy = Math.hypot(m[4], m[5], m[6]) || 1, sz = Math.hypot(m[8], m[9], m[10]) || 1;
-  return quat.fromBasis(out, m[0] / sx, m[1] / sx, m[2] / sx, m[4] / sy, m[5] / sy, m[6] / sy, m[8] / sz, m[9] / sz, m[10] / sz);
+// src/water.js
+var DEFAULT_WATER_SETTINGS = Object.freeze({
+  normalStrength: 1,
+  normalScale: 1,
+  flowSpeed: 0.35,
+  flowDirectionDeg: 35,
+  reflectionStrength: 0.85,
+  reflectionResolution: 512,
+  refractionStrength: 0.55,
+  depthDistance: 6,
+  shallowColor: "#7fd4e8",
+  deepColor: "#0b4a63",
+  skyColor: "#bfe3f2",
+  foamWidth: 0.6,
+  foamStrength: 0.7,
+  causticsStrength: 0.35,
+  rippleSize: 1.2,
+  rippleLife: 2.2,
+  sunGlitter: 1
+});
+function normalizeWaterSettings(o = {}) {
+  const d = DEFAULT_WATER_SETTINGS, res = [0, 256, 512, 1024].includes(o.reflectionResolution) ? o.reflectionResolution : d.reflectionResolution;
+  return {
+    normalStrength: clampRange(o.normalStrength, 0, 2, d.normalStrength),
+    normalScale: clampRange(o.normalScale, 0.05, 8, d.normalScale),
+    flowSpeed: clampRange(o.flowSpeed, 0, 2, d.flowSpeed),
+    flowDirectionDeg: ((Number.isFinite(o.flowDirectionDeg) ? o.flowDirectionDeg : d.flowDirectionDeg) % 360 + 360) % 360,
+    reflectionStrength: clamp01(o.reflectionStrength === void 0 ? d.reflectionStrength : o.reflectionStrength),
+    reflectionResolution: res,
+    refractionStrength: clamp01(o.refractionStrength === void 0 ? d.refractionStrength : o.refractionStrength),
+    depthDistance: clampRange(o.depthDistance, 0.1, 200, d.depthDistance),
+    shallowColor: o.shallowColor || d.shallowColor,
+    deepColor: o.deepColor || d.deepColor,
+    skyColor: o.skyColor || d.skyColor,
+    foamWidth: clampRange(o.foamWidth, 0, 20, d.foamWidth),
+    foamStrength: clamp01(o.foamStrength === void 0 ? d.foamStrength : o.foamStrength),
+    causticsStrength: clamp01(o.causticsStrength === void 0 ? d.causticsStrength : o.causticsStrength),
+    rippleSize: clampRange(o.rippleSize, 0.05, 20, d.rippleSize),
+    rippleLife: clampRange(o.rippleLife, 0.1, 30, d.rippleLife),
+    sunGlitter: clampRange(o.sunGlitter, 0, 4, d.sunGlitter)
+  };
 }
-var _qWorld = quat.create();
-var _qParent = quat.create();
-var _qDelta = quat.create();
-var _qTmp = quat.create();
-var _qLocal = quat.create();
-var _euler = new Float64Array(3);
-var _dirA = vec3.create();
-var _dirB = vec3.create();
-var _axis = new Float64Array(3);
-function rotateBoneWorld(bone, axis, angle, weight = 1) {
-  if (!(angle > EPS3) || weight <= 0) return 0;
-  const l = Math.hypot(axis[0], axis[1], axis[2]);
-  if (l < EPS3) return 0;
-  angle = Math.min(Math.PI, angle) * Math.min(1, weight);
-  quat.fromAxisAngle(_qDelta, axis[0] / l, axis[1] / l, axis[2] / l, angle);
-  worldQuat(bone, _qWorld);
-  quat.multiply(_qTmp, _qDelta, _qWorld);
-  if (bone.parent) {
-    worldQuat(bone.parent, _qParent);
-    quat.conjugate(_qParent, _qParent);
-    quat.multiply(_qLocal, _qParent, _qTmp);
-  } else quat.copy(_qLocal, _qTmp);
-  quat.normalize(_qLocal, _qLocal);
-  bone.setQuaternion(_qLocal[0], _qLocal[1], _qLocal[2], _qLocal[3]);
-  bone.updateWorldMatrix();
-  return angle;
+function waterDepthColor(depthM, settings = {}) {
+  const s = normalizeWaterSettings(settings);
+  const t = 1 - Math.exp(-Math.max(0, depthM) / s.depthDistance);
+  const a = parseColor(s.shallowColor, [0, 0, 0]), b = parseColor(s.deepColor, [0, 0, 0]);
+  return [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t];
 }
-function applyLimit(bone, limit) {
-  if (!limit) return;
-  const q = bone.quaternion;
-  quat.toEuler(_euler, q);
-  let hit = false;
-  for (let k = 0; k < 3; k++) {
-    const lo = limit.min ? limit.min[k] : -Infinity, hi = limit.max ? limit.max[k] : Infinity;
-    if (_euler[k] < lo) {
-      _euler[k] = lo;
-      hit = true;
-    } else if (_euler[k] > hi) {
-      _euler[k] = hi;
-      hit = true;
-    }
+function foamFactor(shoreDistanceM, settings = {}) {
+  const s = normalizeWaterSettings(settings);
+  if (s.foamWidth <= 0) return 0;
+  return clamp01(1 - Math.max(0, shoreDistanceM) / s.foamWidth) * s.foamStrength;
+}
+function causticsPattern(x, z, time = 0) {
+  const a = Math.sin(x * 2.1 + time * 1.3) + Math.sin(z * 1.7 - time * 1.1) + Math.sin((x + z) * 1.3 + time * 0.7);
+  return Math.pow(clamp01(0.5 + a / 6), 3);
+}
+var RippleField = class {
+  constructor({ maxRipples = 8 } = {}) {
+    this.maxRipples = Math.max(1, Math.min(32, maxRipples | 0));
+    this.ripples = [];
+    this.time = 0;
   }
-  if (hit) {
-    quat.fromEuler(_qTmp, _euler[0], _euler[1], _euler[2]);
-    bone.setQuaternion(_qTmp[0], _qTmp[1], _qTmp[2], _qTmp[3]);
-    bone.updateWorldMatrix();
+  addRipple(x, z, { size = 1.2, life = 2.2, strength = 1 } = {}) {
+    if (![x, z, size, life, strength].every(Number.isFinite) || size <= 0 || life <= 0) throw new RangeError("ripple requires finite x/z and positive size/life");
+    const r = { x, z, size, life, strength: clamp01(strength), born: this.time };
+    this.ripples.push(r);
+    while (this.ripples.length > this.maxRipples) this.ripples.shift();
+    return r;
   }
-}
-function validateChain(chain, min) {
-  if (!Array.isArray(chain) || chain.length < min) throw new TypeError("IK: chain \u306F " + min + " \u500B\u4EE5\u4E0A\u306E Bone \u914D\u5217\u304C\u5FC5\u8981\u3067\u3059\u3002");
-  for (const b of chain) if (!b || typeof b.getWorldPosition !== "function" || typeof b.setQuaternion !== "function") throw new TypeError("IK: chain \u306E\u8981\u7D20\u306F Bone/Node \u3067\u3042\u308B\u5FC5\u8981\u304C\u3042\u308A\u307E\u3059\u3002");
-}
-var CCDSolver = class {
-  constructor({ chain, target, iterations = 10, tolerance = 0.01, maxAngle = Math.PI, weight = 1, limits = null } = {}) {
-    validateChain(chain, 2);
-    if (!target || target.length < 3) throw new TypeError("IK: target \u306F [x,y,z] \u304C\u5FC5\u8981\u3067\u3059\u3002");
-    if (!(iterations > 0) || !(tolerance >= 0)) throw new RangeError("IK: iterations \u306F\u6B63\u3001tolerance \u306F 0 \u4EE5\u4E0A\u304C\u5FC5\u8981\u3067\u3059\u3002");
-    this.chain = chain;
-    this.target = Float64Array.from(target.slice(0, 3));
-    this.iterations = Math.max(1, Math.floor(iterations));
-    this.tolerance = tolerance;
-    this.maxAngle = maxAngle;
-    this.weight = weight;
-    this.limits = limits;
-    this.lastIterations = 0;
-    this.lastError = Infinity;
-  }
-  setTarget(x, y, z) {
-    if (Array.isArray(x) || ArrayBuffer.isView(x)) {
-      this.target[0] = x[0];
-      this.target[1] = x[1];
-      this.target[2] = x[2];
-    } else {
-      this.target[0] = x;
-      this.target[1] = y;
-      this.target[2] = z;
-    }
+  update(dt) {
+    if (!Number.isFinite(dt) || dt < 0) throw new RangeError("ripple dt must be non-negative");
+    this.time += dt;
+    this.ripples = this.ripples.filter((r) => this.time - r.born < r.life);
     return this;
   }
-  solve() {
-    const end = this.chain[this.chain.length - 1], T = this.target;
-    let it = 0, err = Infinity;
-    for (; it < this.iterations; it++) {
-      for (let k = this.chain.length - 2; k >= 0; k--) {
-        const bone = this.chain[k], origin = bone.getWorldPosition(_a), ep2 = end.getWorldPosition(_b);
-        vec3.sub(_dirA, ep2, origin);
-        vec3.sub(_dirB, T, origin);
-        const la = vec3.length(_dirA), lb = vec3.length(_dirB);
-        if (la < EPS3 || lb < EPS3) continue;
-        vec3.scale(_dirA, _dirA, 1 / la);
-        vec3.scale(_dirB, _dirB, 1 / lb);
-        let dot = vec3.dot(_dirA, _dirB);
-        dot = Math.max(-1, Math.min(1, dot));
-        const angle = Math.acos(dot);
-        if (angle < 1e-7) continue;
-        vec3.cross(_axis, _dirA, _dirB);
-        if (Math.hypot(_axis[0], _axis[1], _axis[2]) < EPS3) continue;
-        rotateBoneWorld(bone, _axis, Math.min(angle, this.maxAngle), this.weight);
-        if (this.limits) applyLimit(bone, this.limits[k]);
-      }
-      const ep = end.getWorldPosition(_a);
-      err = Math.hypot(ep[0] - T[0], ep[1] - T[1], ep[2] - T[2]);
-      if (err <= this.tolerance) {
-        it++;
-        break;
-      }
+  /** 地点 (x,z) の波紋の高さ寄与（CPU 検証・物理連携用）。 */
+  sample(x, z) {
+    let h = 0;
+    for (const r of this.ripples) {
+      const age = this.time - r.born, radius = r.size * (0.25 + age / r.life);
+      const d = Math.hypot(x - r.x, z - r.z);
+      h += r.strength * Math.exp(-Math.pow((d - radius) * 3, 2)) * (1 - age / r.life) * Math.sin((d - radius) * 18 - age * 6);
     }
-    this.lastIterations = it;
-    this.lastError = err;
-    return { iterations: it, error: err, converged: err <= this.tolerance };
+    return h;
+  }
+  /** シェーダ uniform 用 [x,z,age01,strength] × maxRipples。 */
+  toUniformArray() {
+    const out = new Float32Array(this.maxRipples * 4);
+    this.ripples.slice(0, this.maxRipples).forEach((r, i) => {
+      out.set([r.x, r.z, (this.time - r.born) / r.life, r.strength * r.size], i * 4);
+    });
+    return out;
   }
 };
-var TwoBoneIK = class {
-  constructor({ root, mid, end, target, poleTarget = null, weight = 1, limits = null } = {}) {
-    validateChain([root, mid, end], 3);
-    if (!target || target.length < 3) throw new TypeError("IK: target \u306F [x,y,z] \u304C\u5FC5\u8981\u3067\u3059\u3002");
-    this.root = root;
-    this.mid = mid;
-    this.end = end;
-    this.target = Float64Array.from(target.slice(0, 3));
-    this.poleTarget = poleTarget ? Float64Array.from(poleTarget.slice(0, 3)) : null;
-    this.weight = weight;
-    this.limits = limits;
-    this.lastError = Infinity;
+function createWaterMaterial(settings = {}, base = {}) {
+  const s = normalizeWaterSettings(settings);
+  const m = new Material({ color: s.deepColor, opacity: base.opacity === void 0 ? 0.82 : base.opacity, transparent: true, depthWrite: false, doubleSided: true, specular: 1, shininess: 220, name: "water-surface", ...base });
+  m.surface = { type: "water", settings: s, ripples: new Float32Array(32) };
+  return m;
+}
+var RealisticWater = class extends WaterSystem {
+  constructor(scene, options = {}) {
+    super(scene, options);
+    this.settings = normalizeWaterSettings(options.water || options);
+    this.rippleField = new RippleField();
+    this.reflection = this.settings.reflectionStrength > 0 && this.settings.reflectionResolution > 0;
+    this.refraction = this.settings.refractionStrength > 0;
+    this.mesh.material = createWaterMaterial(this.settings, { opacity: options.opacity === void 0 ? 0.82 : options.opacity });
+    this.mesh.material.surface.size = this.size;
+    this.mesh.renderOrder = 10;
   }
-  setTarget(x, y, z) {
-    if (Array.isArray(x) || ArrayBuffer.isView(x)) {
-      this.target.set(x.slice(0, 3));
-    } else {
-      this.target[0] = x;
-      this.target[1] = y;
-      this.target[2] = z;
-    }
+  setSettings(patch = {}) {
+    this.settings = normalizeWaterSettings({ ...this.settings, ...patch });
+    this.mesh.material.surface.settings = this.settings;
+    this.reflection = this.settings.reflectionStrength > 0 && this.settings.reflectionResolution > 0;
+    this.refraction = this.settings.refractionStrength > 0;
     return this;
   }
-  solve() {
-    const A = this.root.getWorldPosition(), B = this.mid.getWorldPosition(), C = this.end.getWorldPosition(), T = this.target;
-    const L1 = Math.hypot(B[0] - A[0], B[1] - A[1], B[2] - A[2]), L2 = Math.hypot(C[0] - B[0], C[1] - B[1], C[2] - B[2]);
-    const toT = [T[0] - A[0], T[1] - A[1], T[2] - A[2]];
-    let d = Math.hypot(...toT);
-    if (L1 < EPS3 || L2 < EPS3 || d < EPS3) {
-      this.lastError = d;
-      return { error: d, converged: d <= 1e-6 };
-    }
-    const dirAT = [toT[0] / d, toT[1] / d, toT[2] / d];
-    d = Math.max(Math.abs(L1 - L2) + 1e-6, Math.min(L1 + L2 - 1e-6, d));
-    const cosA = Math.max(-1, Math.min(1, (L1 * L1 + d * d - L2 * L2) / (2 * L1 * d))), angleA = Math.acos(cosA);
-    let pole = this.poleTarget ? [this.poleTarget[0] - A[0], this.poleTarget[1] - A[1], this.poleTarget[2] - A[2]] : [B[0] - A[0], B[1] - A[1], B[2] - A[2]];
-    let n = [dirAT[1] * pole[2] - dirAT[2] * pole[1], dirAT[2] * pole[0] - dirAT[0] * pole[2], dirAT[0] * pole[1] - dirAT[1] * pole[0]];
-    let nl = Math.hypot(...n);
-    if (nl < 1e-8) {
-      const alt = Math.abs(dirAT[0]) < 0.9 ? [1, 0, 0] : [0, 1, 0];
-      n = [dirAT[1] * alt[2] - dirAT[2] * alt[1], dirAT[2] * alt[0] - dirAT[0] * alt[2], dirAT[0] * alt[1] - dirAT[1] * alt[0]];
-      nl = Math.hypot(...n) || 1;
-    }
-    n = [n[0] / nl, n[1] / nl, n[2] / nl];
-    const cos = Math.cos(angleA), sin = Math.sin(angleA), cross = [n[1] * dirAT[2] - n[2] * dirAT[1], n[2] * dirAT[0] - n[0] * dirAT[2], n[0] * dirAT[1] - n[1] * dirAT[0]], dot = n[0] * dirAT[0] + n[1] * dirAT[1] + n[2] * dirAT[2];
-    const wantAB = [dirAT[0] * cos + cross[0] * sin + n[0] * dot * (1 - cos), dirAT[1] * cos + cross[1] * sin + n[1] * dot * (1 - cos), dirAT[2] * cos + cross[2] * sin + n[2] * dot * (1 - cos)];
-    const curAB = [B[0] - A[0], B[1] - A[1], B[2] - A[2]];
-    this._aim(this.root, curAB, wantAB);
-    if (this.limits) {
-      applyLimit(this.root, this.limits[0]);
-    }
-    const B2 = this.mid.getWorldPosition(), C2 = this.end.getWorldPosition(), wantBC = [T[0] - B2[0], T[1] - B2[1], T[2] - B2[2]], curBC = [C2[0] - B2[0], C2[1] - B2[1], C2[2] - B2[2]];
-    this._aim(this.mid, curBC, wantBC);
-    if (this.limits) {
-      applyLimit(this.mid, this.limits[1]);
-    }
-    const E = this.end.getWorldPosition(), err = Math.hypot(E[0] - T[0], E[1] - T[1], E[2] - T[2]);
-    this.lastError = err;
-    return { error: err, converged: err <= 1e-4 };
+  addRipple(x, z, opts = {}) {
+    return this.rippleField.addRipple(x, z, { size: this.settings.rippleSize, life: this.settings.rippleLife, ...opts });
   }
-  _aim(bone, from, to) {
-    const lf = Math.hypot(...from), lt = Math.hypot(...to);
-    if (lf < EPS3 || lt < EPS3) return;
-    const a = [from[0] / lf, from[1] / lf, from[2] / lf], b = [to[0] / lt, to[1] / lt, to[2] / lt];
-    let dot = Math.max(-1, Math.min(1, a[0] * b[0] + a[1] * b[1] + a[2] * b[2])), axis = [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
-    const al = Math.hypot(...axis);
-    if (al < EPS3) return;
-    rotateBoneWorld(bone, axis, Math.acos(dot), this.weight);
+  /** 雨の波紋を範囲内にランダム発生（seed 固定で再現可能）。 */
+  addRainRipples(count = 4, radius = 8, seed = 1) {
+    let st = seed >>> 0;
+    const rand = () => (st = Math.imul(st, 1664525) + 1013904223 >>> 0) / 4294967296;
+    for (let i = 0; i < count; i++) this.addRipple((rand() * 2 - 1) * radius, (rand() * 2 - 1) * radius, { size: this.settings.rippleSize * 0.45, strength: 0.55 });
+    return this;
+  }
+  update(dt) {
+    super.update(dt);
+    this.rippleField.update(dt);
+    this.mesh.material.surface.ripples = this.rippleField.toUniformArray();
+    return this;
+  }
+  serialize() {
+    return { ...super.serialize(), version: 2, water: { ...this.settings } };
+  }
+  restore(s) {
+    if (s && s.version === 2) {
+      const { water, ...rest } = s;
+      super.restore({ ...rest, version: 1 });
+      this.setSettings(water || {});
+      return this;
+    }
+    return super.restore(s);
+  }
+};
+var WATER_STATUS = Object.freeze({
+  normalWaves: "IMPLEMENTED",
+  planarReflection: "IMPLEMENTED",
+  screenRefraction: "PARTIAL",
+  depthColor: "PARTIAL (shore-distance proxy, no scene depth texture)",
+  shoreFoam: "PARTIAL (uv-edge shore proxy)",
+  sunGlitterPath: "IMPLEMENTED",
+  ripples: "IMPLEMENTED",
+  caustics: "EXPERIMENTAL (alternative pattern, not light transport)"
+});
+
+// src/glass.js
+var DEFAULT_GLASS_SETTINGS = Object.freeze({
+  ior: 1.5,
+  thickness: 0.08,
+  tintColor: "#cfeef5",
+  tintStrength: 0.35,
+  frost: 0,
+  droplet: 0,
+  reflectionStrength: 0.55,
+  refractionStrength: 0.8,
+  opacity: 0.32
+});
+function normalizeGlassSettings(o = {}) {
+  const d = DEFAULT_GLASS_SETTINGS;
+  return {
+    ior: clampRange(o.ior, 1, 2, d.ior),
+    thickness: clampRange(o.thickness, 0, 2, d.thickness),
+    tintColor: o.tintColor || d.tintColor,
+    tintStrength: clamp01(o.tintStrength === void 0 ? d.tintStrength : o.tintStrength),
+    frost: clamp01(o.frost === void 0 ? d.frost : o.frost),
+    droplet: clamp01(o.droplet === void 0 ? d.droplet : o.droplet),
+    reflectionStrength: clamp01(o.reflectionStrength === void 0 ? d.reflectionStrength : o.reflectionStrength),
+    refractionStrength: clamp01(o.refractionStrength === void 0 ? d.refractionStrength : o.refractionStrength),
+    opacity: clamp01(o.opacity === void 0 ? d.opacity : o.opacity)
+  };
+}
+function glassTintFactor(settings = {}) {
+  const s = normalizeGlassSettings(settings), t = parseColor(s.tintColor, [1, 1, 1]);
+  const k = s.tintStrength * Math.min(4, s.thickness * 8);
+  return t.map((c) => Math.exp(-(1 - c) * k));
+}
+function refractionOffset(settings = {}, normalXY = [0, 0]) {
+  const s = normalizeGlassSettings(settings);
+  const k = (s.ior - 1) * s.thickness * s.refractionStrength;
+  return [normalXY[0] * k, normalXY[1] * k];
+}
+function frostBlurRadius(settings = {}) {
+  return normalizeGlassSettings(settings).frost * 0.012;
+}
+function createGlassMaterial(settings = {}, base = {}) {
+  const s = normalizeGlassSettings(settings);
+  const m = new Material({ color: s.tintColor, opacity: s.opacity, transparent: true, depthWrite: false, doubleSided: true, specular: 1, shininess: 240, name: "glass-surface", ...base });
+  m.surface = { type: "glass", settings: s };
+  return m;
+}
+var GLASS_STATUS = Object.freeze({
+  refraction: "PARTIAL (screen-space scene color; off-screen background cannot refract)",
+  tint: "IMPLEMENTED (Beer-Lambert style)",
+  frost: "EXPERIMENTAL (alternative 9-tap blur)",
+  droplet: "EXPERIMENTAL (alternative procedural normal pattern)",
+  fresnelEdge: "IMPLEMENTED"
+});
+
+// src/mirror.js
+var MIRROR_RESOLUTIONS = Object.freeze([256, 512, 1024, 2048]);
+var DEFAULT_MIRROR_SETTINGS = Object.freeze({ resolution: 1024, strength: 1, tintColor: "#ffffff", opacity: 1 });
+function normalizeMirrorSettings(o = {}) {
+  const d = DEFAULT_MIRROR_SETTINGS;
+  return {
+    resolution: MIRROR_RESOLUTIONS.includes(o.resolution) ? o.resolution : d.resolution,
+    strength: clamp01(o.strength === void 0 ? d.strength : o.strength),
+    tintColor: o.tintColor || d.tintColor,
+    opacity: clamp01(o.opacity === void 0 ? d.opacity : o.opacity)
+  };
+}
+function createMirrorMaterial(settings = {}, base = {}) {
+  const s = normalizeMirrorSettings(settings);
+  const m = new Material({ color: s.tintColor, opacity: s.opacity, transparent: s.opacity < 1, depthWrite: s.opacity >= 1, doubleSided: true, specular: 1, shininess: 256, name: "mirror-surface", ...base });
+  m.surface = { type: "mirror", settings: s };
+  return m;
+}
+function createMirrorMesh(width = 2, height = 3, settings = {}) {
+  const mesh = new Mesh(Geometry.plane(width, height, 1, 1), createMirrorMaterial(settings), { name: "Mirror", receiveShadow: false });
+  mesh.renderOrder = 5;
+  return mesh;
+}
+var MIRROR_STATUS = Object.freeze({
+  planarReflection: "IMPLEMENTED (one mirror/water plane per frame; oblique near-plane clipping NOT IMPLEMENTED)",
+  ssr: "NOT IMPLEMENTED (see CHANGES.md for measured cost and reason)"
+});
+
+// src/sky-atmosphere.js
+var clamp014 = (v) => clamp(v, 0, 1);
+var finite2 = (v, d) => typeof v === "number" && Number.isFinite(v) ? v : d;
+var smoothstep2 = (a, b, x) => {
+  const t = clamp014((x - a) / (b - a));
+  return t * t * (3 - 2 * t);
+};
+var lerp3 = (a, b, t) => [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t];
+var colorOf = (c, d) => {
+  if (c === void 0 || c === null) return d.slice();
+  const out = parseColor(c, [0, 0, 0]);
+  return [clamp014(finite2(out[0], d[0])), clamp014(finite2(out[1], d[1])), clamp014(finite2(out[2], d[2]))];
+};
+var ATMOSPHERE_DEFAULTS = Object.freeze({
+  enabled: false,
+  scattering: 1,
+  // 0..2 散乱の強さ
+  haze: 0.3,
+  // 0..1 かすみ（空気遠近）の強さ
+  hazeNear: 60,
+  // m かすみが効き始める距離
+  hazeFar: 900,
+  // m かすみが効き切る距離
+  redness: 1,
+  // 0..2 朝夕の赤みの強さ
+  topColor: [0.15, 0.38, 0.72],
+  horizonColor: [0.7, 0.82, 0.92],
+  nightColor: [8e-3, 0.015, 0.05],
+  stars: false,
+  starCount: 500,
+  size: 1500
+});
+function normalizeAtmosphereOptions(opts = {}) {
+  const o = opts && typeof opts === "object" ? opts : {};
+  const d = ATMOSPHERE_DEFAULTS;
+  const hazeNear = clamp(finite2(o.hazeNear, d.hazeNear), 0, 1e5);
+  let hazeFar = clamp(finite2(o.hazeFar, d.hazeFar), 0, 2e5);
+  if (hazeFar <= hazeNear) hazeFar = hazeNear + 1;
+  return {
+    enabled: o.enabled === void 0 ? d.enabled : !!o.enabled,
+    scattering: clamp(finite2(o.scattering, d.scattering), 0, 2),
+    haze: clamp(finite2(o.haze, d.haze), 0, 1),
+    hazeNear,
+    hazeFar,
+    redness: clamp(finite2(o.redness, d.redness), 0, 2),
+    topColor: colorOf(o.topColor, d.topColor),
+    horizonColor: colorOf(o.horizonColor, d.horizonColor),
+    nightColor: colorOf(o.nightColor, d.nightColor),
+    stars: o.stars === void 0 ? d.stars : !!o.stars,
+    starCount: Math.round(clamp(finite2(o.starCount, d.starCount), 0, 2e4)),
+    size: clamp(finite2(o.size, d.size), 10, 1e5)
+  };
+}
+function atmosphereColors(sunDirection, opts = {}) {
+  const o = normalizeAtmosphereOptions(opts);
+  const s = Array.isArray(sunDirection) || ArrayBuffer.isView(sunDirection) ? sunDirection : [0, 1, 0];
+  const len = Math.hypot(finite2(s[0], 0), finite2(s[1], 1), finite2(s[2], 0)) || 1;
+  const sunY = clamp(finite2(s[1], 1) / len, -1, 1);
+  const daylight = smoothstep2(-0.08, 0.35, sunY);
+  const twilight = clamp014(1 - Math.abs(sunY) / 0.38) * clamp014(o.redness);
+  const redBoost = clamp(o.redness, 0, 2);
+  const deepTop = [o.topColor[0] * 0.55, o.topColor[1] * 0.72, Math.min(1, o.topColor[2] * 1.05)];
+  const paleTop = lerp3(o.topColor, [0.75, 0.85, 0.95], 0.55);
+  const dayTop = o.scattering >= 1 ? lerp3(o.topColor, deepTop, clamp014(o.scattering - 1)) : lerp3(paleTop, o.topColor, clamp014(o.scattering));
+  const dayHorizon = lerp3(o.horizonColor, [0.92, 0.95, 0.98], clamp014((o.scattering - 1) * 0.4));
+  const sunset = [Math.min(1, 0.98 * (0.55 + 0.45 * redBoost)), 0.42 * (0.5 + 0.5 * redBoost), 0.16];
+  const duskTop = [0.16, 0.22, 0.45];
+  const antiSunDusk = [0.24, 0.26, 0.48];
+  let top = lerp3(dayTop, duskTop, twilight * 0.75);
+  let horizon = lerp3(dayHorizon, lerp3(dayHorizon, sunset, 0.55), twilight);
+  let sunSide = lerp3(dayHorizon, sunset, twilight);
+  let antiSun = lerp3(dayHorizon, antiSunDusk, twilight * 0.85);
+  top = lerp3(o.nightColor, top, daylight);
+  horizon = lerp3(o.nightColor, horizon, Math.max(daylight, twilight * 0.55));
+  sunSide = lerp3(o.nightColor, sunSide, Math.max(daylight, twilight * 0.8));
+  antiSun = lerp3(o.nightColor, antiSun, Math.max(daylight, twilight * 0.5));
+  const fix = (c) => [clamp014(c[0]), clamp014(c[1]), clamp014(c[2])];
+  return {
+    top: fix(top),
+    horizon: fix(horizon),
+    sunSide: fix(sunSide),
+    antiSun: fix(antiSun),
+    night: o.nightColor.slice(),
+    daylight,
+    twilight,
+    sunElevation: sunY
+  };
+}
+function aerialPerspectiveFactor(distance, opts = {}) {
+  const o = normalizeAtmosphereOptions(opts);
+  if (!o.enabled) return 0;
+  const d = Math.max(0, finite2(distance, 0));
+  return o.haze * smoothstep2(o.hazeNear, o.hazeFar, d);
+}
+var AtmosphereSky = class extends SkySystem {
+  update(dtOrCamera, camera) {
+    const cam = camera || (dtOrCamera && typeof dtOrCamera === "object" ? dtOrCamera : null);
+    if (cam) return super.update(cam);
+    return this;
+  }
+  constructor(scene, opts = {}) {
+    const o = normalizeAtmosphereOptions(opts);
+    super(scene, {
+      topColor: o.topColor,
+      horizonColor: o.horizonColor,
+      nightColor: o.nightColor,
+      size: o.size,
+      stars: o.stars,
+      starCount: o.starCount,
+      starSeed: opts && Number.isFinite(opts.starSeed) ? opts.starSeed : 17
+    });
+    this.atmosphere = o;
+    this._applyAtmosphere();
+  }
+  /** 大気散乱の設定を部分更新する（範囲はクランプ）。 */
+  setAtmosphere(opts = {}) {
+    this.atmosphere = normalizeAtmosphereOptions({ ...this.atmosphere, ...opts });
+    const o = this.atmosphere;
+    this.topColor = o.topColor.slice();
+    this.horizonColor = o.horizonColor.slice();
+    this.nightColor = o.nightColor.slice();
+    if (o.size !== this.size) {
+      this.size = o.size;
+      if (this.mesh) this.mesh.setScale(this.size);
+    }
+    if (o.stars !== this.stars || o.starCount !== this.starCount) {
+      this.stars = o.stars;
+      this.starCount = o.starCount;
+      this._createStarMesh();
+    }
+    this._applyAtmosphere();
+    return this;
+  }
+  /** Studio アダプタ共通の受け口（setAtmosphere の別名）。 */
+  setOptions(opts = {}) {
+    return this.setAtmosphere(opts);
+  }
+  setSunDirection(x, y, z) {
+    super.setSunDirection(x, y, z);
+    this._applyAtmosphere();
+    return this;
+  }
+  setTime(hours) {
+    super.setTime(hours);
+    this._applyAtmosphere();
+    return this;
+  }
+  /** 現在の太陽方向での代表色（atmosphereColors の結果）。 */
+  colors() {
+    return atmosphereColors(this.sunDirection, this.atmosphere);
+  }
+  /** 距離 m に対する空気遠近の効き 0..1。 */
+  aerialFactor(distance) {
+    return aerialPerspectiveFactor(distance, this.atmosphere);
+  }
+  _applyAtmosphere() {
+    const o = this.atmosphere;
+    if (!o || !o.enabled || !this.mesh) return;
+    const c = atmosphereColors(this.sunDirection, o);
+    const sun = this.sunDirection;
+    const sunLen = Math.hypot(sun[0], sun[2]) || 1;
+    const sunAz = [sun[0] / sunLen, sun[2] / sunLen];
+    const pos = this.mesh.geometry.positions;
+    const col = this.mesh.geometry.colors;
+    for (let i = 0; i < pos.length; i += 3) {
+      const x = pos[i], y = pos[i + 1], z = pos[i + 2];
+      const t = smoothstep2(-0.15, 0.9, y);
+      const hLen = Math.hypot(x, z);
+      const facing = hLen > 1e-6 ? x / hLen * sunAz[0] + z / hLen * sunAz[1] : 0;
+      const horizonHere = facing >= 0 ? lerp3(c.horizon, c.sunSide, facing) : lerp3(c.horizon, c.antiSun, -facing);
+      const rgb = lerp3(horizonHere, c.top, t);
+      col[i] = rgb[0];
+      col[i + 1] = rgb[1];
+      col[i + 2] = rgb[2];
+    }
+    this.mesh.geometry.needsUpdate({ bounds: false });
+    if (this.starMesh) this.starMesh.material.opacity = (1 - c.daylight) * 0.9;
+    if (this.scene) for (let k = 0; k < 3; k++) this.scene.background[k] = c.horizon[k];
+  }
+  serialize() {
+    return { ...super.serialize(), atmosphere: { ...this.atmosphere } };
+  }
+  restore(s) {
+    if (!s || typeof s !== "object") throw new TypeError("Invalid atmosphere sky save");
+    super.restore(s);
+    if (s.atmosphere && typeof s.atmosphere === "object") this.setAtmosphere(s.atmosphere);
+    else this.setAtmosphere({ enabled: false, topColor: this.topColor, horizonColor: this.horizonColor, nightColor: this.nightColor, stars: this.stars, starCount: this.starCount, size: this.size });
+    return this;
   }
 };
 
-// src/skeleton.js
-var Bone = class extends Group {
-  constructor(name = "bone") {
-    super(name);
-    this.type = "Bone";
-    this.index = -1;
-  }
+// src/cloud.js
+var clamp015 = (v) => clamp(v, 0, 1);
+var finite4 = (v, d) => typeof v === "number" && Number.isFinite(v) ? v : d;
+var smoothstep3 = (a, b, x) => {
+  const t = clamp015((x - a) / (b - a));
+  return t * t * (3 - 2 * t);
 };
-var Skeleton = class _Skeleton {
-  constructor(root) {
-    if (!(root instanceof Bone)) throw new TypeError("Skeleton root must be a Bone");
-    this.root = root;
-    this.bones = [];
-    this.byName = /* @__PURE__ */ new Map();
-    this._skinBindings = /* @__PURE__ */ new Set();
-    this.updateHierarchy();
+var lerp32 = (a, b, t) => [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t];
+var CLOUD_QUALITIES = Object.freeze(["low", "medium", "high"]);
+var QUALITY_TEX = { low: 128, medium: 256, high: 512 };
+var QUALITY_LAYERS = { low: 1, medium: 2, high: 3 };
+var CLOUD_DEFAULTS = Object.freeze({
+  enabled: false,
+  // 既定OFF: 既存シーンの見た目を変えない
+  coverage: 0.45,
+  // 0..1 全体の覆い具合（0=快晴、1=全面）
+  high: 0.35,
+  // 0..1 高い雲（薄く広がる）
+  low: 0.55,
+  // 0..1 低い雲（塊のある）
+  storm: 0,
+  // 0..1 雨雲（暗く厚い）
+  windDirection: 45,
+  // 度 0..360（雲が流れる向き。0=+X、90=+Z）
+  windSpeed: 6,
+  // m/s 0..30（0で停止）
+  seed: 7,
+  // 整数。同じ種では同じ形
+  baseHeight: 120,
+  // m 雲底の高さ
+  thickness: 40,
+  // m 雲の厚み（レイヤーの上下幅として表現）
+  size: 1600,
+  // m レイヤー平面の一辺
+  shadowStrength: 0.35,
+  // 0..1 地面の暗がり（代替影）の強さ。0で消える
+  quality: "medium",
+  groundY: 0
+  // m 暗がり平面を置く高さ
+});
+function normalizeCloudOptions(opts = {}) {
+  const o = opts && typeof opts === "object" ? opts : {};
+  const d = CLOUD_DEFAULTS;
+  return {
+    enabled: o.enabled === void 0 ? d.enabled : !!o.enabled,
+    coverage: clamp015(finite4(o.coverage, d.coverage)),
+    high: clamp015(finite4(o.high, d.high)),
+    low: clamp015(finite4(o.low, d.low)),
+    storm: clamp015(finite4(o.storm, d.storm)),
+    windDirection: (finite4(o.windDirection, d.windDirection) % 360 + 360) % 360,
+    windSpeed: clamp(finite4(o.windSpeed, d.windSpeed), 0, 30),
+    seed: Math.round(clamp(finite4(o.seed, d.seed), -2147483648, 2147483647)),
+    baseHeight: clamp(finite4(o.baseHeight, d.baseHeight), 5, 5e3),
+    thickness: clamp(finite4(o.thickness, d.thickness), 1, 1e3),
+    size: clamp(finite4(o.size, d.size), 50, 2e4),
+    shadowStrength: clamp015(finite4(o.shadowStrength, d.shadowStrength)),
+    quality: CLOUD_QUALITIES.includes(o.quality) ? o.quality : d.quality,
+    groundY: clamp(finite4(o.groundY, d.groundY), -1e3, 1e3)
+  };
+}
+function hash2(ix, iy, seed) {
+  let h = Math.imul(ix, 374761393) + Math.imul(iy, 668265263) + Math.imul(seed | 0, 1442695041) | 0;
+  h = Math.imul(h ^ h >>> 13, 1274126177);
+  return ((h ^ h >>> 16) >>> 0) / 4294967296;
+}
+function valueNoise(x, y, period, seed) {
+  const ix = Math.floor(x), iy = Math.floor(y);
+  const fx = x - ix, fy = y - iy;
+  const sx = fx * fx * (3 - 2 * fx), sy = fy * fy * (3 - 2 * fy);
+  const wrap = (a, b) => hash2((a % period + period) % period, (b % period + period) % period, seed);
+  const v00 = wrap(ix, iy), v10 = wrap(ix + 1, iy), v01 = wrap(ix, iy + 1), v11 = wrap(ix + 1, iy + 1);
+  return v00 + (v10 - v00) * sx + (v01 - v00) * sy + (v00 - v10 - v01 + v11) * sx * sy;
+}
+function cloudNoise(x, y, { seed = 7, octaves = 5, period = 8 } = {}) {
+  let amp = 0.5, sum = 0, norm = 0, freq = 1;
+  for (let i = 0; i < octaves; i++) {
+    sum += amp * valueNoise(x * freq, y * freq, period * freq, seed + i * 101);
+    norm += amp;
+    amp *= 0.5;
+    freq *= 2;
   }
-  updateHierarchy() {
-    this.bones.length = 0;
-    this.byName.clear();
-    const walk = (b) => {
-      b.index = this.bones.length;
-      this.bones.push(b);
-      if (b.name) this.byName.set(b.name, b);
-      for (const c of b.children) if (c instanceof Bone) walk(c);
-    };
-    walk(this.root);
+  return clamp015(sum / norm);
+}
+function generateCloudTextureData({ size = 256, seed = 7, kind = "low", coverage = 0.45 } = {}) {
+  const n = Math.round(clamp(finite4(size, 256), 16, 1024));
+  const cov = clamp015(finite4(coverage, 0.45));
+  const data = new Uint8Array(n * n * 4);
+  const period = kind === "high" ? 4 : kind === "storm" ? 6 : 8;
+  const stretch = kind === "high" ? 0.35 : 1;
+  const softness = kind === "high" ? 0.35 : kind === "storm" ? 0.18 : 0.24;
+  const threshold = 0.92 - cov * 0.78;
+  let alphaSum = 0;
+  for (let y = 0; y < n; y++) for (let x = 0; x < n; x++) {
+    const u = x / n * period, v = y / n * period * stretch;
+    const fbm = cloudNoise(u, v, { seed, octaves: 5, period });
+    const detail = cloudNoise(u * 3, v * 3, { seed: seed + 977, octaves: 3, period: period * 3 });
+    const density = clamp015(fbm * 0.78 + detail * 0.34);
+    let a = smoothstep3(threshold, threshold + softness, density);
+    if (kind === "high") a *= 0.55;
+    if (kind === "storm") a = Math.min(1, a * 1.25);
+    const i = (y * n + x) * 4;
+    data[i] = 255;
+    data[i + 1] = 255;
+    data[i + 2] = 255;
+    data[i + 3] = Math.round(clamp015(a) * 255);
+    alphaSum += a;
+  }
+  return { data, width: n, height: n, alphaMean: alphaSum / (n * n) };
+}
+function cloudColor(sunDirection, { storm = 0, kind = "low" } = {}) {
+  const c = atmosphereColors(sunDirection, { enabled: true });
+  const day = kind === "storm" ? [0.42, 0.44, 0.48] : kind === "high" ? [0.98, 0.99, 1] : [0.96, 0.97, 0.99];
+  const dusk = [1, 0.62, 0.45];
+  const antiDusk = [0.45, 0.5, 0.62];
+  let col = lerp32(day, lerp32(dusk, antiDusk, 0.35), c.twilight * 0.85);
+  col = lerp32([0.05, 0.06, 0.1], col, Math.max(c.daylight, c.twilight * 0.85));
+  const grey = clamp015(finite4(storm, 0)) * 0.55;
+  const lum = col[0] * 0.3 + col[1] * 0.59 + col[2] * 0.11;
+  col = lerp32(col, [lum, lum, lum], grey);
+  return [clamp015(col[0]), clamp015(col[1]), clamp015(col[2])];
+}
+var KINDS = [
+  { kind: "high", heightMul: 1.9, opacity: 0.8, speedMul: 1.4, uvScale: 1.6 },
+  { kind: "low", heightMul: 1, opacity: 0.95, speedMul: 1, uvScale: 1 },
+  { kind: "storm", heightMul: 0.72, opacity: 1, speedMul: 0.8, uvScale: 0.8 }
+];
+var CloudSystem = class {
+  constructor(scene, opts = {}) {
+    this.scene = scene || null;
+    this.options = normalizeCloudOptions(opts);
+    this.sunDirection = [0, 1, 0];
+    this._offset = [0, 0];
+    this._time = 0;
+    this.group = new Group("CloudSystem");
+    this._layers = [];
+    this._shadow = null;
+    if (this.scene) this.scene.add(this.group);
+    this._build();
+    this._applyVisibility();
+  }
+  _build() {
+    this._clearLayers();
+    const o = this.options;
+    const texSize = QUALITY_TEX[o.quality];
+    const perKind = QUALITY_LAYERS[o.quality];
+    for (const def of KINDS) {
+      const amount = o[def.kind];
+      for (let i = 0; i < perKind; i++) {
+        const gen = generateCloudTextureData({
+          size: texSize,
+          seed: o.seed + i * 131 + def.kind.length * 17,
+          kind: def.kind,
+          coverage: o.coverage
+        });
+        const texture = new Texture(
+          { data: gen.data, width: gen.width, height: gen.height },
+          { name: "cloud-" + def.kind, wrapS: "repeat", wrapT: "repeat", flipY: false }
+        );
+        const material = new Material({
+          color: 16777215,
+          map: texture,
+          transparent: true,
+          opacity: 0,
+          unlit: true,
+          depthWrite: false,
+          doubleSided: true,
+          name: "cloud-" + def.kind
+        });
+        const mesh = new Mesh(
+          Geometry.plane(o.size, o.size),
+          material,
+          { name: "Cloud-" + def.kind + "-" + i, frustumCulled: false, renderOrder: -9e3 + i }
+        );
+        mesh.skipFog = true;
+        const uv = mesh.geometry.uvs;
+        const s = def.uvScale * (1 + i * 0.37);
+        for (let k = 0; k < uv.length; k++) uv[k] *= s;
+        mesh.geometry.needsUpdate({ bounds: false });
+        this.group.add(mesh);
+        this._layers.push({
+          ...def,
+          index: i,
+          mesh,
+          material,
+          texture,
+          baseOpacity: def.opacity * amount / Math.sqrt(perKind)
+        });
+      }
+    }
+    const shadowGen = generateCloudTextureData({
+      size: texSize,
+      seed: o.seed + "low".length * 17,
+      kind: "low",
+      coverage: o.coverage
+    });
+    const shadowTex = new Texture(
+      { data: shadowGen.data, width: shadowGen.width, height: shadowGen.height },
+      { name: "cloud-shadow", wrapS: "repeat", wrapT: "repeat", flipY: false }
+    );
+    const shadowMat = new Material({
+      color: 0,
+      map: shadowTex,
+      transparent: true,
+      opacity: 0,
+      unlit: true,
+      depthWrite: false,
+      doubleSided: true,
+      name: "cloud-shadow"
+    });
+    this._shadow = new Mesh(
+      Geometry.plane(o.size, o.size),
+      shadowMat,
+      { name: "CloudShadow", frustumCulled: false, renderOrder: 1 }
+    );
+    this._shadow.skipFog = true;
+    this.group.add(this._shadow);
+    this._layout();
+    this._applyColor();
+  }
+  _clearLayers() {
+    for (const l of this._layers) {
+      l.mesh.removeFromParent();
+      l.mesh.disposeResources();
+    }
+    this._layers = [];
+    if (this._shadow) {
+      this._shadow.removeFromParent();
+      this._shadow.disposeResources();
+      this._shadow = null;
+    }
+  }
+  _layout() {
+    const o = this.options;
+    for (const l of this._layers) {
+      const y = o.baseHeight * l.heightMul + (l.index - (QUALITY_LAYERS[o.quality] - 1) / 2) * (o.thickness / 2);
+      l.mesh.setPosition(0, y, 0);
+      l.mesh.visible = o.enabled && o[l.kind] > 0 && o.coverage > 0;
+      l.material.opacity = clamp015(l.baseOpacity * (0.25 + 0.75 * o.coverage));
+    }
+    if (this._shadow) {
+      this._shadow.setPosition(0, o.groundY + 0.05, 0);
+      this._shadow.visible = o.enabled && o.shadowStrength > 0 && o.coverage > 0;
+      this._shadow.material.opacity = clamp015(o.shadowStrength * o.coverage * 0.55);
+    }
+  }
+  _applyVisibility() {
+    this.group.visible = this.options.enabled;
+    this._layout();
+  }
+  _applyColor() {
+    for (const l of this._layers) {
+      const c = cloudColor(this.sunDirection, { storm: this.options.storm, kind: l.kind });
+      l.material.color = c;
+    }
+  }
+  /** 設定を部分更新する。seed/coverage/quality/size 変更時はテクスチャを作り直す。 */
+  setOptions(opts = {}) {
+    const prev = this.options;
+    this.options = normalizeCloudOptions({ ...prev, ...opts });
+    const o = this.options;
+    if (o.seed !== prev.seed || o.coverage !== prev.coverage || o.quality !== prev.quality || o.size !== prev.size) {
+      this._build();
+    } else {
+      for (const l of this._layers) {
+        l.baseOpacity = l.opacity * o[l.kind] / Math.sqrt(QUALITY_LAYERS[o.quality]);
+      }
+      this._layout();
+    }
+    this._applyVisibility();
+    this._applyColor();
     return this;
   }
-  getBone(name) {
-    return this.byName.get(name) || null;
-  }
-  setPose(name, { position, rotation, scale } = {}) {
-    const b = this.getBone(name);
-    if (!b) return false;
-    if (position) b.setPosition(...position);
-    if (rotation) b.setQuaternion(...rotation);
-    if (scale) b.setScale(...scale);
-    return true;
-  }
-  /** Bind four-weight vertex influences and perform CPU skinning into a private geometry buffer. */
-  bindMesh(mesh, { indices, weights } = {}) {
-    if (!mesh?.geometry || !indices || !weights) throw new TypeError("bindMesh requires a Mesh and four indices/weights per vertex");
-    const count = mesh.geometry.vertexCount;
-    if (indices.length !== count * 4 || weights.length !== count * 4) throw new RangeError("Skin index/weight arrays must contain four entries per vertex");
-    for (let i = 0; i < indices.length; i++) if (!Number.isInteger(indices[i]) || indices[i] < 0 || indices[i] >= this.bones.length || !Number.isFinite(weights[i]) || weights[i] < 0) throw new RangeError("Skin influence references an invalid bone or weight");
-    const ids = Uint32Array.from(indices), ws = Float32Array.from(weights), original = mesh.geometry, geometry = new original.constructor({ name: original.name + "-skinned", mode: original.mode, positions: original.positions.slice(), normals: original.normals?.slice(), uvs: original.uvs?.slice(), colors: original.colors?.slice(), morph: original.morph?.slice(), indices: original.indices?.slice() });
-    const meshInv = mat4.create(), boneInv = [];
-    mesh.updateWorldMatrix();
-    if (!mat4.invert(meshInv, mesh.worldMatrix)) {
-      geometry.dispose();
-      throw new RangeError("Cannot skin under a singular mesh transform");
-    }
-    for (const bone of this.bones) {
-      bone.updateWorldMatrix();
-      const rel = mat4.create();
-      mat4.multiply(rel, meshInv, bone.worldMatrix);
-      const inv = mat4.create();
-      if (!mat4.invert(inv, rel)) {
-        geometry.dispose();
-        throw new RangeError("Cannot bind a bone with a singular transform");
-      }
-      boneInv.push(inv);
-    }
-    const binding = { mesh, geometry, indices: ids, weights: ws, basePositions: geometry.positions.slice(), baseNormals: geometry.normals?.slice() || null, boneInv, disposed: false };
-    mesh.geometry = geometry;
-    mesh.markDirty();
-    this._skinBindings.add(binding);
-    const dispose = () => {
-      if (binding.disposed) return;
-      binding.disposed = true;
-      this._skinBindings.delete(binding);
-      if (mesh.geometry === geometry) mesh.geometry = original;
-      geometry.dispose();
-      mesh.markDirty();
-    };
-    return { dispose, binding };
+  setSunDirection(x, y, z) {
+    const v = Array.isArray(x) ? x : [x, y, z];
+    const l = Math.hypot(finite4(v[0], 0), finite4(v[1], 1), finite4(v[2], 0)) || 1;
+    this.sunDirection = [finite4(v[0], 0) / l, finite4(v[1], 1) / l, finite4(v[2], 0) / l];
+    this._applyColor();
+    return this;
   }
   /**
-   * ボーン名のチェーンで IK を解く。solver: 'ccd'（汎用）| 'two-bone'（3 関節・poleTarget 対応）。
-   * 解いた後、既定で CPU スキニングを更新する。
+   * dt 秒進める。camera があればレイヤーをカメラ XZ に追従させ、
+   * sunDirection（配列）があれば夕方色へ反映する（読むだけ）。
+   * 風速 0 で流れは止まる。
    */
-  solveIK({ chain, target, poleTarget = null, solver = "ccd", iterations = 10, tolerance = 0.01, maxAngle = Math.PI, weight = 1, limits = null, updateSkins = true } = {}) {
-    if (!Array.isArray(chain) || chain.length < 2) throw new TypeError("Skeleton.solveIK: chain \u306F\u30DC\u30FC\u30F3\u540D\uFF08\u307E\u305F\u306F Bone\uFF092 \u500B\u4EE5\u4E0A\u306E\u914D\u5217\u304C\u5FC5\u8981\u3067\u3059\u3002");
-    const bones = chain.map((n) => typeof n === "string" ? this.getBone(n) : n);
-    if (bones.some((b) => !b)) throw new RangeError("Skeleton.solveIK: \u672A\u77E5\u306E\u30DC\u30FC\u30F3: " + chain.join(","));
-    let s;
-    if (solver === "two-bone") {
-      if (bones.length !== 3) throw new RangeError("Skeleton.solveIK: 'two-bone' \u306F 3 \u30DC\u30FC\u30F3\u304C\u5FC5\u8981\u3067\u3059\u3002");
-      s = new TwoBoneIK({ root: bones[0], mid: bones[1], end: bones[2], target, poleTarget, weight, limits });
-    } else if (solver === "ccd") s = new CCDSolver({ chain: bones, target, iterations, tolerance, maxAngle, weight, limits });
-    else throw new RangeError("Skeleton.solveIK: solver \u306F 'ccd' | 'two-bone' \u306E\u3044\u305A\u308C\u304B\u3002");
-    const r = s.solve();
-    if (updateSkins) this.updateSkins();
-    return r;
-  }
-  updateSkins() {
-    for (const b of this._skinBindings) {
-      if (b.disposed || b.mesh.geometry !== b.geometry) continue;
-      const mesh = b.mesh;
-      mesh.updateWorldMatrix();
-      const invMesh = mat4.create();
-      if (!mat4.invert(invMesh, mesh.worldMatrix)) continue;
-      const matrices = this.bones.map((bone, i) => {
-        bone.updateWorldMatrix();
-        const rel = mat4.create(), skin = mat4.create();
-        mat4.multiply(rel, invMesh, bone.worldMatrix);
-        mat4.multiply(skin, rel, b.boneInv[i]);
-        return skin;
-      }), p = b.geometry.positions, n = b.geometry.normals, base = b.basePositions, bn = b.baseNormals;
-      for (let v = 0; v < p.length / 3; v++) {
-        let sum = 0, px = 0, py = 0, pz = 0, nx = 0, ny = 0, nz = 0;
-        for (let k = 0; k < 4; k++) {
-          const j = v * 4 + k, w = b.weights[j];
-          if (w <= 0) continue;
-          const m = matrices[b.indices[j]], o2 = v * 3, x = base[o2], y = base[o2 + 1], z = base[o2 + 2];
-          sum += w;
-          px += (m[0] * x + m[4] * y + m[8] * z + m[12]) * w;
-          py += (m[1] * x + m[5] * y + m[9] * z + m[13]) * w;
-          pz += (m[2] * x + m[6] * y + m[10] * z + m[14]) * w;
-          if (bn) {
-            const ax = bn[o2], ay = bn[o2 + 1], az = bn[o2 + 2];
-            nx += (m[0] * ax + m[4] * ay + m[8] * az) * w;
-            ny += (m[1] * ax + m[5] * ay + m[9] * az) * w;
-            nz += (m[2] * ax + m[6] * ay + m[10] * az) * w;
-          }
-        }
-        const o = v * 3;
-        if (sum <= 1e-8) {
-          p[o] = base[o];
-          p[o + 1] = base[o + 1];
-          p[o + 2] = base[o + 2];
-          if (n && bn) {
-            n[o] = bn[o];
-            n[o + 1] = bn[o + 1];
-            n[o + 2] = bn[o + 2];
-          }
-        } else {
-          p[o] = px / sum;
-          p[o + 1] = py / sum;
-          p[o + 2] = pz / sum;
-          if (n && bn) {
-            const l = Math.hypot(nx, ny, nz) || 1;
-            n[o] = nx / l;
-            n[o + 1] = ny / l;
-            n[o + 2] = nz / l;
-          }
-        }
+  update(dt, camera = null, sunDirection = null) {
+    const step = clamp(finite4(dt, 0), 0, 10);
+    this._time += step;
+    const o = this.options;
+    if (sunDirection) this.setSunDirection(sunDirection);
+    const rad = o.windDirection * Math.PI / 180;
+    this._offset[0] += Math.cos(rad) * o.windSpeed * step;
+    this._offset[1] += Math.sin(rad) * o.windSpeed * step;
+    let cx = 0, cz = 0;
+    if (camera && typeof camera.getWorldPosition === "function") {
+      const p = camera.getWorldPosition();
+      cx = p[0];
+      cz = p[2];
+    }
+    for (const l of this._layers) {
+      l.mesh.setPosition(cx, l.mesh.position[1], cz);
+      const uv = l.mesh.geometry.uvs;
+      const s = l.uvScale * (1 + l.index * 0.37);
+      const ou = this._offset[0] * l.speedMul / o.size * s;
+      const ov = this._offset[1] * l.speedMul / o.size * s;
+      const base = [[0, 1], [1, 1], [0, 0], [1, 0]];
+      for (let i = 0; i < 4 && i * 2 + 1 < uv.length; i++) {
+        uv[i * 2] = base[i][0] * s - ou;
+        uv[i * 2 + 1] = base[i][1] * s - ov;
       }
-      b.geometry.needsUpdate();
-      mesh.markDirty();
+      l.mesh.geometry.needsUpdate({ bounds: false });
+    }
+    if (this._shadow) {
+      this._shadow.setPosition(cx, o.groundY + 0.05, cz);
+      const uv = this._shadow.geometry.uvs;
+      const ou = this._offset[0] / o.size, ov = this._offset[1] / o.size;
+      const base = [[0, 1], [1, 1], [0, 0], [1, 0]];
+      for (let i = 0; i < 4 && i * 2 + 1 < uv.length; i++) {
+        uv[i * 2] = base[i][0] - ou;
+        uv[i * 2 + 1] = base[i][1] - ov;
+      }
+      this._shadow.geometry.needsUpdate({ bounds: false });
     }
     return this;
   }
   serialize() {
-    return { version: 1, bones: this.bones.map((b) => ({ name: b.name, parent: b.parent instanceof Bone ? b.parent.name : null, position: Array.from(b.position), rotation: Array.from(b.quaternion), scale: Array.from(b.scale) })) };
+    return { version: 1, options: { ...this.options }, offset: this._offset.slice() };
   }
-  static restore(data) {
-    if (!data || data.version !== 1 || !Array.isArray(data.bones)) throw new TypeError("Invalid skeleton data");
-    const map = /* @__PURE__ */ new Map();
-    for (const d of data.bones) {
-      const b = new Bone(d.name);
-      b.position.set(d.position);
-      b.quaternion.set(d.rotation);
-      b.scale.set(d.scale);
-      map.set(d.name, b);
-    }
-    for (const d of data.bones) if (d.parent && map.has(d.parent)) map.get(d.parent).add(map.get(d.name));
-    return new _Skeleton(map.get(data.bones[0]?.name));
+  restore(s) {
+    if (!s || typeof s !== "object") throw new TypeError("Invalid cloud save");
+    this.setOptions(s.options && typeof s.options === "object" ? s.options : { enabled: false });
+    if (Array.isArray(s.offset)) this._offset = [finite4(s.offset[0], 0), finite4(s.offset[1], 0)];
+    return this;
+  }
+  dispose() {
+    this._clearLayers();
+    this.group.removeFromParent();
   }
 };
-var SkeletalAnimator = class {
-  constructor(skeleton) {
-    if (!(skeleton instanceof Skeleton)) throw new TypeError("SkeletalAnimator requires Skeleton");
-    this.skeleton = skeleton;
-    this.clips = /* @__PURE__ */ new Map();
-    this.current = null;
-    this.time = 0;
-    this.speed = 1;
-    this.loop = true;
-    this.playing = false;
-    this.onEvent = null;
-    this._fadeFrom = null;
-    this._fadeDuration = 0;
-    this._fadeElapsed = 0;
-  }
-  addClip(name, clip) {
-    if (!clip || !(clip.duration > 0) || !Number.isFinite(clip.duration) || !Array.isArray(clip.tracks)) throw new TypeError("Clip requires positive finite duration and tracks");
-    for (const e of clip.events || []) if (!Number.isFinite(e.time) || e.time < 0 || e.time > clip.duration) throw new RangeError("Animation event time is outside its clip");
-    this.clips.set(name, clip);
-    return this;
-  }
-  play(name, { restart = true, loop = true, speed = 1, fade: fade2 = 0 } = {}) {
-    const c = this.clips.get(name);
-    if (!c) throw new RangeError("Unknown animation clip " + name);
-    if (!Number.isFinite(speed) || speed < 0 || !Number.isFinite(fade2) || fade2 < 0) throw new RangeError("speed and fade must be finite and non-negative");
-    if (fade2 > 0) {
-      this._fadeFrom = new Map(this.skeleton.bones.map((b) => [b.name, { position: Array.from(b.position), rotation: Array.from(b.quaternion), scale: Array.from(b.scale) }]));
-      this._fadeDuration = fade2;
-      this._fadeElapsed = 0;
-    } else {
-      this._fadeFrom = null;
-      this._fadeDuration = 0;
-    }
-    this.current = c;
-    this.name = name;
-    this.loop = loop;
-    this.speed = speed;
-    if (restart) {
-      this.time = 0;
-      this._emitEventsAt(0);
-    }
-    this.playing = true;
-    return this;
-  }
-  stop() {
-    this.playing = false;
-    this._fadeFrom = null;
-    return this;
-  }
-  update(dt) {
-    if (!Number.isFinite(dt) || dt < 0) throw new RangeError("SkeletalAnimator.update dt must be non-negative");
-    if (this.playing && this.current) {
-      this._advanceEvents(dt * this.speed);
-      const d = this.current.duration;
-      this._fadeElapsed += dt;
-      const blend = this._fadeFrom ? Math.min(1, this._fadeElapsed / this._fadeDuration) : 1;
-      for (const t of this.current.tracks) {
-        const bone = this.skeleton.getBone(t.bone);
-        if (!bone) continue;
-        const from = this._fadeFrom?.get(t.bone);
-        for (const prop of ["position", "rotation", "scale"]) if (t[prop]) {
-          const v = sampleKeys(t[prop], this.time, prop === "rotation");
-          let result = v;
-          if (from && blend < 1) {
-            if (prop === "rotation") {
-              result = [0, 0, 0, 1];
-              quat.slerp(result, from.rotation, v, blend);
-            } else result = v.map((x, i) => from[prop][i] + (x - from[prop][i]) * blend);
-          }
-          if (prop === "position") bone.setPosition(...result);
-          else if (prop === "scale") bone.setScale(...result);
-          else bone.setQuaternion(...result);
-        }
-      }
-      if (blend >= 1) this._fadeFrom = null;
-    }
-    this.skeleton.updateSkins();
-    return this;
-  }
-  _advanceEvents(delta) {
-    const d = this.current.duration, events = this.current.events || [];
-    if (!delta) return;
-    if (!this.loop) {
-      const end = Math.min(d, this.time + delta);
-      this._emitEventsBetween(this.time, end, events);
-      this.time = end;
-      if (end >= d) this.playing = false;
-      return;
-    }
-    let left = delta, pos = this.time, guard = 0;
-    while (left > 1e-10 && guard++ < 1e3) {
-      const step = Math.min(left, d - pos), end = pos + step;
-      this._emitEventsBetween(pos, end, events);
-      left -= step;
-      pos = end;
-      if (pos >= d - 1e-10) {
-        pos = 0;
-        this._emitEventsAt(0, events);
-      }
-    }
-    this.time = pos;
-  }
-  _emitEventsBetween(from, to, events = this.current?.events || []) {
-    if (!this.onEvent) return;
-    for (const e of events) if (e.time > from && e.time <= to) this.onEvent({ name: e.name ?? e.event, payload: e.payload, clip: this.name, time: e.time });
-  }
-  _emitEventsAt(time, events = this.current?.events || []) {
-    if (!this.onEvent) return;
-    for (const e of events) if (e.time === time) this.onEvent({ name: e.name ?? e.event, payload: e.payload, clip: this.name, time: e.time });
-  }
+
+// src/fog-volume.js
+var clamp016 = (v) => clamp(v, 0, 1);
+var finite5 = (v, d) => typeof v === "number" && Number.isFinite(v) ? v : d;
+var smoothstep4 = (a, b, x) => {
+  const t = clamp016((x - a) / (b - a));
+  return t * t * (3 - 2 * t);
 };
-function sampleKeys(keys, time, isQuat) {
-  if (!keys.length) return isQuat ? [0, 0, 0, 1] : [0, 0, 0];
-  let a = keys[0], b = keys[keys.length - 1];
-  for (let i = 1; i < keys.length; i++) if (keys[i].time >= time) {
-    a = keys[i - 1];
-    b = keys[i];
-    break;
-  }
-  const t = b.time === a.time ? 0 : Math.max(0, Math.min(1, (time - a.time) / (b.time - a.time)));
-  if (isQuat) {
-    const q = [0, 0, 0, 1];
-    quat.slerp(q, a.value, b.value, t);
-    return q;
-  }
-  return a.value.map((v, i) => v + (b.value[i] - v) * t);
+var colorOf2 = (c, d) => {
+  if (c === void 0 || c === null) return d.slice();
+  const out = parseColor(c, [0, 0, 0]);
+  return [clamp016(finite5(out[0], d[0])), clamp016(finite5(out[1], d[1])), clamp016(finite5(out[2], d[2]))];
+};
+var LOCAL_FOG_MAX = 16;
+var FOG_QUALITIES = Object.freeze(["low", "medium", "high"]);
+var SHELLS = { low: 3, medium: 5, high: 8 };
+var SHAFTS = { low: 4, medium: 8, high: 14 };
+var LOCAL_FOG_DEFAULTS = Object.freeze({
+  shape: "sphere",
+  // 'sphere' | 'box'
+  position: [0, 2, 0],
+  // m
+  size: [30, 8, 30],
+  // m（球は x を直径として使う）
+  density: 0.55,
+  // 0..1 濃さ
+  color: [0.82, 0.88, 0.94],
+  softness: 0.65,
+  // 0..1 縁のぼやけ（大きいほど柔らかい）
+  quality: "medium"
+});
+function normalizeLocalFogOptions(opts = {}) {
+  const o = opts && typeof opts === "object" ? opts : {};
+  const d = LOCAL_FOG_DEFAULTS;
+  const pos = Array.isArray(o.position) ? o.position : d.position;
+  const size = Array.isArray(o.size) ? o.size : d.size;
+  return {
+    shape: o.shape === "box" ? "box" : "sphere",
+    position: [
+      clamp(finite5(pos[0], d.position[0]), -1e5, 1e5),
+      clamp(finite5(pos[1], d.position[1]), -1e3, 1e4),
+      clamp(finite5(pos[2], d.position[2]), -1e5, 1e5)
+    ],
+    size: [
+      clamp(finite5(size[0], d.size[0]), 0.5, 2e3),
+      clamp(finite5(size[1], d.size[1]), 0.5, 1e3),
+      clamp(finite5(size[2], d.size[2]), 0.5, 2e3)
+    ],
+    density: clamp016(finite5(o.density, d.density)),
+    color: colorOf2(o.color, d.color),
+    softness: clamp016(finite5(o.softness, d.softness)),
+    quality: FOG_QUALITIES.includes(o.quality) ? o.quality : d.quality
+  };
 }
+function fogVolumeDensityAt(point, volumes) {
+  if (!Array.isArray(point) || !Array.isArray(volumes)) return 0;
+  const px = finite5(point[0], 0), py = finite5(point[1], 0), pz = finite5(point[2], 0);
+  let remaining = 1;
+  for (const raw of volumes) {
+    const v = normalizeLocalFogOptions(raw);
+    if (v.density <= 0) continue;
+    const dx = px - v.position[0], dy = py - v.position[1], dz = pz - v.position[2];
+    let r;
+    if (v.shape === "box") {
+      r = Math.max(Math.abs(dx) / (v.size[0] / 2), Math.abs(dy) / (v.size[1] / 2), Math.abs(dz) / (v.size[2] / 2));
+    } else {
+      const rx = v.size[0] / 2, ry = v.size[1] / 2, rz = v.size[2] / 2;
+      r = Math.hypot(dx / rx, dy / ry, dz / rz);
+    }
+    if (r >= 1) continue;
+    const inner = 1 - (0.15 + v.softness * 0.85);
+    const fall = 1 - smoothstep4(inner, 1, r);
+    remaining *= 1 - v.density * fall;
+  }
+  return clamp016(1 - remaining);
+}
+var fogSeq = 0;
+var LocalFogVolume = class {
+  constructor(opts = {}) {
+    this.id = "local-fog-" + ++fogSeq;
+    this.options = normalizeLocalFogOptions(opts);
+    this.group = new Group("LocalFogVolume");
+    this.group.userData.localFogId = this.id;
+    this._shells = [];
+    this.mesh = null;
+    this._build();
+  }
+  _build() {
+    for (const s of this._shells) {
+      s.removeFromParent();
+      s.disposeResources();
+    }
+    this._shells = [];
+    const o = this.options;
+    const count = SHELLS[o.quality];
+    for (let i = 0; i < count; i++) {
+      const t = count === 1 ? 1 : i / (count - 1);
+      const scale = 0.45 + 0.55 * t;
+      const geo = o.shape === "box" ? Geometry.box(o.size[0] * scale, o.size[1] * scale, o.size[2] * scale) : Geometry.sphere(0.5, 24, 16);
+      const material = new Material({
+        color: o.color.slice(),
+        transparent: true,
+        opacity: 0,
+        unlit: true,
+        depthWrite: false,
+        doubleSided: true,
+        name: "local-fog"
+      });
+      const mesh = new Mesh(geo, material, { name: "LocalFogShell-" + i, frustumCulled: false, renderOrder: 50 + i });
+      mesh.skipFog = true;
+      if (o.shape !== "box") mesh.setScale(o.size[0] * scale, o.size[1] * scale, o.size[2] * scale);
+      this.group.add(mesh);
+      this._shells.push(mesh);
+    }
+    this.mesh = this._shells[this._shells.length - 1] || null;
+    this.group.setPosition(o.position[0], o.position[1], o.position[2]);
+    this._applyOpacity();
+  }
+  _applyOpacity() {
+    const o = this.options;
+    const count = this._shells.length || 1;
+    this._shells.forEach((shell, i) => {
+      const t = count === 1 ? 1 : i / (count - 1);
+      const edge = Math.pow(1 - t, 0.6 + (1 - o.softness) * 1.6);
+      shell.material.opacity = clamp016(o.density * 0.85 / Math.sqrt(count) * (0.25 + 0.75 * edge));
+      shell.material.color = o.color.slice();
+      shell.visible = o.density > 0;
+    });
+  }
+  setOptions(opts = {}) {
+    const prev = this.options;
+    const moved = this.group.position;
+    const base = { ...prev, position: [moved[0], moved[1], moved[2]] };
+    this.options = normalizeLocalFogOptions({ ...base, ...opts });
+    const o = this.options;
+    if (o.shape !== prev.shape || o.quality !== prev.quality || o.size.some((v, i) => v !== prev.size[i])) {
+      this._build();
+    } else {
+      this.group.setPosition(o.position[0], o.position[1], o.position[2]);
+      this._applyOpacity();
+    }
+    return this;
+  }
+  /** 現在位置（group の位置を正とする）。 */
+  get position() {
+    const p = this.group.position;
+    return [p[0], p[1], p[2]];
+  }
+  serialize() {
+    return { id: this.id, options: { ...this.options, position: this.position, color: this.options.color.slice(), size: this.options.size.slice() } };
+  }
+  dispose() {
+    for (const s of this._shells) {
+      s.removeFromParent();
+      s.disposeResources();
+    }
+    this._shells = [];
+    this.mesh = null;
+    this.group.removeFromParent();
+  }
+};
+var FOG_VOLUME_SYSTEM_DEFAULTS = Object.freeze({
+  enabled: false,
+  // 既定OFF
+  strength: 0.5,
+  // 0..1 ボリュームフォグ代替（光の筋）の強さ
+  godrayStrength: 0.5,
+  // 0..1 日差しの筋の強さ（strength と掛け合う）
+  quality: "medium",
+  shaftLength: 60,
+  // m 光のシャフトの長さ
+  shaftArea: 80,
+  // m シャフトを散らす範囲の一辺
+  seed: 11
+});
+var FogVolumeSystem = class {
+  constructor(scene, opts = {}) {
+    this.scene = scene || null;
+    this.options = this._normalize(opts);
+    this.volumes = [];
+    this.sunDirection = [0, 1, 0];
+    this.skyColor = [0.7, 0.82, 0.92];
+    this.group = new Group("FogVolumeSystem");
+    this._shaftGroup = new Group("GodrayShafts");
+    this._shafts = [];
+    this.group.add(this._shaftGroup);
+    if (this.scene) this.scene.add(this.group);
+    this._buildShafts();
+    this._applyVisibility();
+  }
+  _normalize(opts = {}) {
+    const o = opts && typeof opts === "object" ? opts : {};
+    const d = FOG_VOLUME_SYSTEM_DEFAULTS;
+    return {
+      enabled: o.enabled === void 0 ? d.enabled : !!o.enabled,
+      strength: clamp016(finite5(o.strength, d.strength)),
+      godrayStrength: clamp016(finite5(o.godrayStrength, d.godrayStrength)),
+      quality: FOG_QUALITIES.includes(o.quality) ? o.quality : d.quality,
+      shaftLength: clamp(finite5(o.shaftLength, d.shaftLength), 1, 1e3),
+      shaftArea: clamp(finite5(o.shaftArea, d.shaftArea), 1, 2e3),
+      seed: Math.round(clamp(finite5(o.seed, d.seed), -2147483648, 2147483647))
+    };
+  }
+  _buildShafts() {
+    for (const s of this._shafts) {
+      s.removeFromParent();
+      s.disposeResources();
+    }
+    this._shafts = [];
+    const o = this.options;
+    const count = SHAFTS[o.quality];
+    let state = o.seed >>> 0 || 1;
+    const rand = () => (state = Math.imul(state, 1664525) + 1013904223 >>> 0) / 4294967296;
+    for (let i = 0; i < count; i++) {
+      const width = 1.5 + rand() * 4;
+      const geo = Geometry.plane(width, 1);
+      const pos = geo.positions;
+      const colors = new Float32Array(pos.length);
+      for (let k = 0; k < pos.length; k += 3) {
+        const u = pos[k] / width + 0.5;
+        const v = pos[k + 2] + 0.5;
+        const fade2 = Math.sin(u * Math.PI) * Math.sin(v * Math.PI);
+        colors[k] = fade2;
+        colors[k + 1] = fade2;
+        colors[k + 2] = fade2;
+      }
+      geo.colors = colors;
+      const material = new Material({
+        color: this.skyColor.slice(),
+        transparent: true,
+        opacity: 0,
+        unlit: true,
+        depthWrite: false,
+        doubleSided: true,
+        vertexColors: true,
+        blending: "additive",
+        name: "godray-shaft"
+      });
+      const mesh = new Mesh(geo, material, { name: "GodrayShaft-" + i, frustumCulled: false, renderOrder: 60 + i });
+      mesh.skipFog = true;
+      mesh.userData.baseX = (rand() - 0.5) * o.shaftArea;
+      mesh.userData.baseZ = (rand() - 0.5) * o.shaftArea;
+      mesh.userData.phase = rand() * Math.PI * 2;
+      this._shaftGroup.add(mesh);
+      this._shafts.push(mesh);
+    }
+    this._layoutShafts(0);
+  }
+  _layoutShafts(time) {
+    const o = this.options;
+    const sun = this.sunDirection;
+    const tiltZ = Math.atan2(sun[0], Math.max(0.15, sun[1]));
+    const tiltX = Math.atan2(sun[2], Math.max(0.15, sun[1]));
+    const strength = o.enabled ? o.strength * o.godrayStrength : 0;
+    for (const mesh of this._shafts) {
+      mesh.setPosition(mesh.userData.baseX, o.shaftLength / 2, mesh.userData.baseZ);
+      mesh.setScale(1, 1, o.shaftLength);
+      mesh.setRotationEuler(Math.PI / 2 + tiltX, 0, tiltZ);
+      const flicker = 0.85 + 0.15 * Math.sin(time * 0.4 + mesh.userData.phase);
+      mesh.material.opacity = clamp016(strength * 0.16 * flicker);
+      mesh.material.color = this.skyColor.slice();
+      mesh.visible = strength > 0;
+    }
+  }
+  _applyVisibility() {
+    this.group.visible = this.options.enabled;
+    this._layoutShafts(this._time || 0);
+  }
+  setOptions(opts = {}) {
+    const prev = this.options;
+    this.options = this._normalize({ ...prev, ...opts });
+    const o = this.options;
+    if (o.quality !== prev.quality || o.seed !== prev.seed || o.shaftLength !== prev.shaftLength || o.shaftArea !== prev.shaftArea) {
+      this._buildShafts();
+    }
+    this._applyVisibility();
+    return this;
+  }
+  /** 局所霧を追加する。上限 LOCAL_FOG_MAX を超えたら RangeError。 */
+  add(opts = {}) {
+    if (this.volumes.length >= LOCAL_FOG_MAX) {
+      throw new RangeError("Local fog volume limit exceeded: max " + LOCAL_FOG_MAX);
+    }
+    const volume = opts instanceof LocalFogVolume ? opts : new LocalFogVolume(opts);
+    this.volumes.push(volume);
+    this.group.add(volume.group);
+    return volume;
+  }
+  /** id または LocalFogVolume を指定して取り除く。無ければ false。 */
+  remove(target) {
+    const idx = this.volumes.findIndex((v) => v === target || v.id === target);
+    if (idx < 0) return false;
+    const [volume] = this.volumes.splice(idx, 1);
+    volume.dispose();
+    return true;
+  }
+  clear() {
+    for (const v of this.volumes) v.dispose();
+    this.volumes = [];
+    return this;
+  }
+  /** 点の局所霧濃さ 0..1（fogVolumeDensityAt の委譲）。 */
+  densityAt(point) {
+    return fogVolumeDensityAt(point, this.volumes.map((v) => v.serialize().options));
+  }
+  /**
+   * dt 秒進める。sunDirection / skyColor があれば光の筋の向き・色へ反映（読むだけ）。
+   * camera があればシャフト群をカメラ XZ 近傍へ寄せる。
+   */
+  update(dt, camera = null, sunDirection = null, skyColor = null) {
+    this._time = (this._time || 0) + clamp(finite5(dt, 0), 0, 10);
+    if (sunDirection) {
+      const l = Math.hypot(finite5(sunDirection[0], 0), finite5(sunDirection[1], 1), finite5(sunDirection[2], 0)) || 1;
+      this.sunDirection = [finite5(sunDirection[0], 0) / l, finite5(sunDirection[1], 1) / l, finite5(sunDirection[2], 0) / l];
+    }
+    if (skyColor) this.skyColor = colorOf2(skyColor, this.skyColor);
+    if (camera && typeof camera.getWorldPosition === "function") {
+      const p = camera.getWorldPosition();
+      this._shaftGroup.setPosition(p[0], 0, p[2]);
+    }
+    this._layoutShafts(this._time);
+    return this;
+  }
+  serialize() {
+    return {
+      version: 1,
+      options: { ...this.options },
+      volumes: this.volumes.map((v) => v.serialize())
+    };
+  }
+  restore(s) {
+    if (!s || typeof s !== "object") throw new TypeError("Invalid fog volume save");
+    this.clear();
+    this.setOptions(s.options && typeof s.options === "object" ? s.options : { enabled: false });
+    const list = Array.isArray(s.volumes) ? s.volumes.slice(0, LOCAL_FOG_MAX) : [];
+    for (const entry of list) {
+      const volume = this.add(entry && entry.options ? entry.options : entry);
+      if (entry && typeof entry.id === "string") volume.id = entry.id;
+    }
+    return this;
+  }
+  dispose() {
+    this.clear();
+    for (const s of this._shafts) {
+      s.removeFromParent();
+      s.disposeResources();
+    }
+    this._shafts = [];
+    this.group.removeFromParent();
+  }
+};
+
+// src/rain.js
+var clamp017 = (v) => clamp(v, 0, 1);
+var finite6 = (v, d) => typeof v === "number" && Number.isFinite(v) ? v : d;
+var lerp33 = (a, b, t) => [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t];
+var colorOf3 = (c, d) => {
+  if (c === void 0 || c === null) return d.slice();
+  const out = parseColor(c, [0, 0, 0]);
+  return [clamp017(finite6(out[0], d[0])), clamp017(finite6(out[1], d[1])), clamp017(finite6(out[2], d[2]))];
+};
+var RAIN_ROOF_OCCLUSION = "NOT IMPLEMENTED";
+var RAIN_DEFAULTS = Object.freeze({
+  enabled: false,
+  // 既定OFF: 既存シーンに影響しない
+  rate: 0.6,
+  // 0..1 雨の量（発生率・筋の本数に比例）
+  speed: 18,
+  // m/s 落下速度
+  streakLength: 0.6,
+  // m 筋の長さ
+  windDirection: 30,
+  // 度 0..360（風が吹く向き。0=+X、90=+Z）
+  windStrength: 3,
+  // m/s 風の強さ（筋の傾き）
+  splash: 0.6,
+  // 0..1 地面の跳ね量。0で無効
+  puddleCoverage: 0.35,
+  // 0..1 水たまりが覆う割合
+  seed: 5,
+  // 水たまりのまだら配置を固定する種
+  wetness: 0,
+  // 0..1 現在の濡れ具合（状態）
+  wetnessTarget: 0.85,
+  // 0..1 雨が降り続けたときの濡れ上限
+  dryTime: 90,
+  // 秒 雨が止んでから乾き切るまでの目安
+  area: 60,
+  // m 雨を降らせる範囲の一辺（カメラ中心）
+  height: 35,
+  // m 雨が落ち始める高さ
+  groundY: 0,
+  // m 地面の高さ（跳ね・水たまり・濡れ平面）
+  skyColor: [0.62, 0.74, 0.88],
+  // 水たまりに映る空色（代替反射の色）
+  quality: "medium"
+  // low / medium / high（筋・跳ね・波紋の本数）
+});
+var QUALITY_COUNTS = {
+  low: { streaks: 1400, splashes: 220, ripples: 70 },
+  medium: { streaks: 2600, splashes: 450, ripples: 130 },
+  high: { streaks: 3500, splashes: 600, ripples: 160 }
+};
+function normalizeRainOptions(opts = {}) {
+  const o = opts && typeof opts === "object" ? opts : {};
+  const d = RAIN_DEFAULTS;
+  return {
+    enabled: o.enabled === void 0 ? d.enabled : !!o.enabled,
+    rate: clamp017(finite6(o.rate, d.rate)),
+    speed: clamp(finite6(o.speed, d.speed), 1, 60),
+    streakLength: clamp(finite6(o.streakLength, d.streakLength), 0.05, 5),
+    windDirection: (finite6(o.windDirection, d.windDirection) % 360 + 360) % 360,
+    windStrength: clamp(finite6(o.windStrength, d.windStrength), 0, 30),
+    splash: clamp017(finite6(o.splash, d.splash)),
+    puddleCoverage: clamp017(finite6(o.puddleCoverage, d.puddleCoverage)),
+    seed: Math.round(clamp(finite6(o.seed, d.seed), -2147483648, 2147483647)),
+    wetness: clamp017(finite6(o.wetness, d.wetness)),
+    wetnessTarget: clamp017(finite6(o.wetnessTarget, d.wetnessTarget)),
+    dryTime: clamp(finite6(o.dryTime, d.dryTime), 1, 3600),
+    area: clamp(finite6(o.area, d.area), 5, 1e3),
+    height: clamp(finite6(o.height, d.height), 3, 300),
+    groundY: clamp(finite6(o.groundY, d.groundY), -1e3, 1e3),
+    skyColor: colorOf3(o.skyColor, d.skyColor),
+    quality: QUALITY_COUNTS[o.quality] ? o.quality : d.quality
+  };
+}
+function wetnessStep(current, raining, dt, dryTime = 90, target = 0.85) {
+  const cur = clamp017(finite6(current, 0));
+  const step = clamp(finite6(dt, 0), 0, 3600);
+  const goal = clamp017(finite6(target, 0.85));
+  if (raining) {
+    return clamp017(cur + (goal - cur) * (1 - Math.exp(-step / 7)));
+  }
+  const dry = clamp(finite6(dryTime, 90), 1, 3600);
+  return clamp017(cur - step / dry);
+}
+var RAIN_HAZE_MAX = 0.45;
+function rainHazeAmount(rate) {
+  return RAIN_HAZE_MAX * Math.pow(clamp017(finite6(rate, 0)), 1.4);
+}
+function snowAccumulationColor(normalY, amount, baseColor = [0.5, 0.5, 0.5], snowColor = [0.95, 0.97, 1]) {
+  const up = clamp017((clamp(finite6(normalY, 0), -1, 1) - 0.25) / 0.75);
+  const t = up * clamp017(finite6(amount, 0));
+  const base = colorOf3(baseColor, [0.5, 0.5, 0.5]);
+  const snow = colorOf3(snowColor, [0.95, 0.97, 1]);
+  return lerp33(base, snow, t);
+}
+function makeRng(seed) {
+  let state = seed >>> 0 || 1;
+  return () => (state = Math.imul(state, 1664525) + 1013904223 >>> 0) / 4294967296;
+}
+function puddleMaskData(size, seed, coverage) {
+  const n = size;
+  const data = new Uint8Array(n * n * 4);
+  const rand = makeRng(seed * 7919 + 13);
+  const blobs = [];
+  const count = Math.round(6 + coverage * 26);
+  for (let i = 0; i < count; i++) {
+    blobs.push({ x: rand(), y: rand(), r: 0.05 + rand() * 0.16 * (0.4 + coverage) });
+  }
+  for (let y = 0; y < n; y++) for (let x = 0; x < n; x++) {
+    const u = x / n, v = y / n;
+    let a = 0;
+    for (const b of blobs) {
+      let dx = Math.abs(u - b.x);
+      dx = Math.min(dx, 1 - dx);
+      let dy = Math.abs(v - b.y);
+      dy = Math.min(dy, 1 - dy);
+      const d = Math.hypot(dx, dy) / b.r;
+      if (d < 1) a = Math.max(a, (1 - d * d) * (1 - d * d));
+    }
+    const i = (y * n + x) * 4;
+    data[i] = 255;
+    data[i + 1] = 255;
+    data[i + 2] = 255;
+    data[i + 3] = Math.round(clamp017(a) * 255);
+  }
+  return { data, width: n, height: n };
+}
+var RainSystem = class {
+  constructor(scene, opts = {}) {
+    this.scene = scene || null;
+    this.options = normalizeRainOptions(opts);
+    this.group = new Group("RainSystem");
+    this._time = 0;
+    this._center = [0, 0];
+    if (this.scene) this.scene.add(this.group);
+    this._build();
+    this._applyVisibility();
+  }
+  get wetness() {
+    return this.options.wetness;
+  }
+  get raining() {
+    return this.options.enabled && this.options.rate > 0;
+  }
+  /** 視界かすみ量（FogSystem への上乗せ目安）。 */
+  get hazeAmount() {
+    return this.raining ? rainHazeAmount(this.options.rate) : 0;
+  }
+  _build() {
+    this._clear();
+    const o = this.options;
+    const counts = QUALITY_COUNTS[o.quality];
+    const rand = makeRng(o.seed * 31 + 7);
+    this._drops = new Float32Array(counts.streaks * 3);
+    for (let i = 0; i < counts.streaks; i++) {
+      this._drops[i * 3] = (rand() - 0.5) * o.area;
+      this._drops[i * 3 + 1] = rand() * o.height;
+      this._drops[i * 3 + 2] = (rand() - 0.5) * o.area;
+    }
+    const streakPos = new Float32Array(counts.streaks * 6);
+    const streakGeo = new Geometry({ name: "rain-streaks", mode: "lines", positions: streakPos });
+    this._streaks = new Mesh(streakGeo, new Material({
+      color: [0.78, 0.87, 0.98],
+      transparent: true,
+      opacity: 0.42,
+      unlit: true,
+      depthWrite: false,
+      name: "rain-streaks"
+    }), { name: "RainStreaks", frustumCulled: false, renderOrder: 70 });
+    this._streaks.skipFog = true;
+    this.group.add(this._streaks);
+    this._splashState = new Float32Array(counts.splashes * 4);
+    for (let i = 0; i < counts.splashes; i++) {
+      this._splashState[i * 4] = (rand() - 0.5) * o.area;
+      this._splashState[i * 4 + 1] = (rand() - 0.5) * o.area;
+      this._splashState[i * 4 + 2] = rand();
+      this._splashState[i * 4 + 3] = 0.25 + rand() * 0.4;
+    }
+    const splashPos = new Float32Array(counts.splashes * 12);
+    const splashGeo = new Geometry({ name: "rain-splashes", mode: "lines", positions: splashPos });
+    this._splashes = new Mesh(splashGeo, new Material({
+      color: [0.85, 0.92, 1],
+      transparent: true,
+      opacity: 0.7,
+      unlit: true,
+      depthWrite: false,
+      name: "rain-splashes"
+    }), { name: "RainSplashes", frustumCulled: false, renderOrder: 71 });
+    this._splashes.skipFog = true;
+    this.group.add(this._splashes);
+    this._rippleState = new Float32Array(counts.ripples * 4);
+    for (let i = 0; i < counts.ripples; i++) {
+      this._rippleState[i * 4] = (rand() - 0.5) * o.area;
+      this._rippleState[i * 4 + 1] = (rand() - 0.5) * o.area;
+      this._rippleState[i * 4 + 2] = rand();
+      this._rippleState[i * 4 + 3] = 0.8 + rand() * 1.4;
+    }
+    this._rippleSegments = 10;
+    const ripplePos = new Float32Array(counts.ripples * this._rippleSegments * 6);
+    const rippleGeo = new Geometry({ name: "rain-ripples", mode: "lines", positions: ripplePos });
+    this._ripples = new Mesh(rippleGeo, new Material({
+      color: [0.9, 0.95, 1],
+      transparent: true,
+      opacity: 0.5,
+      unlit: true,
+      depthWrite: false,
+      name: "rain-ripples"
+    }), { name: "RainRipples", frustumCulled: false, renderOrder: 72 });
+    this._ripples.skipFog = true;
+    this.group.add(this._ripples);
+    const mask = puddleMaskData(256, o.seed, Math.max(0.01, o.puddleCoverage));
+    const puddleTex = new Texture(
+      { data: mask.data, width: mask.width, height: mask.height },
+      { name: "rain-puddles", wrapS: "repeat", wrapT: "repeat", flipY: false }
+    );
+    this._puddles = new Mesh(Geometry.plane(o.area * 1.6, o.area * 1.6), new Material({
+      color: o.skyColor.slice(),
+      map: puddleTex,
+      transparent: true,
+      opacity: 0,
+      unlit: true,
+      depthWrite: false,
+      name: "rain-puddles"
+    }), { name: "RainPuddles", frustumCulled: false, renderOrder: 3 });
+    this._puddles.skipFog = true;
+    this.group.add(this._puddles);
+    this._wetPlane = new Mesh(Geometry.plane(o.area * 1.6, o.area * 1.6), new Material({
+      color: [0.04, 0.05, 0.07],
+      transparent: true,
+      opacity: 0,
+      unlit: true,
+      depthWrite: false,
+      name: "rain-wetness"
+    }), { name: "RainWetness", frustumCulled: false, renderOrder: 2 });
+    this._wetPlane.skipFog = true;
+    this.group.add(this._wetPlane);
+    this._layoutPlanes();
+    this._writeStreaks(0);
+    this._writeSplashes();
+    this._writeRipples();
+  }
+  _clear() {
+    for (const key of ["_streaks", "_splashes", "_ripples", "_puddles", "_wetPlane"]) {
+      if (this[key]) {
+        this[key].removeFromParent();
+        this[key].disposeResources();
+        this[key] = null;
+      }
+    }
+  }
+  _layoutPlanes() {
+    const o = this.options;
+    if (this._puddles) {
+      this._puddles.setPosition(this._center[0], o.groundY + 0.03, this._center[1]);
+      this._puddles.material.color = o.skyColor.slice();
+      this._puddles.material.opacity = clamp017(o.puddleCoverage * (0.25 + 0.75 * o.wetness) * 0.85);
+      this._puddles.visible = o.puddleCoverage > 0 && o.wetness > 0.01;
+    }
+    if (this._wetPlane) {
+      this._wetPlane.setPosition(this._center[0], o.groundY + 0.02, this._center[1]);
+      this._wetPlane.material.opacity = clamp017(o.wetness * 0.38);
+      this._wetPlane.visible = o.wetness > 0.01;
+    }
+  }
+  _applyVisibility() {
+    const o = this.options;
+    const showRain = this.raining;
+    if (this._streaks) this._streaks.visible = showRain;
+    if (this._splashes) this._splashes.visible = showRain && o.splash > 0;
+    if (this._ripples) this._ripples.visible = showRain && o.puddleCoverage > 0;
+    this.group.visible = o.enabled || o.wetness > 0.01;
+    this._layoutPlanes();
+  }
+  setOptions(opts = {}) {
+    const prev = this.options;
+    this.options = normalizeRainOptions({ ...prev, ...opts });
+    const o = this.options;
+    if (o.quality !== prev.quality || o.seed !== prev.seed || o.area !== prev.area || o.height !== prev.height || o.puddleCoverage !== prev.puddleCoverage) {
+      this._build();
+    }
+    this._applyVisibility();
+    return this;
+  }
+  _writeStreaks(dt) {
+    const o = this.options;
+    const pos = this._streaks.geometry.positions;
+    const drops = this._drops;
+    const rad = o.windDirection * Math.PI / 180;
+    const vx = Math.cos(rad) * o.windStrength;
+    const vz = Math.sin(rad) * o.windStrength;
+    const vy = -o.speed;
+    const active = Math.floor(drops.length / 3 * o.rate);
+    const len = o.streakLength;
+    const inv = len / Math.hypot(vx, vy, vz);
+    const tx = vx * inv, ty = vy * inv, tz = vz * inv;
+    const half = o.area / 2;
+    for (let i = 0; i < drops.length / 3; i++) {
+      let x = drops[i * 3], y = drops[i * 3 + 1], z = drops[i * 3 + 2];
+      if (i < active && dt > 0) {
+        x += vx * dt;
+        y += vy * dt;
+        z += vz * dt;
+        if (y < o.groundY) {
+          y = o.groundY + o.height * (0.7 + 0.3 * (i * 37 % 10) / 10);
+        }
+        if (x > half) x -= o.area;
+        else if (x < -half) x += o.area;
+        if (z > half) z -= o.area;
+        else if (z < -half) z += o.area;
+        drops[i * 3] = x;
+        drops[i * 3 + 1] = y;
+        drops[i * 3 + 2] = z;
+      }
+      const o6 = i * 6;
+      const nearCam = this._camY !== void 0 && Math.hypot(x, y - this._camY, z) < 1.8;
+      if (i < active && !nearCam) {
+        pos[o6] = this._center[0] + x;
+        pos[o6 + 1] = y;
+        pos[o6 + 2] = this._center[1] + z;
+        pos[o6 + 3] = this._center[0] + x - tx;
+        pos[o6 + 4] = y - ty;
+        pos[o6 + 5] = this._center[1] + z - tz;
+      } else {
+        pos[o6] = pos[o6 + 3] = this._center[0] + x;
+        pos[o6 + 1] = pos[o6 + 4] = o.groundY - 10;
+        pos[o6 + 2] = pos[o6 + 5] = this._center[1] + z;
+      }
+    }
+    this._streaks.geometry.needsUpdate({ bounds: false });
+  }
+  _writeSplashes() {
+    const o = this.options;
+    const pos = this._splashes.geometry.positions;
+    const st = this._splashState;
+    const active = Math.floor(st.length / 4 * o.rate * o.splash);
+    for (let i = 0; i < st.length / 4; i++) {
+      const x = this._center[0] + st[i * 4];
+      const z = this._center[1] + st[i * 4 + 1];
+      const phase = (this._time / st[i * 4 + 3] + st[i * 4 + 2]) % 1;
+      const r = i < active ? 0.03 + phase * 0.12 : 0;
+      const y = o.groundY + 0.02 + (i < active ? Math.sin(phase * Math.PI) * 0.05 : -10);
+      const o12 = i * 12;
+      pos[o12] = x - r;
+      pos[o12 + 1] = y;
+      pos[o12 + 2] = z;
+      pos[o12 + 3] = x + r;
+      pos[o12 + 4] = y;
+      pos[o12 + 5] = z;
+      pos[o12 + 6] = x;
+      pos[o12 + 7] = y;
+      pos[o12 + 8] = z - r;
+      pos[o12 + 9] = x;
+      pos[o12 + 10] = y;
+      pos[o12 + 11] = z + r;
+    }
+    this._splashes.geometry.needsUpdate({ bounds: false });
+  }
+  _writeRipples() {
+    const o = this.options;
+    const pos = this._ripples.geometry.positions;
+    const st = this._rippleState;
+    const seg = this._rippleSegments;
+    const active = Math.floor(st.length / 4 * o.rate);
+    for (let i = 0; i < st.length / 4; i++) {
+      const x = this._center[0] + st[i * 4];
+      const z = this._center[1] + st[i * 4 + 1];
+      const phase = (this._time / st[i * 4 + 3] + st[i * 4 + 2]) % 1;
+      const r = i < active ? 0.05 + phase * 0.45 : 0;
+      const y = o.groundY + 0.04;
+      for (let sIdx = 0; sIdx < seg; sIdx++) {
+        const a0 = sIdx / seg * Math.PI * 2;
+        const a1 = (sIdx + 1) / seg * Math.PI * 2;
+        const o6 = (i * seg + sIdx) * 6;
+        pos[o6] = x + Math.cos(a0) * r;
+        pos[o6 + 1] = y;
+        pos[o6 + 2] = z + Math.sin(a0) * r;
+        pos[o6 + 3] = x + Math.cos(a1) * r;
+        pos[o6 + 4] = y;
+        pos[o6 + 5] = z + Math.sin(a1) * r;
+      }
+    }
+    this._ripples.material.opacity = 0.5 * o.puddleCoverage;
+    this._ripples.geometry.needsUpdate({ bounds: false });
+  }
+  /**
+   * dt 秒進める。camera があれば雨の範囲をカメラ XZ に追従させる。
+   * 濡れ具合は雨で増え、雨が止むと dryTime 秒で乾く。
+   */
+  update(dt, camera = null) {
+    const step = clamp(finite6(dt, 0), 0, 10);
+    this._time += step;
+    const o = this.options;
+    if (camera && typeof camera.getWorldPosition === "function") {
+      const p = camera.getWorldPosition();
+      this._center = [p[0], p[2]];
+      this._camY = p[1];
+    }
+    o.wetness = wetnessStep(o.wetness, this.raining, step, o.dryTime, o.wetnessTarget * (0.4 + 0.6 * o.rate));
+    if (this.raining) {
+      this._writeStreaks(step);
+      this._writeSplashes();
+      this._writeRipples();
+    }
+    this._applyVisibility();
+    return this;
+  }
+  serialize() {
+    return { version: 1, options: { ...this.options, skyColor: this.options.skyColor.slice() } };
+  }
+  restore(s) {
+    if (!s || typeof s !== "object") throw new TypeError("Invalid rain save");
+    this.setOptions(s.options && typeof s.options === "object" ? s.options : { enabled: false, wetness: 0 });
+    return this;
+  }
+  dispose() {
+    this._clear();
+    this.group.removeFromParent();
+  }
+};
+var SNOW_ACCUMULATION_DEFAULTS = Object.freeze({
+  enabled: false,
+  amount: 0.6,
+  // 0..1 積もり具合
+  color: [0.95, 0.97, 1],
+  size: 120,
+  // m 積もり平面の一辺
+  groundY: 0,
+  seed: 9
+});
+var SnowAccumulation = class {
+  constructor(scene, opts = {}) {
+    this.scene = scene || null;
+    this.options = this._normalize(opts);
+    this.group = new Group("SnowAccumulation");
+    this.mesh = null;
+    if (this.scene) this.scene.add(this.group);
+    this._build();
+  }
+  _normalize(opts = {}) {
+    const o = opts && typeof opts === "object" ? opts : {};
+    const d = SNOW_ACCUMULATION_DEFAULTS;
+    return {
+      enabled: o.enabled === void 0 ? d.enabled : !!o.enabled,
+      amount: clamp017(finite6(o.amount, d.amount)),
+      color: colorOf3(o.color, d.color),
+      size: clamp(finite6(o.size, d.size), 5, 5e3),
+      groundY: clamp(finite6(o.groundY, d.groundY), -1e3, 1e3),
+      seed: Math.round(clamp(finite6(o.seed, d.seed), -2147483648, 2147483647))
+    };
+  }
+  _build() {
+    if (this.mesh) {
+      this.mesh.removeFromParent();
+      this.mesh.disposeResources();
+      this.mesh = null;
+    }
+    const o = this.options;
+    const mask = puddleMaskData(256, o.seed, Math.max(0.05, o.amount));
+    const tex = new Texture(
+      { data: mask.data, width: mask.width, height: mask.height },
+      { name: "snow-accumulation", wrapS: "repeat", wrapT: "repeat", flipY: false }
+    );
+    this.mesh = new Mesh(Geometry.plane(o.size, o.size), new Material({
+      color: o.color.slice(),
+      map: tex,
+      transparent: true,
+      opacity: 0,
+      unlit: true,
+      depthWrite: false,
+      name: "snow-accumulation"
+    }), { name: "SnowAccumulationPlane", frustumCulled: false, renderOrder: 4 });
+    this.mesh.skipFog = true;
+    this.group.add(this.mesh);
+    this._apply();
+  }
+  _apply() {
+    const o = this.options;
+    this.group.visible = o.enabled && o.amount > 0;
+    if (this.mesh) {
+      this.mesh.setPosition(0, o.groundY + 0.04, 0);
+      this.mesh.material.color = o.color.slice();
+      this.mesh.material.opacity = clamp017(o.amount * 0.95);
+    }
+  }
+  setOptions(opts = {}) {
+    const prev = this.options;
+    this.options = this._normalize({ ...prev, ...opts });
+    const o = this.options;
+    if (o.seed !== prev.seed || o.size !== prev.size || o.amount !== prev.amount) this._build();
+    else this._apply();
+    return this;
+  }
+  update(dt, camera = null) {
+    if (camera && typeof camera.getWorldPosition === "function" && this.mesh) {
+      const p = camera.getWorldPosition();
+      this.mesh.setPosition(p[0], this.options.groundY + 0.04, p[2]);
+    }
+    return this;
+  }
+  serialize() {
+    return { version: 1, options: { ...this.options, color: this.options.color.slice() } };
+  }
+  restore(s) {
+    if (!s || typeof s !== "object") throw new TypeError("Invalid snow accumulation save");
+    this.setOptions(s.options && typeof s.options === "object" ? s.options : { enabled: false });
+    return this;
+  }
+  dispose() {
+    if (this.mesh) {
+      this.mesh.removeFromParent();
+      this.mesh.disposeResources();
+      this.mesh = null;
+    }
+    this.group.removeFromParent();
+  }
+};
 
 // src/scene-helpers.js
 function createDecal({ scene, target = null, position = [0, 0.02, 0], normal = [0, 1, 0], size = [1, 1], depth = 0.5, normalOffset = 0.01, minFacing = 0.1, color = 16777215, opacity = 1, map = null, name = "Decal" } = {}) {
   if (!position || position.length < 3 || !Array.from(position).slice(0, 3).every(Number.isFinite) || !Number.isFinite(normalOffset)) throw new TypeError("Decal position and normalOffset must be finite");
   if (!(size[0] > 0 && size[1] > 0) || !size.every(Number.isFinite)) throw new RangeError("Decal size must contain positive finite dimensions");
-  const n = unit3(normal), helper = Math.abs(n[1]) < 0.9 ? [0, 1, 0] : [1, 0, 0], right = unit3(cross32(helper, n)), forward = unit3(cross32(right, n));
+  const n = unit3(normal), helper = Math.abs(n[1]) < 0.9 ? [0, 1, 0] : [1, 0, 0], right = unit3(cross33(helper, n)), forward = unit3(cross33(right, n));
   let geometry = Geometry.plane(size[0], size[1]), projected = false;
   if (target?.geometry) {
     geometry = projectDecalGeometry(target, position, n, right, forward, size, depth, minFacing);
@@ -25012,7 +39280,7 @@ function projectDecalGeometry(target, origin, n, right, forward, size, depth, mi
   };
   for (let t = 0; t < tri; t++) {
     let poly = [point(ind ? ind[t * 3] : t * 3), point(ind ? ind[t * 3 + 1] : t * 3 + 1), point(ind ? ind[t * 3 + 2] : t * 3 + 2)];
-    const a = poly[0], b = poly[1], c = poly[2], ab = [b[0] - a[0], b[1] - a[1], b[2] - a[2]], ac = [c[0] - a[0], c[1] - a[1], c[2] - a[2]], fn = unit3(cross32(ab, ac));
+    const a = poly[0], b = poly[1], c = poly[2], ab = [b[0] - a[0], b[1] - a[1], b[2] - a[2]], ac = [c[0] - a[0], c[1] - a[1], c[2] - a[2]], fn = unit3(cross33(ab, ac));
     if (dot32(fn, [0, 1, 0]) < minFacing) continue;
     for (const [axis, limit, keepLess] of [[0, size[0] / 2, true], [0, -size[0] / 2, false], [2, size[1] / 2, true], [2, -size[1] / 2, false], [1, depth / 2, true], [1, -depth / 2, false]]) poly = clipPolygon(poly, axis, limit, keepLess);
     if (poly.length < 3) continue;
@@ -25046,7 +39314,7 @@ function unit3(v) {
   if (!(l > 1e-9)) throw new RangeError("Expected a non-zero 3D vector");
   return [v[0] / l, v[1] / l, v[2] / l];
 }
-function cross32(a, b) {
+function cross33(a, b) {
   return [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
 }
 function dot32(a, b) {
@@ -25063,8 +39331,8 @@ function createText3D(text, { scene, documentRef = globalThis.document, font = "
     current = String(value);
     ctx.font = font;
     const lines = current.split("\n"), fontPx = Math.max(1, parseFloat(font) || 24), lineHeight = fontPx * 1.35, maxLine = Math.max(1, ...lines.map((line) => ctx.measureText(line).width)), w = Math.ceil(maxLine + padding * 2), h = Math.ceil(lines.length * lineHeight + padding * 2);
-    canvas.width = nextPow2(w);
-    canvas.height = nextPow2(h);
+    canvas.width = nextPow22(w);
+    canvas.height = nextPow22(h);
     const c = canvas.getContext("2d");
     c.font = font;
     c.textBaseline = "middle";
@@ -25113,7 +39381,7 @@ var BillboardSystem = class {
     this.nodes.clear();
   }
 };
-function nextPow2(n) {
+function nextPow22(n) {
   return 2 ** Math.ceil(Math.log2(Math.max(1, n)));
 }
 
@@ -25331,8 +39599,12 @@ function loadGameSave(input, { textureFactory, environment = null, restoreScene 
 
 // src/index.js
 var GAME = { Game, GameLoop, GameWorld: World, SparseSet, GameInput, normalizeSource, SceneManager, SceneContext, ScenePreloadContext, GameScene, GameState, GameObjects, GAME_OBJECT_KIND: KIND };
-var EXTRA = { ...GAME, ...world_exports, CollisionWorld, EVENT_START, EVENT_STAY, EVENT_END, EVENT_TRIGGER_ENTER, EVENT_TRIGGER_STAY, EVENT_TRIGGER_EXIT, COLLIDER_SPHERE: SHAPE_SPHERE2, COLLIDER_AABB: SHAPE_AABB, COLLIDER_OBB: SHAPE_OBB, COLLIDER_CAPSULE: SHAPE_CAPSULE, COLLIDER_PLANE: SHAPE_PLANE, Contact, RayHit, collide, rayShape, sweepSphere, pointDistance, BruteForceBroadphase, SpatialHashBroadphase, TreeBroadphase, SAPBroadphase, DynamicTree, HandleAllocator, HandlePool, FixedTimestep, Interpolator, Profiler, StatWindow, Easing, Track, AnimationClip, Animator, ParticleSystem, InputManager, AudioSystem, ResourceManager, parseOBJ, validateGeometry, mergeGeometries, DebugDraw, RigidBodyWorld, BODY_STATIC, BODY_DYNAMIC, BODY_KINEMATIC, generateManifold, DistanceConstraint, BallSocketConstraint, HingeConstraint, SpringConstraint, FixedConstraint, SliderConstraint, ConeConstraint, GenericConstraint, PostProcessPipeline, NavigationGrid, CharacterController, DayNightCycle, SkySystem, FogSystem, WaterSystem, Bone, Skeleton, SkeletalAnimator, CCDSolver, TwoBoneIK, SoftwareOcclusionCuller, RendererBackend, RENDERER_INTERFACE, assertRendererBackend, BackendManager, BACKEND_STATUS, BACKEND_ORDER, DEFAULT_BACKEND_PREFERENCE, WebGL2Backend, WebGPUBackend, CAPABILITY_TIER, WEBGL2_EXTENSIONS, detectWebGL2Capabilities, detectWebGPUCapabilities, detectEnvironmentCapabilities, summarizeCapabilities, ResourceRegistry, BackendResource, BufferResource, TextureResource, ShaderResource, RenderTargetResource, createDecal, createText3D, BillboardSystem, saveGame, loadGameSave, validateGameSave, stringifyGameSave, parseGameSave, GameSaveStore, GAME_SAVE_VERSION, computeLocalInertia };
+var EXTRA = { ...GAME, ...world_exports, CollisionWorld, EVENT_START, EVENT_STAY, EVENT_END, EVENT_TRIGGER_ENTER, EVENT_TRIGGER_STAY, EVENT_TRIGGER_EXIT, COLLIDER_SPHERE: SHAPE_SPHERE2, COLLIDER_AABB: SHAPE_AABB, COLLIDER_OBB: SHAPE_OBB, COLLIDER_CAPSULE: SHAPE_CAPSULE, COLLIDER_PLANE: SHAPE_PLANE, Contact, RayHit, collide, rayShape, sweepSphere, pointDistance, BruteForceBroadphase, SpatialHashBroadphase, TreeBroadphase, SAPBroadphase, DynamicTree, HandleAllocator, HandlePool, FixedTimestep, Interpolator, Profiler, StatWindow, Easing, Track, AnimationClip, Animator, ParticleSystem, InputManager, AudioSystem, ResourceManager, parseOBJ, validateGeometry, mergeGeometries, DebugDraw, RigidBodyWorld, BODY_STATIC, BODY_DYNAMIC, BODY_KINEMATIC, generateManifold, DistanceConstraint, BallSocketConstraint, HingeConstraint, SpringConstraint, FixedConstraint, SliderConstraint, ConeConstraint, GenericConstraint, PostProcessPipeline, toneMapRGB, TONEMAP_MODES, sunVector, sunAnglesFromVector, sunAnglesFromTime, sunLighting, SUN_AZIMUTH_RANGE, SUN_ELEVATION_RANGE, EnvironmentMap, shBasis, shIrradiance, shConvolveIrradiance, encodeRGBE, decodeRGBE, NavigationGrid, CharacterController, DayNightCycle, SkySystem, FogSystem, WaterSystem, RealisticWater, RippleField, createWaterMaterial, normalizeWaterSettings, waterDepthColor, foamFactor, causticsPattern, DEFAULT_WATER_SETTINGS, WATER_STATUS, createGlassMaterial, normalizeGlassSettings, glassTintFactor, refractionOffset, frostBlurRadius, DEFAULT_GLASS_SETTINGS, GLASS_STATUS, createMirrorMesh, createMirrorMaterial, normalizeMirrorSettings, MIRROR_RESOLUTIONS, DEFAULT_MIRROR_SETTINGS, MIRROR_STATUS, sortTransparent, fresnelSchlick, reflectionMatrix, reflectPoint, reflectDirection, TRANSPARENT_MODES, Bone, Skeleton, SkeletalAnimator, CCDSolver, TwoBoneIK, SoftwareOcclusionCuller, RendererBackend, RENDERER_INTERFACE, assertRendererBackend, BackendManager, BACKEND_STATUS, BACKEND_ORDER, DEFAULT_BACKEND_PREFERENCE, WebGL2Backend, WebGPUBackend, CAPABILITY_TIER, WEBGL2_EXTENSIONS, detectWebGL2Capabilities, detectWebGPUCapabilities, detectEnvironmentCapabilities, summarizeCapabilities, ResourceRegistry, BackendResource, BufferResource, TextureResource, ShaderResource, RenderTargetResource, ComputePipeline, ComputeBindGroup, StorageBuffer, parseWorkgroupSize, normalizeWorkgroupSize, hashString, COMPUTE_DEFAULT_ENTRY_POINT, COMPUTE_DEFAULT_WORKGROUP_SIZE, ParticleManager, GPUParticleSystem, GPUParticleEmitter, GPUParticleSimulation, GPUParticleBuffer, GPUParticleRenderer, GPUParticleMaterial, GPUParticleConfiguration, PARTICLE_SHAPES, PARTICLE_DEFAULTS, PARTICLE_STRIDE, PARTICLE_PRESETS, PARTICLE_PRESET_NAMES, getParticlePreset, CULLING_MODES, FrustumPlane, BoundingSphere, BoundingBox, CullingBuffer, CullingPipeline, VisibilityResult, GPUCullingSystem, CullingManager, extractFrustumPlanes, cullInstancesCPU, cullObjectsCPU, AUTO_GPU_THRESHOLD, AUTO_CPU_THRESHOLD, HierarchicalZBuffer, OCCLUSION_MODES, SKINNING_MODES, GPUSkinningSystem, GPUSkinningPipeline, GPUSkinningBuffer, JointMatrixBuffer, SkinWeightBuffer, JointIndexBuffer, SourceVertexBuffer, SkinnedVertexBuffer, SkinningMaterialIntegration, SkinningManager, skinVertexCPU, SKIN_DEFAULT_AUTO_THRESHOLD, Meshlet, MeshletCluster, MeshletHierarchy, MeshletBuilder, MeshletLODSelector, MeshletVisibilityBuffer, MeshletCullingPipeline, MeshletManager, cullMeshletsCPU, MESHLET_MODES, MESHLET_DEFAULT_MAX_VERTICES, MESHLET_DEFAULT_MAX_TRIANGLES, MESHLET_DESCRIPTOR_BYTES, GPUDrivenManager, GPUSceneData, GPUObjectBuffer, GPUInstanceBuffer, GPUMeshletBuffer, GPUVisibilityBuffer, GPUDrawCommandBuffer, GPUDrivenPipeline, GPU_DRIVEN_MODES, GPU_OBJECT_BYTES, GPU_COMMAND_BYTES, GPU_DRIVEN_AUTO_THRESHOLD, generateDrawCommandsCPU, AdvancedRenderingManager, ADVANCED_RENDERING_MODES, ADVANCED_RENDERING_FEATURES, ADVANCED_RENDERING_PIPELINE, PHYSICS_MODES, GPU_PHYSICS_STRIDE, GPU_PHYSICS_FLOATS, GPU_PHYSICS_PARAMS_BYTES, GPU_PHYSICS_LAYOUT, GPU_PHYSICS_PIPELINE_STAGES, GPUStateBuffer, GPUPhysicsBuffer, GPUPhysicsScheduler, GPUPhysicsPipeline, GPUPhysicsWorld, GPUPhysicsResourceManager, GPUPhysicsManager, integrateBodiesCPU, GPURigidBody, GPUCollisionSolver, GPUConstraintSystem, GPUComputeBroadphase, GPUComputeContacts, generateContactsCPU, broadphasePairs, pairKey, canCollide, BROADPHASE_MODES, PAIR_ID_BASE, SoftBody, SoftBodyWorld, SoftBodyNode, SoftBodyConstraint, SoftBodyMaterial, SoftBodySolver, SoftBodyBuffer, SoftBodyManager, SOFT_NODE_STRIDE, SOFT_NODE_FLOATS, SOFT_CONSTRAINT_BYTES, SOFT_BODY_MODES, FluidWorld, FluidSolver, FluidParticle, FluidMaterial, FluidField, FluidGrid, FluidBoundary, FluidEmitter, FluidCollider, FluidRendererBridge, FluidSimulationManager, FluidBuffer, FLUID_MODES, FLUID_DEFAULTS, GPUSPHFluid, PhysicsSimulation, PhysicsBackendManager, PhysicsScheduler, PhysicsPipeline, PhysicsResourceManager, PhysicsDebugRenderer, PHYSICS_SYSTEMS, PHYSICS_PIPELINE_STAGES, SIMULATION_MODES, createDecal, createText3D, BillboardSystem, saveGame, loadGameSave, validateGameSave, stringifyGameSave, parseGameSave, GameSaveStore, GAME_SAVE_VERSION, computeLocalInertia };
 var create = (options) => new Engine(options);
+var SKY_CLOUD_RAIN = { AtmosphereSky, ATMOSPHERE_DEFAULTS, normalizeAtmosphereOptions, atmosphereColors, aerialPerspectiveFactor, CloudSystem, CLOUD_DEFAULTS, CLOUD_QUALITIES, normalizeCloudOptions, cloudNoise, generateCloudTextureData, cloudColor, LocalFogVolume, FogVolumeSystem, LOCAL_FOG_MAX, FOG_QUALITIES, LOCAL_FOG_DEFAULTS, FOG_VOLUME_SYSTEM_DEFAULTS, normalizeLocalFogOptions, fogVolumeDensityAt, RainSystem, SnowAccumulation, RAIN_DEFAULTS, SNOW_ACCUMULATION_DEFAULTS, RAIN_HAZE_MAX, RAIN_ROOF_OCCLUSION, normalizeRainOptions, wetnessStep, rainHazeAmount, snowAccumulationColor };
+Object.assign(EXTRA, SKY_CLOUD_RAIN);
+var CAMERA_FINISH = { ANTIALIAS_MODES, COLOR_GRADE_PRESET_NAMES, COLOR_GRADE_PRESETS, DEFAULT_ANTIALIAS_SETTINGS, DEFAULT_DEPTH_OF_FIELD_SETTINGS, DEFAULT_MOTION_BLUR_SETTINGS, DEFAULT_VIGNETTE_SETTINGS, DEFAULT_COLOR_GRADE_SETTINGS, DEFAULT_BLOOM_FINISH_SETTINGS, CAMERA_FINISH_DEFAULTS, normalizeAntialiasSettings, normalizeDepthOfFieldSettings, normalizeMotionBlurSettings, normalizeVignetteSettings, normalizeColorGradeSettings, normalizeBloomFinishSettings, normalizeCameraFinishSettings, resolveColorGrade, circleOfConfusionPx, colorGradeRGB, vignetteFactor, motionBlurVelocity, CAMERA_FINISH_STATUS };
+Object.assign(EXTRA, CAMERA_FINISH);
 var API = Object.freeze({
   create,
   Engine,
@@ -25348,7 +39620,7 @@ var API = Object.freeze({
   Config,
   Logger,
   LOG_LEVELS,
-  MassiveEngineError,
+  MassiveEngineError: MassiveEngineError2,
   Pool,
   JobQueue,
   Emitter,
@@ -25369,6 +39641,7 @@ var API = Object.freeze({
   AmbientLight,
   DirectionalLight,
   PointLight,
+  SpotLight,
   Camera,
   PerspectiveCamera,
   OrthographicCamera,
@@ -25396,39 +39669,64 @@ var API = Object.freeze({
   parseGLB,
   parseGLTF,
   gltfMaterialToOptions,
+  gltfSkinToSkeleton,
+  GLTFAnimationPlayer,
+  samplerOptions,
+  decomposeNodeMatrix,
   parseHDR,
   ...EXTRA
 });
 var index_default = API;
 export {
+  ADVANCED_RENDERING_FEATURES,
+  ADVANCED_RENDERING_MODES,
+  ADVANCED_RENDERING_PIPELINE,
+  ANTIALIAS_MODES,
   API_VERSION,
+  ATMOSPHERE_DEFAULTS,
+  AUTO_CPU_THRESHOLD,
+  AUTO_GPU_THRESHOLD,
   AdaptiveQuality,
+  AdvancedRenderingManager,
   AmbientLight,
   AnimationClip,
   Animator,
   ArrayPool,
   AssetManager,
+  AtmosphereSky,
   AudioSystem,
   BACKEND_ORDER,
   BACKEND_STATUS,
   BODY_DYNAMIC,
   BODY_KINEMATIC,
   BODY_STATIC,
+  BROADPHASE_MODES,
   BackendManager,
   BackendResource,
   BallSocketConstraint,
   BillboardSystem,
   Bone,
+  BoundingBox,
+  BoundingSphere,
   BruteForceBroadphase,
   BufferResource,
+  CAMERA_FINISH_DEFAULTS,
+  CAMERA_FINISH_STATUS,
   CAPABILITY_TIER,
   CCDSolver,
   CHUNK_STATE,
+  CLOUD_DEFAULTS,
+  CLOUD_QUALITIES,
   SHAPE_AABB as COLLIDER_AABB,
   SHAPE_CAPSULE as COLLIDER_CAPSULE,
   SHAPE_OBB as COLLIDER_OBB,
   SHAPE_PLANE as COLLIDER_PLANE,
   SHAPE_SPHERE2 as COLLIDER_SPHERE,
+  COLOR_GRADE_PRESETS,
+  COLOR_GRADE_PRESET_NAMES,
+  COMPUTE_DEFAULT_ENTRY_POINT,
+  COMPUTE_DEFAULT_WORKGROUP_SIZE,
+  CULLING_MODES,
   Camera,
   CharacterController,
   Chunk,
@@ -25437,11 +39735,26 @@ export {
   ChunkEntityManager,
   ChunkPhysics,
   ChunkScheduler,
+  CloudSystem,
   CollisionWorld,
+  ComputeBindGroup,
+  ComputePipeline,
   ConeConstraint,
   Config,
   Contact,
+  CullingBuffer,
+  CullingManager,
+  CullingPipeline,
+  DEFAULT_ANTIALIAS_SETTINGS,
   DEFAULT_BACKEND_PREFERENCE,
+  DEFAULT_BLOOM_FINISH_SETTINGS,
+  DEFAULT_COLOR_GRADE_SETTINGS,
+  DEFAULT_DEPTH_OF_FIELD_SETTINGS,
+  DEFAULT_GLASS_SETTINGS,
+  DEFAULT_MIRROR_SETTINGS,
+  DEFAULT_MOTION_BLUR_SETTINGS,
+  DEFAULT_VIGNETTE_SETTINGS,
+  DEFAULT_WATER_SETTINGS,
   DayNightCycle,
   DebugDraw,
   DirectionalLight,
@@ -25457,13 +39770,75 @@ export {
   Easing,
   Emitter,
   Engine,
+  EnvironmentMap,
+  FLUID_DEFAULTS,
+  FLUID_MODES,
+  FOG_QUALITIES,
+  FOG_VOLUME_SYSTEM_DEFAULTS,
   FixedConstraint,
   FixedTimestep,
   FloatingOrigin,
+  FluidBoundary,
+  FluidBuffer,
+  FluidCollider,
+  FluidEmitter,
+  FluidField,
+  FluidGrid,
+  FluidMaterial,
+  FluidParticle,
+  FluidRendererBridge,
+  FluidSimulationManager,
+  FluidSolver,
+  FluidWorld,
   FogSystem,
+  FogVolumeSystem,
   Frustum,
+  FrustumPlane,
   KIND as GAME_OBJECT_KIND,
   GAME_SAVE_VERSION,
+  GLASS_STATUS,
+  GLTFAnimationPlayer,
+  GPUCollisionSolver,
+  GPUComputeBroadphase,
+  GPUComputeContacts,
+  GPUConstraintSystem,
+  GPUCullingSystem,
+  GPUDrawCommandBuffer,
+  GPUDrivenManager,
+  GPUDrivenPipeline,
+  GPUInstanceBuffer,
+  GPUMeshletBuffer,
+  GPUObjectBuffer,
+  GPUParticleBuffer,
+  GPUParticleConfiguration,
+  GPUParticleEmitter,
+  GPUParticleMaterial,
+  GPUParticleRenderer,
+  GPUParticleSimulation,
+  GPUParticleSystem,
+  GPUPhysicsBuffer,
+  GPUPhysicsManager,
+  GPUPhysicsPipeline,
+  GPUPhysicsResourceManager,
+  GPUPhysicsScheduler,
+  GPUPhysicsWorld,
+  GPURigidBody,
+  GPUSPHFluid,
+  GPUSceneData,
+  GPUSkinningBuffer,
+  GPUSkinningPipeline,
+  GPUSkinningSystem,
+  GPUStateBuffer,
+  GPUVisibilityBuffer,
+  GPU_COMMAND_BYTES,
+  GPU_DRIVEN_AUTO_THRESHOLD,
+  GPU_DRIVEN_MODES,
+  GPU_OBJECT_BYTES,
+  GPU_PHYSICS_FLOATS,
+  GPU_PHYSICS_LAYOUT,
+  GPU_PHYSICS_PARAMS_BYTES,
+  GPU_PHYSICS_PIPELINE_STAGES,
+  GPU_PHYSICS_STRIDE,
   Game,
   GameInput,
   GameLoop,
@@ -25478,34 +39853,71 @@ export {
   HandleAllocator,
   HandlePool,
   HeightfieldData,
+  HierarchicalZBuffer,
   HingeConstraint,
   InputManager,
   InstancedMesh,
   Interpolator,
   JobQueue,
+  JointIndexBuffer,
+  JointMatrixBuffer,
+  LOCAL_FOG_DEFAULTS,
+  LOCAL_FOG_MAX,
   LODGroup,
   LODManager,
   LOG_LEVELS,
   Light,
+  LocalFogVolume,
   Logger,
   MATERIALS,
   MATERIAL_INFO,
+  MESHLET_DEFAULT_MAX_TRIANGLES,
+  MESHLET_DEFAULT_MAX_VERTICES,
+  MESHLET_DESCRIPTOR_BYTES,
+  MESHLET_MODES,
+  MIRROR_RESOLUTIONS,
+  MIRROR_STATUS,
   MODULE_STATE,
   MainThreadMonitor,
-  MassiveEngineError,
+  MassiveEngineError2 as MassiveEngineError,
   Material,
   MemoryBudget,
   Mesh,
+  Meshlet,
+  MeshletBuilder,
+  MeshletCluster,
+  MeshletCullingPipeline,
+  MeshletHierarchy,
+  MeshletLODSelector,
+  MeshletManager,
+  MeshletVisibilityBuffer,
   ModuleManager,
   NavigationGrid,
   Node,
   Noise2D,
+  OCCLUSION_MODES,
   ObjectPool,
   OrbitControls,
   OrthographicCamera,
+  PAIR_ID_BASE,
+  PARTICLE_DEFAULTS,
+  PARTICLE_PRESETS,
+  PARTICLE_PRESET_NAMES,
+  PARTICLE_SHAPES,
+  PARTICLE_STRIDE,
+  PHYSICS_MODES,
+  PHYSICS_PIPELINE_STAGES,
+  PHYSICS_SYSTEMS,
   ParticleField,
+  ParticleManager,
   ParticleSystem,
   PerspectiveCamera,
+  PhysicsBackendManager,
+  PhysicsDebugRenderer,
+  PhysicsPipeline,
+  PhysicsResourceManager,
+  PhysicsScheduler,
+  PhysicsSimulation,
   PhysicsWorld,
   PointLight,
   Pool,
@@ -25513,20 +39925,36 @@ export {
   Profiler,
   PropLibrary,
   QUALITY_PRESETS,
+  RAIN_DEFAULTS,
+  RAIN_HAZE_MAX,
+  RAIN_ROOF_OCCLUSION,
   RENDERER_INTERFACE,
+  RainSystem,
   Ray,
   RayHit,
+  RealisticWater,
   RenderTargetResource,
   RendererBackend,
   ResourceManager,
   ResourceRegistry,
   RigidBodyWorld,
   RingStat,
+  RippleField,
   SAPBroadphase,
   SCENE_FORMAT,
   SCENE_VERSION,
   SHAPE_BOX,
   SHAPE_SPHERE,
+  SIMULATION_MODES,
+  SKINNING_MODES,
+  SKIN_DEFAULT_AUTO_THRESHOLD,
+  SNOW_ACCUMULATION_DEFAULTS,
+  SOFT_BODY_MODES,
+  SOFT_CONSTRAINT_BYTES,
+  SOFT_NODE_FLOATS,
+  SOFT_NODE_STRIDE,
+  SUN_AZIMUTH_RANGE,
+  SUN_ELEVATION_RANGE,
   Scene,
   SceneContext,
   SceneManager,
@@ -25534,15 +39962,33 @@ export {
   ShaderResource,
   SkeletalAnimator,
   Skeleton,
+  SkinWeightBuffer,
+  SkinnedVertexBuffer,
+  SkinningManager,
+  SkinningMaterialIntegration,
   SkySystem,
   SliderConstraint,
+  SnowAccumulation,
+  SoftBody,
+  SoftBodyBuffer,
+  SoftBodyConstraint,
+  SoftBodyManager,
+  SoftBodyMaterial,
+  SoftBodyNode,
+  SoftBodySolver,
+  SoftBodyWorld,
   SoftwareOcclusionCuller,
+  SourceVertexBuffer,
   SparseSet,
   SpatialHashBroadphase,
+  SpotLight,
   SpringConstraint,
   StatWindow,
+  StorageBuffer,
   StreamingStats,
   StreamingWorld,
+  TONEMAP_MODES,
+  TRANSPARENT_MODES,
   TerrainChunkData,
   TerrainGenerator,
   TerrainOcclusion,
@@ -25552,34 +39998,68 @@ export {
   Track,
   TreeBroadphase,
   TwoBoneIK,
+  VisibilityResult,
   VoxelWorld,
+  WATER_STATUS,
   WEBGL2_EXTENSIONS,
   WaterSystem,
   WebGL2Backend,
   WebGPUBackend,
+  aerialPerspectiveFactor,
   assertRendererBackend,
+  atmosphereColors,
+  broadphasePairs,
   buildCollisionTiles,
   buildTerrainArrays,
   buildTerrainGeometry,
+  canCollide,
   captureBodyDef,
+  causticsPattern,
   chunkKey,
+  circleOfConfusionPx,
+  cloudColor,
+  cloudNoise,
   collide,
+  colorGradeRGB,
   computeLocalInertia,
   create,
   createDecal,
+  createGlassMaterial,
   createGridHelper,
+  createMirrorMaterial,
+  createMirrorMesh,
   createText3D,
+  createWaterMaterial,
+  cullInstancesCPU,
+  cullMeshletsCPU,
+  cullObjectsCPU,
+  decodeRGBE,
+  decomposeNodeMatrix,
   index_default as default,
   defaultWorkerFactory,
   deserializeScene,
   detectEnvironmentCapabilities,
   detectWebGL2Capabilities,
   detectWebGPUCapabilities,
+  encodeRGBE,
   exportSTL,
+  extractFrustumPlanes,
+  foamFactor,
+  fogVolumeDensityAt,
   formatVersion,
+  fresnelSchlick,
+  frostBlurRadius,
+  generateCloudTextureData,
+  generateContactsCPU,
+  generateDrawCommandsCPU,
   generateManifold,
+  getParticlePreset,
+  glassTintFactor,
   gltfMaterialToOptions,
+  gltfSkinToSkeleton,
   hashInts,
+  hashString,
+  integrateBodiesCPU,
   isApiCompatible,
   isBinarySTL,
   isSupported,
@@ -25590,9 +40070,26 @@ export {
   makeTreeGeometry,
   mat4,
   mergeGeometries,
+  motionBlurVelocity,
   mulberry32,
+  normalizeAntialiasSettings,
+  normalizeAtmosphereOptions,
+  normalizeBloomFinishSettings,
+  normalizeCameraFinishSettings,
+  normalizeCloudOptions,
+  normalizeColorGradeSettings,
+  normalizeDepthOfFieldSettings,
+  normalizeGlassSettings,
+  normalizeLocalFogOptions,
+  normalizeMirrorSettings,
+  normalizeMotionBlurSettings,
+  normalizeRainOptions,
   normalizeSource,
+  normalizeVignetteSettings,
+  normalizeWaterSettings,
+  normalizeWorkgroupSize,
   packJobResult,
+  pairKey,
   parseGLB,
   parseGLTF,
   parseGameSave,
@@ -25601,23 +40098,45 @@ export {
   parsePLY,
   parseSTL,
   parseVersion,
+  parseWorkgroupSize,
   pointDistance,
   quat,
+  rainHazeAmount,
   rayFromCamera,
   rayShape,
   raycast,
+  reflectDirection,
+  reflectPoint,
+  reflectionMatrix,
+  refractionOffset,
+  resolveColorGrade,
   runTerrainJob,
   sampleHeightfield,
+  samplerOptions,
   saveGame,
   seedToInt,
   selectLod,
   serializeScene,
+  shBasis,
+  shConvolveIrradiance,
+  shIrradiance,
+  skinVertexCPU,
+  snowAccumulationColor,
+  sortTransparent,
   stringifyGameSave,
   summarizeCapabilities,
+  sunAnglesFromTime,
+  sunAnglesFromVector,
+  sunLighting,
+  sunVector,
   sweepSphere,
+  toneMapRGB,
   unpackJobResult,
   validateGameSave,
   validateGeometry,
   vec3,
-  VERSION as version
+  VERSION as version,
+  vignetteFactor,
+  waterDepthColor,
+  wetnessStep
 };

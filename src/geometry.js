@@ -18,7 +18,9 @@ export class Geometry {
     this.colors = data.colors ? toF32(data.colors, 'colors') : null;
     this.normals = data.normals ? toF32(data.normals, 'normals') : null;
     this.morph = data.morph ? toF32(data.morph, 'morph') : null; // 1.5: ジオモーフィング用（頂点ごとの「粗い LOD での高さ - 現在の高さ」）
+    this.tangents = data.tangents ? toF32(data.tangents, 'tangents') : null; // P3: 法線マップ用 vec4（xyz=接線、w=従法線の向き）
     if (this.morph && this.morph.length !== vc) throw new RangeError('Geometry: morph の長さが頂点数と一致しません。');
+    if (this.tangents && this.tangents.length !== vc * 4) throw new RangeError('Geometry: tangents の長さが頂点数×4と一致しません。');
     if (this.uvs && this.uvs.length !== vc * 2) throw new RangeError('Geometry: uvs の長さが頂点数×2と一致しません。');
     if (this.colors && this.colors.length !== vc * 3) throw new RangeError('Geometry: colors の長さが頂点数×3と一致しません。');
     if (this.normals && this.normals.length !== vc * 3) throw new RangeError('Geometry: normals の長さが頂点数×3と一致しません。');
@@ -71,6 +73,48 @@ export class Geometry {
   }
   /** 頂点データを書き換えた後に呼ぶ。次回描画時にGPUへ再アップロードされる。 */
   needsUpdate({ bounds = true } = {}) { this.version++; if (bounds) this.computeBounds(); return this; }
+  /**
+   * P3: UV・法線から接線（vec4: xyz=接線、w=従法線の向き ±1）を計算して this.tangents に設定する。
+   * 退化三角形（UV 面積がほぼ 0）は寄与しない。接線が法線と平行になった頂点は任意の直交ベクトルで補う。
+   * UV が無い・lines モードの場合は TypeError。
+   */
+  computeTangents() {
+    if (this.mode !== 'triangles') throw new TypeError('Geometry.computeTangents: triangles モードのみ対応します。');
+    if (!this.uvs) throw new TypeError('Geometry.computeTangents: UV が必要です。');
+    const p = this.positions, u = this.uvs, vc = this.vertexCount;
+    const n = this.normals || this.computeNormals();
+    const tan = new Float32Array(vc * 3), bit = new Float32Array(vc * 3);
+    const ind = this.indices, tri = ind ? ind.length / 3 : vc / 3;
+    for (let t = 0; t < tri; t++) {
+      const a = ind ? ind[t * 3] : t * 3, b = ind ? ind[t * 3 + 1] : t * 3 + 1, c = ind ? ind[t * 3 + 2] : t * 3 + 2;
+      const ax = p[a * 3], ay = p[a * 3 + 1], az = p[a * 3 + 2], bx = p[b * 3], by = p[b * 3 + 1], bz = p[b * 3 + 2], cx = p[c * 3], cy = p[c * 3 + 1], cz = p[c * 3 + 2];
+      const e1x = bx - ax, e1y = by - ay, e1z = bz - az, e2x = cx - ax, e2y = cy - ay, e2z = cz - az;
+      const du1 = u[b * 2] - u[a * 2], dv1 = u[b * 2 + 1] - u[a * 2 + 1], du2 = u[c * 2] - u[a * 2], dv2 = u[c * 2 + 1] - u[a * 2 + 1];
+      const den = du1 * dv2 - du2 * dv1;
+      if (!Number.isFinite(den) || Math.abs(den) < 1e-12) continue; // 退化: UV 面積ゼロ
+      const r = 1 / den;
+      const sx = (e1x * dv2 - e2x * dv1) * r, sy = (e1y * dv2 - e2y * dv1) * r, sz = (e1z * dv2 - e2z * dv1) * r;
+      const tx = (e2x * du1 - e1x * du2) * r, ty = (e2y * du1 - e1y * du2) * r, tz = (e2z * du1 - e1z * du2) * r;
+      for (const k of [a, b, c]) { tan[k * 3] += sx; tan[k * 3 + 1] += sy; tan[k * 3 + 2] += sz; bit[k * 3] += tx; bit[k * 3 + 1] += ty; bit[k * 3 + 2] += tz; }
+    }
+    const out = new Float32Array(vc * 4);
+    for (let i = 0; i < vc; i++) {
+      const nx = n[i * 3], ny = n[i * 3 + 1], nz = n[i * 3 + 2];
+      let tx = tan[i * 3], ty = tan[i * 3 + 1], tz = tan[i * 3 + 2];
+      const d = tx * nx + ty * ny + tz * nz; tx -= nx * d; ty -= ny * d; tz -= nz * d;
+      let l = Math.hypot(tx, ty, tz);
+      if (!(l > 1e-8)) { // 退化 or 法線と平行: 法線に直交する任意のベクトル
+        if (Math.abs(nx) < 0.9) { tx = -nz; ty = 0; tz = nx; } else { tx = 0; ty = -nz; tz = ny; }
+        l = Math.hypot(tx, ty, tz) || 1;
+      }
+      tx /= l; ty /= l; tz /= l;
+      const bx = bit[i * 3], by = bit[i * 3 + 1], bz = bit[i * 3 + 2];
+      const h = ((ny * tz - nz * ty) * bx + (nz * tx - nx * tz) * by + (nx * ty - ny * tx) * bz) < 0 ? -1 : 1;
+      out[i * 4] = tx; out[i * 4 + 1] = ty; out[i * 4 + 2] = tz; out[i * 4 + 3] = h;
+    }
+    this.tangents = out;
+    return this.needsUpdate();
+  }
   /** 4x4 行列を頂点へ適用（位置は m、法線は逆転置 3x3 で変換し正規化）。 */
   applyMatrix(m) {
     if (!m || m.length !== 16) throw new TypeError('Geometry.applyMatrix: 4x4 行列が必要です。');
@@ -87,6 +131,12 @@ export class Geometry {
       const a = nm[0] * x + nm[3] * y + nm[6] * z, b = nm[1] * x + nm[4] * y + nm[7] * z, c = nm[2] * x + nm[5] * y + nm[8] * z, l = Math.hypot(a, b, c) || 1;
       n[i] = a / l; n[i + 1] = b / l; n[i + 2] = c / l;
     }
+    const ta = this.tangents;
+    if (ta) for (let i = 0; i < ta.length; i += 4) {
+      const x = ta[i], y = ta[i + 1], z = ta[i + 2];
+      const a = nm[0] * x + nm[3] * y + nm[6] * z, b = nm[1] * x + nm[4] * y + nm[7] * z, c = nm[2] * x + nm[5] * y + nm[8] * z, l = Math.hypot(a, b, c) || 1;
+      ta[i] = a / l; ta[i + 1] = b / l; ta[i + 2] = c / l;
+    }
     return this.needsUpdate();
   }
   /**
@@ -94,9 +144,9 @@ export class Geometry {
    * 位置・法線・UV・色・モーフをキーに含めるため、見た目は変わらない。元は変更しない。
    */
   weldVertices({ precision = 6 } = {}) {
-    const p = this.positions, n = this.normals, u = this.uvs, c = this.colors, mo = this.morph, sz = Math.pow(10, precision);
+    const p = this.positions, n = this.normals, u = this.uvs, c = this.colors, mo = this.morph, ta = this.tangents, sz = Math.pow(10, precision);
     const map = new Map(), remap = new Uint32Array(this.vertexCount);
-    const P = [], N = [], U = [], C = [], MO = [];
+    const P = [], N = [], U = [], C = [], MO = [], TA = [];
     const rnd = v => Math.round(v * sz) | 0;
     for (let i = 0; i < this.vertexCount; i++) {
       const key = [rnd(p[i * 3]), rnd(p[i * 3 + 1]), rnd(p[i * 3 + 2])];
@@ -104,6 +154,7 @@ export class Geometry {
       if (u) key.push(rnd(u[i * 2]), rnd(u[i * 2 + 1]));
       if (c) key.push(rnd(c[i * 3]), rnd(c[i * 3 + 1]), rnd(c[i * 3 + 2]));
       if (mo) key.push(rnd(mo[i]));
+      if (ta) key.push(rnd(ta[i * 4]), rnd(ta[i * 4 + 1]), rnd(ta[i * 4 + 2]), rnd(ta[i * 4 + 3]));
       const k = key.join(',');
       let id = map.get(k);
       if (id === undefined) {
@@ -113,20 +164,21 @@ export class Geometry {
         if (u) U.push(u[i * 2], u[i * 2 + 1]);
         if (c) C.push(c[i * 3], c[i * 3 + 1], c[i * 3 + 2]);
         if (mo) MO.push(mo[i]);
+        if (ta) TA.push(ta[i * 4], ta[i * 4 + 1], ta[i * 4 + 2], ta[i * 4 + 3]);
       }
       remap[i] = id;
     }
     let indices;
     if (this.indices) { indices = new Uint32Array(this.indices.length); for (let i = 0; i < indices.length; i++) indices[i] = remap[this.indices[i]]; }
     else indices = Uint32Array.from(remap);
-    return new Geometry({ name: this.name ? this.name + '-welded' : '', mode: this.mode, positions: P, normals: n ? N : null, uvs: u ? U : null, colors: c ? C : null, morph: mo ? MO : null, indices });
+    return new Geometry({ name: this.name ? this.name + '-welded' : '', mode: this.mode, positions: P, normals: n ? N : null, uvs: u ? U : null, colors: c ? C : null, morph: mo ? MO : null, tangents: ta ? TA : null, indices });
   }
   /** インデックスを展開した非インデックス Geometry（属性は三角形/線ごとに複製）。 */
   toNonIndexed() {
     if (!this.indices) return this;
     const cnt = this.indices.length, ind = this.indices;
     const mapAttr = (arr, per) => { if (!arr) return null; const o = new arr.constructor(cnt * per); for (let i = 0; i < cnt; i++) for (let k = 0; k < per; k++) o[i * per + k] = arr[ind[i] * per + k]; return o; };
-    return new Geometry({ name: this.name ? this.name + '-nonindexed' : '', mode: this.mode, positions: mapAttr(this.positions, 3), normals: mapAttr(this.normals, 3), uvs: mapAttr(this.uvs, 2), colors: mapAttr(this.colors, 3), morph: mapAttr(this.morph, 1) });
+    return new Geometry({ name: this.name ? this.name + '-nonindexed' : '', mode: this.mode, positions: mapAttr(this.positions, 3), normals: mapAttr(this.normals, 3), uvs: mapAttr(this.uvs, 2), colors: mapAttr(this.colors, 3), morph: mapAttr(this.morph, 1), tangents: mapAttr(this.tangents, 4) });
   }
   /** 面の表裏を反転する（インデックス順を逆にし、既定では法線も反転）。 */
   flipWinding({ normals = true } = {}) {
@@ -142,7 +194,7 @@ export class Geometry {
     this._gpu.clear();
   }
   get byteSize() {
-    return this.positions.byteLength + (this.normals ? this.normals.byteLength : 0) + (this.uvs ? this.uvs.byteLength : 0) + (this.colors ? this.colors.byteLength : 0) + (this.indices ? this.indices.byteLength : 0) + (this.morph ? this.morph.byteLength : 0);
+    return this.positions.byteLength + (this.normals ? this.normals.byteLength : 0) + (this.uvs ? this.uvs.byteLength : 0) + (this.colors ? this.colors.byteLength : 0) + (this.indices ? this.indices.byteLength : 0) + (this.morph ? this.morph.byteLength : 0) + (this.tangents ? this.tangents.byteLength : 0);
   }
 
   static fromParams(p) {
