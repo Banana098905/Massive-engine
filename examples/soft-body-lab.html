@@ -1,0 +1,135 @@
+<!doctype html>
+<html lang="ja"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>MASSIVE ENGINE 3.0 — Soft Body Lab</title>
+<style>
+  html,body{margin:0;background:#0b111c;color:#dbe6f3;font:14px/1.5 system-ui,sans-serif;height:100%}
+  header{padding:10px 16px;border-bottom:1px solid #1d2b3f;display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap}
+  h1{font-size:15px;margin:0}
+  .wrap{display:flex;gap:12px;padding:12px;height:calc(100vh - 60px);box-sizing:border-box}
+  .stage{position:relative;flex:1;min-width:320px;background:#0e1522;border-radius:8px;overflow:hidden}
+  canvas#view{width:100%;height:100%;display:block;touch-action:none}
+  .panel{width:340px;flex:none;background:#101a29;border:1px solid #1d2b3f;border-radius:8px;padding:12px;overflow:auto}
+  .row{display:flex;gap:8px;align-items:center;margin:6px 0;flex-wrap:wrap}
+  .row label{flex:1;color:#9fb6cc;font-size:12px}
+  .row input[type=range]{flex:1.2;accent-color:#5aa6e8}
+  .row .val{width:56px;text-align:right;font-family:ui-monospace,monospace;font-size:12px;color:#cfe2f5}
+  select,button{background:#1d3550;border:1px solid #315074;color:#dbe6f3;border-radius:6px;padding:4px 7px}
+  button{cursor:pointer} button:hover{background:#2e6ea6} button.on{background:#2e6ea6}
+  dl{display:grid;grid-template-columns:auto 1fr;gap:1px 10px;margin:5px 0;font-family:ui-monospace,monospace;font-size:11px}
+  dt{color:#7f9ab5} dd{margin:0;color:#cfe2f5;word-break:break-word}
+  h2{font-size:11px;color:#7f9ab5;text-transform:uppercase;letter-spacing:.08em;margin:12px 0 3px;border-bottom:1px solid #1d2b3f;padding-bottom:3px}
+  #error{color:#ff8a8a;white-space:pre-wrap;font-size:12px}
+  .hint{color:#7f9ab5;font-size:11px;margin:3px 0 0}
+  .ok{color:#66dd88}.warn{color:#ffcc66}
+</style></head>
+<body>
+<header><h1>MASSIVE ENGINE 3.0 — Soft Body Lab（XPBD / CPU）</h1><span id="headline" class="hint">初期化中…</span></header>
+<div class="wrap">
+  <div class="stage"><canvas id="view"></canvas></div>
+  <aside class="panel">
+    <div class="row"><button id="pause">Pause</button><button id="reset">Reset</button></div>
+    <div class="row" id="scenarios">
+      <button data-s="cloth" class="on">Cloth</button><button data-s="jelly">Jelly Cube</button><button data-s="rubber">Rubber</button><button data-s="collision">Soft × Rigid</button><button data-s="all">All</button>
+    </div>
+    <div class="row"><label for="iter">Solver Iterations</label><input id="iter" type="range" min="1" max="16" step="1" value="8"><span class="val" id="iterV">8</span></div>
+    <div class="row"><label for="sub">Substeps</label><input id="sub" type="range" min="1" max="4" step="1" value="2"><span class="val" id="subV">2</span></div>
+    <div class="row"><label for="stiff">Stiffness</label><input id="stiff" type="range" min="0.1" max="1" step="0.05" value="0.8"><span class="val" id="stiffV">0.80</span></div>
+    <div class="row"><label for="gravity">Gravity</label><input id="gravity" type="checkbox" checked></div>
+    <div class="row"><label for="gpu">GPU XPBD</label><input id="gpu" type="checkbox"></div>
+    <div class="row"><label for="debug">Node Display</label><input id="debug" type="checkbox" checked></div>
+    <p class="hint">表示は実際のノード位置から更新しています。GPU ソルバは未実装のため常に CPU 実行です。</p>
+    <h2>Statistics</h2>
+    <dl id="status"></dl>
+    <div id="error"></div>
+  </aside>
+</div>
+<script type="module">
+import * as ME from '../dist/massive-engine.esm.js';
+const $ = id => document.getElementById(id);
+const err = m => { $('error').textContent = String(m && m.message ? m.message : m); console.error(m); };
+let engine = null, bodies = [], nodesMesh = null, paused = false, timer = 0, scenario = 'cloth', last = null, debugNodes = 0;
+
+function clearBodies() { for (const b of bodies) { b.dispose(); if (b.mesh) b.mesh.dispose(); } bodies = []; if (nodesMesh) { nodesMesh.dispose(); nodesMesh = null; } debugNodes = 0; }
+function mkBody(geometry, { pins = [], colliders = [], material = {}, color = 0x66ccff } = {}) {
+  const sb = engine.softBodies.create({ geometry, material: { stiffness: Number($('stiff').value), ...material }, iterations: Number($('iter').value), substeps: Number($('sub').value), gravity: $('gravity').checked ? [0, -9.81, 0] : [0, 0, 0], colliders });
+  sb.addCollider({ type: 'plane', y: -2 });
+  if (pins.length) sb.pin(pins);
+  const mesh = new ME.Mesh(geometry, new ME.Material({ color, transparent: true, opacity: 0.85 }));
+  engine.add(mesh); sb.mesh = mesh; bodies.push(sb);
+  return sb;
+}
+function build(s) {
+  scenario = s; clearBodies();
+  for (const b of document.querySelectorAll('#scenarios button')) b.classList.toggle('on', b.dataset.s === s);
+  const all = s === 'all';
+  if (all || s === 'cloth') { const g = ME.Geometry.plane(3, 3, 18, 18); mkBody(g, { pins: Array.from({ length: 19 }, (_, i) => i), color: 0x66ccff }); }
+  if (all || s === 'jelly') { const g = ME.Geometry.sphere(1.2, 16, 12); const sb = mkBody(g, { color: 0x88ff88, material: { stiffness: 0.9, damping: 0.05 } }); sb.positions[1] += 3; }
+  if (all || s === 'rubber') { const g = ME.Geometry.torus(1.2, 0.45, 20, 12); const sb = mkBody(g, { color: 0xffcc66, material: { stiffness: 0.95, damping: 0.02 } }); sb.positions[1] += 3; }
+  if (all || s === 'collision') { const g = ME.Geometry.sphere(1.2, 18, 14); const sb = mkBody(g, { color: 0xff66aa, colliders: [{ type: 'box', min: [-1.5, -1.5, -1.5], max: [1.5, 0.5, 1.5] }] }); sb.positions[1] += 3; }
+  if (s === 'collision') { const box = engine.addBox({ size: [3, 3, 3], position: [0, 0, 0], color: 0x334455 }); box.name = 'collider'; }
+  // ノード可視化（球のインスタンス）
+  let total = 0; for (const b of bodies) total += b.nodeCount;
+  debugNodes = total;
+  nodesMesh = new ME.InstancedMesh(ME.Geometry.sphere(1, 5, 4), new ME.Material({ color: 0xffffff, unlit: true }), { count: Math.max(1, total), capacity: Math.max(1, total) });
+  nodesMesh.frustumCulled = false; engine.add(nodesMesh);
+  if ($('gpu') && $('gpu').checked) for (const b of bodies) b.enableGPU({ groundY: -2 }).catch(err);
+  $('headline').textContent = `${s} / ${bodies.length} bodies / ${total} nodes`;
+}
+function syncNodes() {
+  if (!nodesMesh) return;
+  const s = 0.035; let k = 0;
+  for (const b of bodies) for (let i = 0; i < b.nodeCount; i++) {
+    const o = i * 3;
+    nodesMesh.setMatrixAt(k++, [s, 0, 0, 0, 0, s, 0, 0, 0, 0, s, 0, b.positions[o], b.positions[o + 1], b.positions[o + 2], 1]);
+  }
+  nodesMesh.markInstancesDirty(0, k);
+  nodesMesh.visible = $('debug').checked;
+}
+try {
+  engine = new ME.Engine({ canvas: $('view'), backend: 'webgpu', background: 0x0e1522 });
+  await engine.initializeAsync();
+  engine.addDefaultLights(); engine.camera.setPosition(5, 4, 9); engine.camera.lookAt(0, 1, 0);
+  engine.controls.target.set(0, 1, 0); engine.controls.distance = 12; engine.controls.update();
+  const ground = engine.addPlane({ width: 30, depth: 30, color: 0x1b2a3d }); ground.setPosition(0, -2, 0);
+  build('cloth');
+} catch (e) { err('初期化できません: ' + e.message); }
+
+function row(dl, k, v, cls = '') { const d = document.createElement('dt'); d.textContent = k; const dd = document.createElement('dd'); dd.className = cls; dd.textContent = v; dl.append(d, dd); }
+function refresh() {
+  const dl = $('status'); dl.textContent = '';
+  let nodes = 0, constraints = 0, contacts = 0, mem = 0;
+  for (const b of bodies) { const st = b.statsSnapshot(); nodes += st.nodes; constraints += st.constraints; contacts += st.contacts; mem += st.memoryBytes; }
+  last = { nodes, constraints, contacts, memoryBytes: mem, mode: engine.softBodies.effectiveMode, frameMs: engine.getStats().frameMs };
+  row(dl, 'Node Count', String(nodes));
+  row(dl, 'Constraint Count', String(constraints));
+  row(dl, 'Solver Iterations / Substeps', `${$('iter').value} / ${$('sub').value}`);
+  row(dl, 'Simulation Time', engine.softBodies.world.bodies.size ? [...engine.softBodies.world.bodies][0].solver.fixed.simTime.toFixed(3) + ' s' : '0 s');
+  row(dl, 'GPU / CPU Mode', 'requested ' + (bodies[0] ? bodies[0].requestedMode : '-') + ' → effective ' + (bodies[0] ? bodies[0].effectiveMode : '-'), bodies[0] && bodies[0].effectiveMode === 'gpu' ? 'ok' : 'warn');
+  row(dl, 'GPU Dispatches / Colors', bodies[0] ? bodies[0].statsSnapshot().gpuDispatches + ' / ' + bodies[0].statsSnapshot().colors : '-');
+  row(dl, 'Collision Count', String(contacts));
+  row(dl, 'Memory Usage', (mem / 1024).toFixed(1) + ' KB');
+  row(dl, 'Frame Time', (last.frameMs || 0).toFixed(2) + ' ms');
+}
+engine.addUpdate(dt => {
+  if (!paused) for (const b of bodies) { b.step(dt); if (b.effectiveMode === 'gpu') b.syncGeometryGPU().catch(err); else b.syncGeometry(); }
+  syncNodes();
+  timer += dt; if (timer > 0.4) { timer = 0; refresh(); }
+});
+refresh();
+$('pause').onclick = () => { paused = !paused; $('pause').textContent = paused ? 'Resume' : 'Pause'; };
+$('reset').onclick = () => build(scenario);
+for (const b of document.querySelectorAll('#scenarios button')) b.onclick = () => build(b.dataset.s);
+$('iter').oninput = e => { $('iterV').textContent = e.target.value; for (const b of bodies) b.solver.iterations = Number(e.target.value); };
+$('sub').oninput = e => { $('subV').textContent = e.target.value; for (const b of bodies) b.solver.substeps = Number(e.target.value); };
+$('stiff').oninput = e => { $('stiffV').textContent = Number(e.target.value).toFixed(2); for (const b of bodies) b.material.stiffness = Number(e.target.value); };
+$('gravity').onchange = () => { for (const b of bodies) b.solver.gravity = $('gravity').checked ? [0, -9.81, 0] : [0, 0, 0]; };
+$('gpu').onchange = async e => { for (const b of bodies) { try { if (e.target.checked) await b.enableGPU({ groundY: -2 }); else b.disableGPU(); } catch (x) { err(x); } } };
+$('debug').onchange = syncNodes;
+
+window.__softBodyLab = {
+  engine, get bodies() { return bodies; }, get last() { return last; }, get scenario() { return scenario; },
+  setScenario: build,
+  frames: (n = 10, dt = 1 / 60) => { for (let i = 0; i < n; i++) { for (const b of bodies) { b.step(dt); b.syncGeometry(); } } syncNodes(); refresh(); return last; }
+};
+</script>
+</body></html>

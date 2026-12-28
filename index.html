@@ -1,156 +1,63 @@
 <!doctype html>
-<html lang="ja">
-<head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <meta name="theme-color" content="#06111d">
-  <meta name="description" content="MASSIVE ENGINE 3.0 P2 — ブラウザで動く独自3Dエンジン。液体、物理、オープンワールド、WebGPUなどのデモとドキュメントへの入口。">
-  <meta property="og:title" content="MASSIVE ENGINE">
-  <meta property="og:description" content="ブラウザで動く独自3Dエンジン。触れるデモと技術ドキュメントへの入口。">
-  <meta property="og:type" content="website">
-  <title>MASSIVE ENGINE — 3D Engine Hub</title>
-  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%2306111d'/%3E%3Cpath d='M14 44V20l18 16 18-16v24' fill='none' stroke='%2338dfff' stroke-width='6' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
-  <link rel="stylesheet" href="./assets/home.css">
-</head>
-<body>
-  <canvas class="site-3d" id="site-gears" aria-hidden="true"></canvas>
-  <div class="site-shade" aria-hidden="true"></div>
-  <header>
-    <div class="wrap nav">
-      <a class="brand" href="./" aria-label="MASSIVE ENGINE トップ"><span class="mark">M</span><span>MASSIVE ENGINE</span></a>
-      <nav class="nav-links" aria-label="主要ページ">
-        <a href="./liquid/">液体デモ</a>
-        <a href="#demos">デモ一覧</a>
-        <a href="#docs">ドキュメント</a>
-        <a href="https://banana098905.github.io/3D/studio/">STUDIO</a>
-      </nav>
-    </div>
-  </header>
-
-  <main class="wrap">
-    <section class="hero">
-      <div>
-        <p class="eyebrow">MASSIVE ENGINE 3.0 · P2 WEBGPU BACKEND</p>
-        <h1>Build worlds<span>in the browser.</span></h1>
-        <p class="lead">AIと作る、Webの独自3Dエンジン。描画、物理、ワールド管理、ポストプロセスまでをブラウザで動かし、触れるデモとして公開しています。</p>
-        <div class="actions">
-          <a class="button primary" href="./liquid/">浮かぶ水を触る</a>
-          <a class="button" href="#demos">デモを見る</a>
-          <a class="button" href="./docs/API.md">APIを読む</a>
-        </div>
-      </div>
-      <div class="hero-space" aria-hidden="true"></div>
-    </section>
-
-    <section class="section" id="demos">
-      <div class="section-head">
-        <div>
-          <h2>触れるデモ</h2>
-          <p>投稿では、紹介したいデモのURLをそのまま貼れる形にしています。各カードからURLもコピーできます。</p>
-        </div>
-        <div class="tools">
-          <input class="search" id="demo-search" type="search" placeholder="デモを検索" aria-label="デモを検索">
-          <button class="filter active" type="button" data-filter="all">すべて</button>
-          <button class="filter" type="button" data-filter="physics">物理</button>
-          <button class="filter" type="button" data-filter="world">ワールド</button>
-          <button class="filter" type="button" data-filter="render">描画</button>
-          <button class="filter" type="button" data-filter="game">ゲーム</button>
-        </div>
-      </div>
-
-      <div class="grid">
-        <article class="card" data-category="render physics" style="--glow:rgba(56,223,255,.34)">
-          <span class="tag">FEATURED</span><h3>Floating Liquid</h3>
-          <p>浮かぶ水をドラッグして波紋と水しぶきを作る液体デモ。WebGPU優先、WebGL2へ自動フォールバック。</p>
-          <div class="card-footer"><a class="open" href="./liquid/">開く</a><button class="copy" type="button" data-copy-path="liquid/">URLコピー</button></div>
-        </article>
-        <article class="card" data-category="render world" style="--glow:rgba(249,115,22,.34)">
-          <span class="tag">NEW</span><h3>Alpine Lake</h3>
-          <p>夕方の山岳湖をリアルタイム3Dで描く景色デモ。空、霧、水面の反射とシネマティックカメラ。</p>
-          <div class="card-footer"><a class="open" href="./landscape/">開く</a><button class="copy" type="button" data-copy-path="landscape/">URLコピー</button></div>
-        </article>
-        <article class="card" data-category="physics" style="--glow:rgba(46,230,168,.28)">
-          <span class="tag">PHYSICS</span><h3>Physics Demo</h3>
-          <p>衝突と物理演算の基本を確認できるデモ。物体同士の相互作用を見る入口。</p>
-          <div class="card-footer"><a class="open" href="./examples/physics-demo.html">開く</a><button class="copy" type="button" data-copy-path="examples/physics-demo.html">URLコピー</button></div>
-        </article>
-        <article class="card" data-category="world" style="--glow:rgba(139,92,246,.3)">
-          <span class="tag">OPEN WORLD</span><h3>Open World</h3>
-          <p>ワールドストリーミングで広い空間を扱うためのデモ。地形とチャンク管理の方向性。</p>
-          <div class="card-footer"><a class="open" href="./examples/open-world-demo.html">開く</a><button class="copy" type="button" data-copy-path="examples/open-world-demo.html">URLコピー</button></div>
-        </article>
-        <article class="card" data-category="world" style="--glow:rgba(34,197,94,.26)">
-          <span class="tag">TERRAIN</span><h3>Terrain Edit</h3>
-          <p>地形を編集できるデモ。ワールド制作と地形生成をつなぐための実験場。</p>
-          <div class="card-footer"><a class="open" href="./examples/terrain-edit-demo.html">開く</a><button class="copy" type="button" data-copy-path="examples/terrain-edit-demo.html">URLコピー</button></div>
-        </article>
-        <article class="card" data-category="render" style="--glow:rgba(59,130,246,.32)">
-          <span class="tag">WEBGPU</span><h3>WebGPU Backend</h3>
-          <p>P2で追加したWebGPUバックエンドの確認デモ。WebGL2との共存を前提にした描画基盤。</p>
-          <div class="card-footer"><a class="open" href="./examples/webgpu-demo.html">開く</a><button class="copy" type="button" data-copy-path="examples/webgpu-demo.html">URLコピー</button></div>
-        </article>
-        <article class="card" data-category="render" style="--glow:rgba(236,72,153,.26)">
-          <span class="tag">POST PROCESS</span><h3>Post Processing</h3>
-          <p>描画後の画面効果を扱うポストプロセスのデモ。見た目の品質を上げるための層。</p>
-          <div class="card-footer"><a class="open" href="./examples/postprocess-demo.html">開く</a><button class="copy" type="button" data-copy-path="examples/postprocess-demo.html">URLコピー</button></div>
-        </article>
-        <article class="card" data-category="render world" style="--glow:rgba(250,204,21,.24)">
-          <span class="tag">ENVIRONMENT</span><h3>Environment</h3>
-          <p>太陽、空、ライティングなどの環境表現を確認するデモ。</p>
-          <div class="card-footer"><a class="open" href="./examples/environment-demo.html">開く</a><button class="copy" type="button" data-copy-path="examples/environment-demo.html">URLコピー</button></div>
-        </article>
-        <article class="card" data-category="physics game" style="--glow:rgba(249,115,22,.28)">
-          <span class="tag">CONSTRAINT</span><h3>Hinge Tree</h3>
-          <p>ヒンジ拘束を使った接続と揺れのデモ。機械や関節表現への入口。</p>
-          <div class="card-footer"><a class="open" href="./examples/hinge-tree-demo.html">開く</a><button class="copy" type="button" data-copy-path="examples/hinge-tree-demo.html">URLコピー</button></div>
-        </article>
-        <article class="card" data-category="world game" style="--glow:rgba(20,184,166,.28)">
-          <span class="tag">VOXEL</span><h3>Voxel World</h3>
-          <p>ボクセル統合のデモ。ブロック状のワールド構築とレイキャストの実験。</p>
-          <div class="card-footer"><a class="open" href="./examples/voxel-demo.html">開く</a><button class="copy" type="button" data-copy-path="examples/voxel-demo.html">URLコピー</button></div>
-        </article>
-        <article class="card" data-category="game" style="--glow:rgba(168,85,247,.3)">
-          <span class="tag">GAME</span><h3>Game Sample</h3>
-          <p>シーン、入力、アイテムなどを組み合わせたゲームサンプル。</p>
-          <div class="card-footer"><a class="open" href="./examples/game-sample.html">開く</a><button class="copy" type="button" data-copy-path="examples/game-sample.html">URLコピー</button></div>
-        </article>
-        <article class="card" data-category="world" style="--glow:rgba(14,165,233,.3)">
-          <span class="tag">LARGE WORLD</span><h3>Large World</h3>
-          <p>大規模ワールド探索のデモ。広い空間での描画と管理を確認する。</p>
-          <div class="card-footer"><a class="open" href="./examples/large-world-demo.html">開く</a><button class="copy" type="button" data-copy-path="examples/large-world-demo.html">URLコピー</button></div>
-        </article>
-        <article class="card" data-category="render game" style="--glow:rgba(244,114,182,.24)">
-          <span class="tag">CORE</span><h3>Core Modules</h3>
-          <p>Core、Geometry、IK、Occlusionなど、エンジン内部モジュールの確認デモ。</p>
-          <div class="card-footer"><a class="open" href="./examples/core-modules-demo.html">開く</a><button class="copy" type="button" data-copy-path="examples/core-modules-demo.html">URLコピー</button></div>
-        </article>
-      </div>
-    </section>
-
-    <section class="section" id="docs">
-      <div class="section-head">
-        <div><h2>ドキュメント</h2><p>仕組みを読みたい人向けの入口。デモで触って、気になったらここへ。</p></div>
-      </div>
-      <div class="docs">
-        <a class="doc" href="./docs/API.md"><strong>API Reference</strong><span>エンジンの主要APIと使い方。</span></a>
-        <a class="doc" href="./docs/FEATURES.md"><strong>Features</strong><span>実装済み機能と方向性。</span></a>
-        <a class="doc" href="./docs/LIMITATIONS.md"><strong>Limitations</strong><span>現在の制約と未検証範囲。</span></a>
-        <a class="doc" href="./docs/GAME_API.md"><strong>Game API</strong><span>ゲーム制作向けAPIの入口。</span></a>
-      </div>
-    </section>
-
-    <section class="section">
-      <div class="note"><strong>投稿用URLの考え方：</strong>トップは全体の入口、液体は <span class="path">/liquid/</span>、物理は <span class="path">/examples/physics-demo.html</span> のように、紹介したい場所へ直接つながるURLを毎回貼る形にしています。</div>
-    </section>
-  </main>
-
-  <footer class="wrap">
-    <span>MASSIVE ENGINE 3.0 P2</span>
-    <span>WebGPU優先 · WebGL2フォールバック · ブラウザで動作</span>
-  </footer>
-  <div class="toast" id="toast" role="status" aria-live="polite"></div>
-  <script src="./dist/massive-engine.min.js"></script>
-  <script src="./assets/home-gears.js"></script>
-  <script src="./assets/home.js"></script>
-</body>
-</html>
+<html lang="ja"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>MASSIVE ENGINE 実験場</title>
+<style>
+:root{color-scheme:dark}*{box-sizing:border-box}
+body{margin:0;background:#0b1220;color:#e8f0f8;font:15px/1.6 system-ui,sans-serif}
+header{padding:28px 20px 8px;max-width:1080px;margin:auto}
+h1{margin:0 0 6px;font-size:28px}.sub{color:#9fb6cc;margin:0}
+.note{max-width:1080px;margin:14px auto 0;padding:0 20px}
+.note div{background:#12203a;border:1px solid #1e3a5f;border-radius:10px;padding:12px 16px}
+main{max-width:1080px;margin:auto;padding:18px 20px 40px;display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:14px}
+.card{background:#101c30;border:1px solid #1d2f4d;border-radius:12px;padding:16px}
+.card h2{margin:0 0 4px;font-size:18px}.card p{margin:6px 0;color:#b9cbdd;font-size:13.5px}
+.badge{display:inline-block;font-size:11px;padding:1px 8px;border-radius:99px;border:1px solid}
+.ok{color:#7ee2a0;border-color:#2c6b42}.exp{color:#ffd479;border-color:#7a5c1e}
+.wait{color:#9fb6cc;border-color:#3a4f6e}.todo{color:#8a97a8;border-color:#333f52}
+.links{margin-top:10px;display:flex;flex-wrap:wrap;gap:8px}
+a.btn{color:#cfe6ff;text-decoration:none;border:1px solid #2b4a73;border-radius:8px;padding:5px 12px;font-size:13px;background:#152a47}
+a.btn:hover{background:#1c3a61}
+footer{max-width:1080px;margin:auto;padding:0 20px 36px;color:#7f9ab5;font-size:13px}
+</style></head><body>
+<header>
+<h1>MASSIVE ENGINE 実験場</h1>
+<p class="sub">今まで作ったものが、どんなものなのかを個別の枠で見る場所。ここで試して、良くなってから Studio へ入れる。</p>
+</header>
+<div class="note"><div>運用: 新しい表現はまずこの実験場で個別に良くする。Studio 本体（3D リポジトリ）には、ここで確認できてから入れる。直接 Studio に入れると壊れやすいため。</div></div>
+<main>
+<section class="card"><h2>金属の光沢</h2><span class="badge exp">実験中</span>
+<p>鉄・クローム・金の球と箱を、粗さ違いで並べて比べる。空の映り込み近似が既定で効く。本格的な環境マップ（段階2）は待ち。</p>
+<div class="links"><a class="btn" href="lab/metal.html">金属の実験へ</a><a class="btn" href="examples/pbr-demo.html">PBR比較</a></div></section>
+<section class="card"><h2>水</h2><span class="badge exp">実験中</span>
+<p>段階3。波の法線、平面反射、画面内屈折、深さの色、岸の泡、太陽の光の道、波紋。屈折は画面内のみ（部分実装）。</p>
+<div class="links"><a class="btn" href="examples/water-glass-mirror.html?scene=water">水面</a><a class="btn" href="examples/water-glass-mirror.html?scene=refraction">屈折と泡</a></div></section>
+<section class="card"><h2>ガラス</h2><span class="badge exp">実験中</span>
+<p>段階3。屈折率と厚み、色ガラス、すり・水滴の代替表現、縁のフレネル。後ろの物がずれて見えるかを見る枠。</p>
+<div class="links"><a class="btn" href="examples/water-glass-mirror.html?scene=glass">ガラス近景</a></div></section>
+<section class="card"><h2>鏡</h2><span class="badge exp">実験中</span>
+<p>段階3。平面反射（解像度 256〜2048）。立てた板でも景色が映るか、明るさは足りるかを見る枠。</p>
+<div class="links"><a class="btn" href="examples/water-glass-mirror.html?scene=mirror">鏡</a></div></section>
+<section class="card"><h2>雨</h2><span class="badge exp">実験中</span>
+<p>段階4。雨筋・風の傾き・地面の跳ね・水たまり・濡れと乾き・波紋。雨量と風を触って比べる単体ページ。</p>
+<div class="links"><a class="btn" href="lab/rain.html">雨の実験へ</a><a class="btn" href="examples/sky-cloud-rain.html?scene=rain">雨で濡れた地面</a></div></section>
+<section class="card"><h2>空・雲・霧</h2><span class="badge exp">実験中</span>
+<p>段階4。大気散乱の空、高い雲・低い雲・雨雲、局所霧、光の筋。晴れ・夕方・曇り・霧の場面切り替え。</p>
+<div class="links"><a class="btn" href="examples/sky-cloud-rain.html?scene=clear">晴れ</a><a class="btn" href="examples/sky-cloud-rain.html?scene=evening">夕方</a><a class="btn" href="examples/sky-cloud-rain.html?scene=cloudy">曇り</a><a class="btn" href="examples/sky-cloud-rain.html?scene=fog">霧</a></div></section>
+<section class="card"><h2>光の土台</h2><span class="badge ok">合格</span>
+<p>段階1。露出とトーンマッピング、ブルーム、太陽の方位・高度と空・影の連動、スポットライト。スクショ5枚で確認済み。</p>
+<div class="links"><a class="btn" href="lab/light.html">光の実験へ</a></div></section>
+<section class="card"><h2>ぼやけと仕上げ</h2><span class="badge exp">実験中</span>
+<p>段階5。アンチエイリアス、被写界深度、モーションブラー、ビネット、色調整。玉ボケと物体の速度バッファは未実装。</p>
+<div class="links"><a class="btn" href="examples/camera-finish.html?scene=aa">縁のギザギザ</a><a class="btn" href="examples/camera-finish.html?scene=dof">ピントのぼやけ</a><a class="btn" href="examples/camera-finish.html?scene=motion">残像</a><a class="btn" href="examples/camera-finish.html?scene=grade">色調整</a></div></section>
+<section class="card"><h2>素材と映り込み</h2><span class="badge wait">待ち</span>
+<p>段階2。環境マップと反射プローブ、鉄5種、テクスチャ5種。キット提示済み、返却待ち。来たら金属の枠と合わせる。</p></section>
+<section class="card"><h2>エフェクトの種類</h2><span class="badge todo">未着手</span>
+<p>段階6。煙・炎・蒸気など。段階2がそろってから。</p></section>
+<section class="card"><h2>重さと品質</h2><span class="badge todo">未着手</span>
+<p>段階7。品質設定、スマホ実機、他GPU・他ブラウザの確認。</p></section>
+<section class="card"><h2>昔のデモ</h2><span class="badge wait">保存</span>
+<p>実験場にする前のデモ群。消さずに残してある。</p>
+<div class="links"><a class="btn" href="liquid/">Floating Liquid</a><a class="btn" href="landscape/">Alpine Lake</a><a class="btn" href="clean-core/">Clean Core</a><a class="btn" href="examples/physics-demo.html">物理</a><a class="btn" href="examples/open-world-demo.html">オープンワールド</a></div></section>
+</main>
+<footer>エンジン: 段階1+3+4+5 統合（テスト624/624）。見た目の最終確認は実機で。Studio 本体は 3D リポジトリ側にあり、ここでは触らない。</footer>
+</body></html>

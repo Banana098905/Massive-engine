@@ -1,3 +1,5 @@
+> **歴史的記録。現在の状態は FEATURE_MATRIX.md を参照。**（この文書は作成時点の内容で、その後更新されていません）
+
 # 試作版 2.0 からの移行
 
 **そのまま動きます（互換モード）。** 試作版の `massive-engine.js` を新しいファイルに置き換えるだけで、`MassiveEngine.create({canvas, count, gridCellSize})` と `new MassiveEngine.Engine({...})` は同じ粒子シーンを生成します。

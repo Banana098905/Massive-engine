@@ -1,3 +1,5 @@
+> **歴史的記録。現在の状態は FEATURE_MATRIX.md を参照。**（この文書は作成時点の内容で、その後更新されていません）
+
 # 1.5 テスト結果レポート
 
 **実行環境**: Linux コンテナ、論理 2 コア（Intel Xeon 2.1GHz）、Node v22.23.4、HeadlessChrome（Playwright）、描画は **SwiftShader（ソフトウェア GL。実 GPU ではない）**。

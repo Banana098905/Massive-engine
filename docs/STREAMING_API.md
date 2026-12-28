@@ -1,3 +1,5 @@
+> **歴史的記録。現在の状態は FEATURE_MATRIX.md を参照。**（この文書は作成時点の内容で、その後更新されていません）
+
 # Open World Streaming API リファレンス（1.4）
 
 ## Runtime terrain editing (2.0 progress)

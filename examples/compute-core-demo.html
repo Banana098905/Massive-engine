@@ -1,0 +1,172 @@
+<!doctype html>
+<html lang="ja"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>MASSIVE ENGINE 3.0 — Compute Core Demo</title>
+<style>
+  html,body{margin:0;background:#0b111c;color:#dbe6f3;font:14px/1.5 system-ui,sans-serif}
+  header{padding:12px 16px;border-bottom:1px solid #1d2b3f}
+  h1{font-size:16px;margin:0}
+  .wrap{display:flex;flex-wrap:wrap;gap:12px;padding:12px}
+  canvas#view{width:280px;height:200px;display:block;background:#0e1522;border-radius:8px}
+  canvas#chart{width:100%;height:140px;display:block;background:#0a1320;border:1px solid #1d2b3f;border-radius:6px}
+  .panel{flex:1;min-width:320px;background:#101a29;border:1px solid #1d2b3f;border-radius:8px;padding:12px}
+  .row{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:8px 0}
+  button{background:#1d3550;border:1px solid #315074;color:#dbe6f3;border-radius:6px;padding:6px 12px;cursor:pointer}
+  button:hover{background:#2e6ea6}
+  code{background:#0a1320;padding:1px 5px;border-radius:4px;font-family:ui-monospace,monospace}
+  dl{display:grid;grid-template-columns:auto 1fr;gap:2px 10px;margin:6px 0;font-family:ui-monospace,monospace;font-size:12px}
+  dt{color:#7f9ab5} dd{margin:0;color:#cfe2f5;word-break:break-word}
+  table{border-collapse:collapse;font-family:ui-monospace,monospace;font-size:12px;width:100%}
+  th,td{text-align:right;padding:2px 8px;border-bottom:1px solid #1a2940} th{color:#7f9ab5;font-weight:normal}
+  th:first-child,td:first-child{text-align:left}
+  #error{color:#ff8a8a;white-space:pre-wrap}
+  .ok{color:#66dd88}.bad{color:#ff8a8a}
+</style></head>
+<body>
+<header><h1>MASSIVE ENGINE 3.0 — Compute Core Demo（WGSL で計算 → Readback → 表示）</h1></header>
+<div class="wrap">
+  <div>
+    <canvas id="view" width="280" height="200"></canvas>
+    <dl id="gpuinfo" style="margin-top:10px"></dl>
+  </div>
+  <aside class="panel">
+    <div class="row">
+      <button id="run">GPU で計算する</button>
+      <button id="seed">入力を作り直す</button>
+      <span id="status">待機中</span>
+    </div>
+    <canvas id="chart" width="640" height="140"></canvas>
+    <dl id="info"></dl>
+    <table id="table"><thead><tr><th>index</th><th>input</th><th>GPU output</th><th>JS reference</th></tr></thead><tbody></tbody></table>
+    <div id="error"></div>
+  </aside>
+</div>
+<script type="module">
+import * as ME from '../dist/massive-engine.esm.js';
+const $ = id => document.getElementById(id);
+const err = m => { $('error').textContent = String(m && m.message ? m.message : m); };
+const N = 256, WORKGROUP = 64;
+
+/*
+ * 2 パスで計算する:
+ *   pass1: v = v*v*0.1 + sin(v) + 1
+ *   pass2: v = v*0.5 + i*0.001
+ * 表示する値は必ず readback した GPU の結果（固定値は表示しない）。
+ */
+const PASS1 = `
+@group(0) @binding(0) var<storage, read_write> values: array<f32>;
+@compute @workgroup_size(${WORKGROUP})
+fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
+  let i = gid.x;
+  if (i >= arrayLength(&values)) { return; }
+  let x = values[i];
+  values[i] = x * x * 0.1 + sin(x) + 1.0;
+}`;
+const PASS2 = `
+@group(0) @binding(0) var<storage, read_write> values: array<f32>;
+@compute @workgroup_size(${WORKGROUP})
+fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
+  let i = gid.x;
+  if (i >= arrayLength(&values)) { return; }
+  values[i] = values[i] * 0.5 + f32(i) * 0.001;
+}`;
+
+function reference(input) {
+  const out = new Float32Array(input.length);
+  for (let i = 0; i < input.length; i++) { const x = input[i]; out[i] = Math.fround(Math.fround(x * x * 0.1) + Math.fround(Math.sin(x)) + 1); }
+  for (let i = 0; i < out.length; i++) out[i] = Math.fround(Math.fround(out[i] * 0.5) + Math.fround(i * 0.001));
+  return out;
+}
+function makeInput(seed) {
+  let s = seed >>> 0; const a = new Float32Array(N);
+  for (let i = 0; i < N; i++) { s = (Math.imul(s, 1664525) + 1013904223) >>> 0; a[i] = (s / 4294967296) * 6 - 3; }
+  return a;
+}
+
+let seed = 12345, input = makeInput(seed), last = null;
+const viewCanvas = $('view');
+let engine = null;
+try {
+  engine = new ME.Engine({ canvas: viewCanvas, backend: 'webgpu', controls: false, background: 0x0e1522 });
+  await engine.initializeAsync();
+  engine.addDefaultLights();
+  const box = engine.addBox({ size: [1.4, 1.4, 1.4], color: 0x66ccff });
+  engine.camera.setPosition(0, 1.2, 4); engine.camera.lookAt(0, 0, 0);
+  engine.addUpdate((dt, t) => { box.setRotationEuler(t * 0.5, t * 0.8, 0); });
+} catch (e) { err('WebGPU を初期化できません: ' + e.message); engine = null; }
+
+function row(dl, k, v) { const d = document.createElement('dt'); d.textContent = k; const dd = document.createElement('dd'); dd.textContent = v; dl.append(d, dd); }
+function describeGpu() {
+  const dl = $('gpuinfo'); dl.textContent = '';
+  if (!engine) { row(dl, 'backend', 'WebGPU 不可'); return; }
+  const caps = engine.renderer.capabilities, ai = caps.adapterInfo || {};
+  row(dl, 'backend', engine.backendName);
+  row(dl, 'GPU', [ai.vendor, ai.architecture, ai.device, ai.description].filter(Boolean).join(' / ') || '取得不可');
+  row(dl, 'compute', engine.isComputeSupported ? '対応' : '非対応');
+  const l = caps.limits || {};
+  row(dl, 'workgroup max', `${l.maxComputeWorkgroupSizeX || '?'} x ${l.maxComputeWorkgroupSizeY || '?'} x ${l.maxComputeWorkgroupSizeZ || '?'}`);
+  row(dl, 'max invocations', l.maxComputeInvocationsPerWorkgroup || '?');
+}
+
+function drawChart(input, output) {
+  const c = $('chart'), g = c.getContext('2d'), W = c.width, H = c.height;
+  g.clearRect(0, 0, W, H);
+  let lo = Infinity, hi = -Infinity;
+  for (const v of input) { lo = Math.min(lo, v); hi = Math.max(hi, v); }
+  for (const v of output) { lo = Math.min(lo, v); hi = Math.max(hi, v); }
+  const span = hi - lo || 1, y = v => H - 8 - ((v - lo) / span) * (H - 16), x = i => 8 + (i / (input.length - 1)) * (W - 16);
+  const line = (arr, color) => { g.beginPath(); for (let i = 0; i < arr.length; i++) { const px = x(i), py = y(arr[i]); i ? g.lineTo(px, py) : g.moveTo(px, py); } g.strokeStyle = color; g.lineWidth = 1.5; g.stroke(); };
+  g.strokeStyle = '#1d2b3f'; g.beginPath(); g.moveTo(0, H / 2); g.lineTo(W, H / 2); g.stroke();
+  line(input, '#3a5d82'); line(output, '#66ccff');
+  g.fillStyle = '#7f9ab5'; g.font = '11px ui-monospace,monospace';
+  g.fillText('input (gray) / GPU output (cyan)', 10, 14);
+}
+
+async function run() {
+  if (!engine) { err('WebGPU が無いため Compute を実行できません。'); return; }
+  const r = engine.renderer;
+  $('status').textContent = '実行中…'; $('error').textContent = '';
+  const t0 = performance.now();
+  const storage = r.createStorageBuffer({ data: input, label: 'compute-demo' });
+  const p1 = await r.createComputePipeline({ code: PASS1, entryPoint: 'main', label: 'pass1' });
+  const p2 = await r.createComputePipeline({ code: PASS2, entryPoint: 'main', label: 'pass2' });
+  const bg1 = p1.createBindGroup([{ binding: 0, resource: storage }]);
+  const bg2 = p2.createBindGroup([{ binding: 0, resource: storage }]);
+  p1.dispatchFor(N, { bindGroups: [bg1] });
+  p2.dispatchFor(N, { bindGroups: [bg2] });
+  const gpu = await storage.readAs(Float32Array);
+  const ms = performance.now() - t0;
+  const exp = reference(input), values = Array.from(gpu);
+  let mismatches = 0, maxErr = 0;
+  for (let i = 0; i < N; i++) { const e = Math.abs(gpu[i] - exp[i]); if (e > 1e-5) mismatches++; maxErr = Math.max(maxErr, e); }
+
+  let min = Infinity, max = -Infinity, mean = 0;
+  for (const v of gpu) { min = Math.min(min, v); max = Math.max(max, v); mean += v; }
+  mean /= gpu.length;
+
+  const info = $('info'); info.textContent = '';
+  row(info, 'elements', N + ' (workgroup ' + WORKGROUP + ')');
+  row(info, 'workgroups', Math.ceil(N / WORKGROUP) + ' x 2 passes');
+  row(info, 'dispatch', p1.stats.dispatches + p2.stats.dispatches + ' / invocations ' + (p1.stats.invocations + p2.stats.invocations));
+  row(info, 'storage buffer', storage.size + ' bytes');
+  row(info, 'readback', ms.toFixed(2) + ' ms');
+  row(info, 'GPU result', `min ${min.toFixed(4)} / max ${max.toFixed(4)} / mean ${mean.toFixed(4)}`);
+  row(info, 'JS reference 一致', mismatches === 0 ? '一致 (max err ' + maxErr.toExponential(2) + ')' : mismatches + ' 件不一致');
+
+  const tbody = $('table').querySelector('tbody'); tbody.textContent = '';
+  for (let i = 0; i < 8; i++) {
+    const tr = document.createElement('tr');
+    for (const v of [i, input[i].toFixed(4), gpu[i].toFixed(6), exp[i].toFixed(6)]) { const td = document.createElement('td'); td.textContent = v; tr.append(td); }
+    tbody.append(tr);
+  }
+  drawChart(input, gpu);
+  $('status').innerHTML = mismatches === 0 ? '<span class="ok">完了: GPU 計算結果を readback しました</span>' : '<span class="bad">完了: 参照実装と不一致</span>';
+  last = { input: Array.from(input), values, expected: Array.from(exp), mismatches, maxErr, ms, adapter: engine.renderer.capabilities.adapterInfo, workgroupSize: p1.workgroupSize };
+  bg1.dispose(); bg2.dispose(); p1.dispose(); p2.dispose(); storage.dispose();
+}
+
+$('run').onclick = () => run().catch(e => { err(e); $('status').textContent = '失敗'; });
+$('seed').onclick = () => { seed = (seed * 1103515245 + 12345) >>> 0; input = makeInput(seed); $('status').textContent = '入力を更新（まだ GPU 計算していない）'; };
+describeGpu();
+window.__computeDemo = { run, get last() { return last; }, get input() { return input; }, get engine() { return engine; } };
+</script>
+</body></html>

@@ -1,0 +1,149 @@
+<!doctype html>
+<html lang="ja"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>MASSIVE ENGINE 3.0 — GPU Rigid Body Simulation Lab</title>
+<style>
+  html,body{margin:0;background:#0b111c;color:#dbe6f3;font:14px/1.5 system-ui,sans-serif;height:100%}
+  header{padding:10px 16px;border-bottom:1px solid #1d2b3f;display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap}
+  h1{font-size:15px;margin:0}
+  .wrap{display:flex;gap:12px;padding:12px;height:calc(100vh - 60px);box-sizing:border-box}
+  .stage{position:relative;flex:1;min-width:320px;background:#0e1522;border-radius:8px;overflow:hidden}
+  canvas#view{width:100%;height:100%;display:block;touch-action:none}
+  .panel{width:350px;flex:none;background:#101a29;border:1px solid #1d2b3f;border-radius:8px;padding:12px;overflow:auto}
+  .row{display:flex;gap:8px;align-items:center;margin:6px 0}
+  .row label{flex:1;color:#9fb6cc;font-size:12px}
+  select,button{background:#1d3550;border:1px solid #315074;color:#dbe6f3;border-radius:6px;padding:5px 8px}
+  button{cursor:pointer} button:hover{background:#2e6ea6}
+  button.primary{background:#2e6ea6;border-color:#5aa6e8}
+  dl{display:grid;grid-template-columns:auto 1fr;gap:2px 10px;margin:6px 0;font-family:ui-monospace,monospace;font-size:12px}
+  dt{color:#7f9ab5} dd{margin:0;color:#cfe2f5;word-break:break-word}
+  h2{font-size:12px;color:#7f9ab5;text-transform:uppercase;letter-spacing:.08em;margin:14px 0 4px;border-bottom:1px solid #1d2b3f;padding-bottom:4px}
+  #error{color:#ff8a8a;white-space:pre-wrap;font-size:12px}
+  .hint{color:#7f9ab5;font-size:11px;margin:4px 0 0}
+  .ok{color:#66dd88}.warn{color:#ffcc66}
+</style></head>
+<body>
+<header><h1>MASSIVE ENGINE 3.0 — GPU Rigid Body Simulation Lab</h1><span id="headline" class="hint">初期化中…</span></header>
+<div class="wrap">
+  <div class="stage"><canvas id="view"></canvas></div>
+  <aside class="panel">
+    <div class="row"><button id="pause" class="primary">Pause</button><button id="reset">Reset</button><button id="spawnBox">+ Box</button></div>
+    <div class="row"><label for="mode">CPU / GPU / AUTO</label><select id="mode"><option value="gpu" selected>GPU</option><option value="cpu">CPU</option><option value="auto">AUTO</option></select></div>
+    <div class="row"><label for="count">Body Count</label><select id="count"><option>256</option><option selected>512</option><option>1024</option><option>2048</option></select></div>
+    <div class="row"><label for="gravity">Gravity</label><input id="gravity" type="checkbox" checked></div>
+    <div class="row"><label for="fixed">Fixed Timestep</label><select id="fixed"><option value="0.0333333">1/30</option><option value="0.0166667" selected>1/60</option><option value="0.0083333">1/120</option></select></div>
+    <div class="row"><label for="substeps">Max SubSteps</label><select id="substeps"><option>1</option><option>2</option><option selected>4</option><option>8</option></select></div>
+    <p class="hint">積分は GPU Compute、Collision / Constraint Solver は CPU の Hybrid です。統計と衝突のため毎フレーム状態を 1 回だけ読み戻します（描画用 Transform は GPU が直接書きます）。</p>
+    <h2>Live Status</h2>
+    <dl id="status"></dl>
+    <div id="error"></div>
+  </aside>
+</div>
+<script type="module">
+import * as ME from '../dist/massive-engine.esm.js';
+const $ = id => document.getElementById(id);
+const err = m => { $('error').textContent = String(m && m.message ? m.message : m); console.error(m); };
+
+let engine = null, world = null, sphereMesh = null, boxMesh = null, count = 512, paused = false, timer = 0, last = null, running = true, loopLast = performance.now();
+
+function quatMat3(q) { const [x, y, z, w] = q, xx = x * x, yy = y * y, zz = z * z, xy = x * y, xz = x * z, yz = y * z, wx = w * x, wy = w * y, wz = w * z; return [[1 - 2 * (yy + zz), 2 * (xy + wz), 2 * (xz - wy)], [2 * (xy - wz), 1 - 2 * (xx + zz), 2 * (yz + wx)], [2 * (xz + wy), 2 * (yz - wx), 1 - 2 * (xx + yy)]]; }
+function writeBoxes() {
+  if (!boxMesh || !world) return;
+  const s = world.cpuState, u = new Uint32Array(s.buffer), n = world.bodyCount;
+  for (let i = 0; i < n; i++) {
+    const o = i * ME.GPU_PHYSICS_FLOATS;
+    if (u[o + 30] === 0 || u[o + 29] !== 1) { boxMesh.setMatrixAt(i, [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1]); continue; }
+    const h = [s[o + 44], s[o + 45], s[o + 46]], q = [s[o + 4], s[o + 5], s[o + 6], s[o + 7]], m = quatMat3(q);
+    boxMesh.setMatrixAt(i, [m[0][0] * h[0] * 2, m[0][1] * h[0] * 2, m[0][2] * h[0] * 2, 0, m[1][0] * h[1] * 2, m[1][1] * h[1] * 2, m[1][2] * h[1] * 2, 0, m[2][0] * h[2] * 2, m[2][1] * h[2] * 2, m[2][2] * h[2] * 2, 0, s[o], s[o + 1], s[o + 2], 1]);
+  }
+  boxMesh.markInstancesDirty(0, n);
+}
+
+async function rebuild(n) {
+  count = n;
+  if (world) { engine.gpuPhysics.destroy(world); world = null; }
+  if (sphereMesh) { sphereMesh.dispose(); sphereMesh = null; }
+  if (boxMesh) { boxMesh.dispose(); boxMesh = null; }
+  world = await engine.gpuPhysics.create({ maxBodies: n, mode: $('mode').value, gravity: $('gravity').checked ? [0, -9.8, 0] : [0, 0, 0], ground: true, groundY: 0, restitution: 0.25, friction: 0.6, collision: true, solverIterations: 6, fixedTimeStep: Number($('fixed').value), maxSubSteps: Number($('substeps').value), autoGpuThreshold: 1 });
+  for (let i = 0; i < n; i++) world.addRigidBody({ position: [(i % 16) * 0.8 - 6, 1 + Math.floor(i / 16) * 0.9, (Math.floor(i / 256) % 8) * 0.8 - 3], radius: 0.35, mass: 1, velocity: [0, 0, 0] });
+  sphereMesh = new ME.InstancedMesh(ME.Geometry.sphere(1, 10, 8), new ME.Material({ color: 0x66ccff }), { count: n, capacity: n });
+  for (let i = 0; i < n; i++) sphereMesh.setColorAt(i, 0.4, 0.7, 1);
+  sphereMesh.frustumCulled = false; engine.add(sphereMesh);
+  world.bindInstanceOutput(sphereMesh); world.captureInitialState();
+  boxMesh = new ME.InstancedMesh(ME.Geometry.box(1, 1, 1), new ME.Material({ color: 0xff8040, unlit: true, transparent: true, opacity: 0.5 }), { count: n, capacity: n });
+  boxMesh.frustumCulled = false; engine.add(boxMesh);
+  writeBoxes();
+  paused = false; $('pause').textContent = 'Pause';
+  $('headline').textContent = `${n} bodies / ${world.effectiveMode} / ${engine.backendName}`;
+}
+
+async function physicsLoop() {
+  while (running) {
+    const now = performance.now(), dt = Math.min((now - loopLast) / 1000, 0.1); loopLast = now;
+    if (world && !paused) {
+      try { await world.stepAsync(dt); writeBoxes(); } catch (e) { if (!(e && e.code === 'E_DEVICE_LOST')) err(e); }
+    }
+    await new Promise(requestAnimationFrame);
+  }
+}
+
+try {
+  const adapter = navigator.gpu ? await navigator.gpu.requestAdapter() : null;
+  const timestamp = !!(adapter && adapter.features && adapter.features.has('timestamp-query'));
+  engine = new ME.Engine({ canvas: $('view'), backend: 'webgpu', background: 0x0e1522, requiredFeatures: timestamp ? ['timestamp-query'] : [] });
+  await engine.initializeAsync();
+  engine.addDefaultLights(); engine.camera.setPosition(10, 8, 16); engine.camera.lookAt(0, 3, 0);
+  engine.controls.target.set(0, 3, 0); engine.controls.distance = 22; engine.controls.update();
+  const ground = engine.addPlane({ width: 40, depth: 40, color: 0x1b2a3d }); ground.setPosition(0, 0, 0);
+  await rebuild(count);
+  physicsLoop().catch(err);
+} catch (e) { err('初期化できません: ' + e.message); }
+
+function row(dl, k, v, cls = '') { const d = document.createElement('dt'); d.textContent = k; const dd = document.createElement('dd'); dd.className = cls; dd.textContent = v; dl.append(d, dd); }
+async function refresh() {
+  if (!world) return;
+  const st = world.stats, frame = engine.getStats();
+  let gpuMs = null;
+  const t0 = performance.now();
+  if (world.effectiveMode === 'gpu') gpuMs = await world.readTiming();
+  const syncMs = performance.now() - t0;
+  last = { mode: world.effectiveMode, tick: world.tick, contacts: st.contacts, pairs: st.pairs, active: st.activeBodies, gpuMs, syncMs, cpuMs: st.lastCpuMs, solveMs: st.lastSolveMs, bufferBytes: st.bufferBytes, fps: frame.fps };
+  const dl = $('status'); dl.textContent = '';
+  row(dl, 'Total Bodies', String(world.bodyCount));
+  row(dl, 'Active Bodies', String(st.activeBodies));
+  row(dl, 'Sleeping Bodies', 'n/a（未実装）');
+  row(dl, 'Collision Count', String(st.pairs));
+  row(dl, 'Contact Count', String(st.contacts));
+  row(dl, 'Simulation Tick', String(world.tick));
+  row(dl, 'CPU Processing Time', (st.lastCpuMs + st.lastSolveMs).toFixed(3) + ' ms (measured)');
+  row(dl, '  ├ integrate', st.lastCpuMs.toFixed(3) + ' ms');
+  row(dl, '  └ collision/constraint', st.lastSolveMs.toFixed(3) + ' ms');
+  row(dl, 'GPU Processing Time', gpuMs !== null ? gpuMs.toFixed(4) + ' ms (timestamp)' : 'n/a（timestamp 無効 / CPU）');
+  row(dl, 'Synchronization Time', syncMs.toFixed(3) + ' ms (readback)');
+  row(dl, 'Effective Mode', `${world._mode} → ${world.effectiveMode}`, world.effectiveMode === 'gpu' ? 'ok' : 'warn');
+  row(dl, 'Fixed Timestep / Substeps', world.scheduler.fixedTimeStep.toFixed(5) + ' s / ' + st.substeps);
+  row(dl, 'FPS', (frame.fps || 0).toFixed(1));
+}
+
+$('pause').onclick = () => { paused = !paused; paused ? world.pause() : world.resume(); $('pause').textContent = paused ? 'Resume' : 'Pause'; };
+$('reset').onclick = () => { if (world) { world.resetState(); writeBoxes(); } };
+$('spawnBox').onclick = () => { if (!world) return; try { world.addRigidBody({ shape: 'box', halfExtents: [0.5, 0.5, 0.5], position: [0, 8, 0], mass: 1 }); writeBoxes(); } catch (e) { err(e); } };
+$('mode').onchange = () => { if (world) world.setMode($('mode').value); };
+$('count').onchange = () => rebuild(Number($('count').value)).catch(err);
+$('gravity').onchange = () => { if (world) world.gravity = $('gravity').checked ? [0, -9.8, 0] : [0, 0, 0]; };
+$('fixed').onchange = () => { if (world) world.setFixedTimeStep(Number($('fixed').value)); };
+$('substeps').onchange = () => { if (world) world.setMaxSubSteps(Number($('substeps').value)); };
+
+engine.addUpdate(dt => { timer += dt; if (timer > 0.5) { timer = 0; refresh().catch(err); } });
+setTimeout(() => refresh().catch(err), 400);
+
+window.__gpuRigidBodyLab = {
+  engine, get world() { return world; }, get last() { return last; }, get sphereMesh() { return sphereMesh; },
+  setMode: m => { $('mode').value = m; world.setMode(m); },
+  pause: () => { paused = true; world.pause(); $('pause').textContent = 'Resume'; },
+  resume: () => { paused = false; world.resume(); $('pause').textContent = 'Pause'; },
+  reset: () => { world.resetState(); writeBoxes(); },
+  rebuild,
+  frames: async (n = 10, dt = 1 / 60) => { for (let i = 0; i < n; i++) { await world.stepAsync(dt); writeBoxes(); engine.renderOnce(); } await refresh(); return last; }
+};
+</script>
+</body></html>

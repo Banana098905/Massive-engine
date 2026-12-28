@@ -1,0 +1,185 @@
+<!doctype html>
+<html lang="ja"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>MASSIVE ENGINE 3.0 — GPU Culling Lab</title>
+<style>
+  html,body{margin:0;background:#0b111c;color:#dbe6f3;font:14px/1.5 system-ui,sans-serif;height:100%}
+  header{padding:10px 16px;border-bottom:1px solid #1d2b3f;display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap}
+  h1{font-size:15px;margin:0}
+  .wrap{display:flex;gap:12px;padding:12px;align-items:stretch;height:calc(100vh - 60px);box-sizing:border-box}
+  .stage{position:relative;flex:1;min-width:320px;background:#0e1522;border-radius:8px;overflow:hidden}
+  canvas#view{width:100%;height:100%;display:block;touch-action:none}
+  .panel{width:340px;flex:none;background:#101a29;border:1px solid #1d2b3f;border-radius:8px;padding:12px;overflow:auto}
+  .row{display:flex;gap:8px;align-items:center;margin:6px 0}
+  .row label{flex:1;color:#9fb6cc;font-size:12px}
+  select,button{background:#1d3550;border:1px solid #315074;color:#dbe6f3;border-radius:6px;padding:5px 8px}
+  button{cursor:pointer} button:hover{background:#2e6ea6}
+  button.primary{background:#2e6ea6;border-color:#5aa6e8}
+  dl{display:grid;grid-template-columns:auto 1fr;gap:2px 10px;margin:6px 0;font-family:ui-monospace,monospace;font-size:12px}
+  dt{color:#7f9ab5} dd{margin:0;color:#cfe2f5;word-break:break-word}
+  h2{font-size:12px;color:#7f9ab5;text-transform:uppercase;letter-spacing:.08em;margin:16px 0 4px;border-bottom:1px solid #1d2b3f;padding-bottom:4px}
+  canvas#map{width:100%;height:170px;background:#0a1320;border:1px solid #1d2b3f;border-radius:6px;display:block}
+  #error{color:#ff8a8a;white-space:pre-wrap;font-size:12px}
+  .hint{color:#7f9ab5;font-size:11px;margin:4px 0 0}
+  .ok{color:#66dd88}.warn{color:#ffcc66}.bad{color:#ff8a8a}
+</style></head>
+<body>
+<header><h1>MASSIVE ENGINE 3.0 — GPU Culling Lab（Frustum Culling → Indirect Draw）</h1><span id="headline" class="hint">初期化中…</span></header>
+<div class="wrap">
+  <div class="stage"><canvas id="view"></canvas></div>
+  <aside class="panel">
+    <div class="row"><label for="mode">Culling Mode</label>
+      <select id="mode"><option value="disabled">Disabled</option><option value="cpu">CPU Frustum</option><option value="gpu" selected>GPU Frustum</option><option value="auto">Automatic</option></select>
+    </div>
+    <div class="row"><label for="count">Object Count</label>
+      <select id="count"><option>1024</option><option>4096</option><option selected>16384</option><option>65536</option></select>
+    </div>
+    <div class="row"><label for="gpuEnable">GPU Culling Enable</label><input id="gpuEnable" type="checkbox" checked></div>
+    <div class="row"><label for="showBounds">Bounding Volume Display</label><input id="showBounds" type="checkbox" checked></div>
+    <div class="row"><button id="resetCam">Reset Camera</button><button id="rebuild">Rebuild Scene</button></div>
+    <h2>Display</h2>
+    <dl id="status"></dl>
+    <h2>Camera</h2>
+    <dl id="camera"></dl>
+    <h2>Bounding Volumes（CPU frustum preview）</h2>
+    <canvas id="map" width="640" height="340"></canvas>
+    <p class="hint">緑 = frustum 内 / 赤 = 外（各インスタンスのワールド境界球）。カメラの視野を扇形で表示。GPU の可視数は上表の readback 値。</p>
+    <div id="error"></div>
+  </aside>
+</div>
+<script type="module">
+import * as ME from '../dist/massive-engine.esm.js';
+const $ = id => document.getElementById(id);
+const err = m => { $('error').textContent = String(m && m.message ? m.message : m); console.error(m); };
+const SPAN = 100, COUNTS = [1024, 4096, 16384, 65536];
+
+let engine = null, mesh = null, count = 16384, stats = null, cpuCount = 0, cpuMs = 0, gpuInfo = null, timer = 0;
+
+try {
+  const adapter = navigator.gpu ? await navigator.gpu.requestAdapter() : null;
+  const timestamp = !!(adapter && adapter.features && adapter.features.has('timestamp-query'));
+  engine = new ME.Engine({ canvas: $('view'), backend: 'webgpu', background: 0x0e1522, requiredFeatures: timestamp ? ['timestamp-query'] : [] });
+  await engine.initializeAsync();
+  engine.renderer.cullingTiming = timestamp;
+  engine.addDefaultLights();
+  const ground = engine.addPlane({ width: 160, depth: 160, color: 0x1b2a3d });
+  ground.setPosition(0, -30, 0);
+  engine.controls.target.set(0, 0, 0); engine.controls.yaw = 0.68; engine.controls.pitch = 0.42; engine.controls.distance = 120; engine.controls.update();
+} catch (e) { err('WebGPU を初期化できません: ' + e.message); engine = null; }
+
+function buildMesh(n) {
+  if (mesh) { mesh.dispose(); mesh = null; }
+  count = n;
+  mesh = new ME.InstancedMesh(ME.Geometry.box(1.4, 1.4, 1.4), new ME.Material({ color: 0x66ccff }), { count: n });
+  const side = Math.max(1, Math.round(Math.cbrt(n)));
+  for (let i = 0; i < n; i++) {
+    const x = (i % side) / Math.max(1, side - 1) - 0.5, y = (Math.floor(i / side) % side) / Math.max(1, side - 1) - 0.5, z = (Math.floor(i / (side * side)) % side) / Math.max(1, side - 1) - 0.5;
+    mesh.setPositionAt(i, x * SPAN, y * SPAN, z * SPAN);
+    mesh.setColorAt(i, 0.35 + 0.65 * (i % 7) / 7, 0.55, 1.0);
+  }
+  engine.add(mesh);
+}
+
+async function applyMode() {
+  if (!engine) return;
+  const mode = $('mode').value;
+  engine.culling.setMode(mode);
+  await engine.culling.ready();
+  $('gpuEnable').checked = mode === 'gpu' || mode === 'auto';
+}
+
+async function rebuild() {
+  if (!engine) return;
+  try {
+    buildMesh(Number($('count').value));
+    await applyMode();
+    $('headline').textContent = 'WebGPU / ' + engine.culling.describe().effective + ' culling';
+  } catch (e) { err(e); }
+}
+
+$('mode').onchange = () => applyMode().catch(err);
+$('count').onchange = () => rebuild();
+$('rebuild').onclick = () => rebuild();
+$('gpuEnable').onchange = e => { $('mode').value = e.target.checked ? 'gpu' : 'cpu'; applyMode().catch(err); };
+$('resetCam').onclick = () => { engine.controls.target.set(0, 0, 0); engine.controls.yaw = 0.68; engine.controls.pitch = 0.42; engine.controls.distance = 120; engine.controls.update(); };
+$('showBounds').onchange = () => drawMap();
+
+function row(dl, k, v, cls = '') { const d = document.createElement('dt'); d.textContent = k; const dd = document.createElement('dd'); dd.className = cls; dd.textContent = v; dl.append(d, dd); }
+
+function drawMap() {
+  const c = $('map'), g = c.getContext('2d'), W = c.width, H = c.height;
+  g.clearRect(0, 0, W, H);
+  const scale = Math.min(W, H) / (SPAN * 1.6), cx = W / 2, cy = H / 2;
+  const toX = x => cx + x * scale, toY = z => cy + z * scale;
+  const show = $('showBounds').checked;
+  if (mesh && show) {
+    const fr = new ME.Frustum().setFromMatrix(engine.camera.viewProjection);
+    const step = Math.max(1, Math.ceil(mesh.count / 4000));
+    const radius = mesh.geometry.bounds.radius * scale;
+    for (let i = 0; i < mesh.count; i += step) {
+      const o = i * 16, x = mesh.matrices[o + 12], y = mesh.matrices[o + 13], z = mesh.matrices[o + 14];
+      const vis = fr.intersectsSphere(x, y, z, mesh.geometry.bounds.radius);
+      g.beginPath(); g.arc(toX(x), toY(z), Math.max(1.5, radius), 0, Math.PI * 2);
+      g.strokeStyle = vis ? 'rgba(102,221,136,0.55)' : 'rgba(255,110,110,0.28)'; g.lineWidth = 1; g.stroke();
+    }
+  }
+  // カメラの視野（XZ 平面の扇形）
+  if (engine) {
+    const w = engine.camera._world, px = w[12], pz = w[14];
+    const fwdX = -w[8], fwdZ = -w[10], half = Math.atan(Math.tan(engine.camera.fov * Math.PI / 360) * (engine.camera.aspect || 1));
+    const a = Math.atan2(fwdZ, fwdX), R = SPAN * 0.9;
+    g.beginPath(); g.moveTo(toX(px), toY(pz)); g.arc(toX(px), toY(pz), R * scale, a - half, a + half); g.closePath();
+    g.fillStyle = 'rgba(90,166,232,0.10)'; g.fill(); g.strokeStyle = 'rgba(90,166,232,0.5)'; g.stroke();
+    g.beginPath(); g.arc(toX(px), toY(pz), 4, 0, Math.PI * 2); g.fillStyle = '#5aa6e8'; g.fill();
+  }
+  g.fillStyle = '#7f9ab5'; g.font = '12px ui-monospace,monospace';
+  g.fillText('XZ top view / span ' + SPAN, 10, 18);
+}
+
+async function refreshStats() {
+  if (!engine || !mesh) return;
+  const mode = engine.culling.effectiveMode;
+  const fr = new ME.Frustum().setFromMatrix(engine.camera.viewProjection);
+  const t0 = performance.now();
+  cpuCount = ME.cullInstancesCPU({ matrices: mesh.matrices, colors: mesh.colors, count: mesh.count, world: mesh._world, localCenter: mesh.geometry.bounds.center, localRadius: mesh.geometry.bounds.radius, frustum: fr });
+  cpuMs = performance.now() - t0;
+  gpuInfo = mode === 'gpu' || mode === 'auto' ? await engine.renderer.readInstancedCullingStats(mesh) : null;
+  stats = engine.getStats();
+  const visible = gpuInfo ? gpuInfo.visible : cpuCount;
+  const total = mesh.count, culled = total - visible;
+  const dl = $('status'); dl.textContent = '';
+  row(dl, 'Total Objects', String(total));
+  row(dl, 'Visible Objects', String(visible));
+  row(dl, 'Culled Objects', String(culled));
+  row(dl, 'Visibility Ratio', total ? (visible / total * 100).toFixed(1) + ' %' : '-');
+  row(dl, 'CPU Culling Time', cpuMs.toFixed(3) + ' ms');
+  row(dl, 'GPU Dispatch Time', gpuInfo && gpuInfo.gpuTimeMs !== null ? gpuInfo.gpuTimeMs.toFixed(4) + ' ms (timestamp)' : (mode === 'gpu' ? 'n/a（timestamp 無効）' : 'n/a（GPU 未使用）'));
+  row(dl, 'Rendering Time', (stats.renderMs || 0).toFixed(2) + ' ms');
+  row(dl, 'FPS', (stats.fps || 0).toFixed(1));
+  row(dl, 'Current Backend', engine.backendName);
+  row(dl, 'Current Culling Mode', engine.culling.describe().requested + ' → ' + mode);
+  row(dl, 'GPU / CPU Visible', (gpuInfo ? gpuInfo.visible : '-') + ' / ' + cpuCount, gpuInfo && gpuInfo.visible === cpuCount ? 'ok' : 'warn');
+  row(dl, 'Indirect Draws', String(engine.renderer.stats.indirectDraws), '');
+  const cd = $('camera'); cd.textContent = '';
+  const p = engine.camera.position, e = ME.quat.toEuler([], engine.camera.quaternion);
+  row(cd, 'Position', `[${p[0].toFixed(2)}, ${p[1].toFixed(2)}, ${p[2].toFixed(2)}]`);
+  row(cd, 'Rotation', `[${(e[0] * 180 / Math.PI).toFixed(1)}, ${(e[1] * 180 / Math.PI).toFixed(1)}, ${(e[2] * 180 / Math.PI).toFixed(1)}] °`);
+  row(cd, 'FOV / Aspect', `${engine.camera.fov}° / ${engine.camera.aspect.toFixed(3)}`);
+  drawMap();
+}
+
+engine.addUpdate((dt) => { timer += dt; if (timer >= 0.5) { timer = 0; refreshStats().catch(err); } });
+
+try {
+  await rebuild();
+  await refreshStats();
+  $('headline').textContent = 'WebGPU / ' + engine.culling.describe().effective + ' culling';
+} catch (e) { err(e); }
+
+window.__gpuCullingDemo = {
+  engine, get mesh() { return mesh; }, get stats() { return gpuInfo; }, get cpuCount() { return cpuCount; },
+  setMode: async m => { $('mode').value = m; await applyMode(); engine.renderOnce(); await refreshStats(); },
+  setCount: async n => { $('count').value = String(n); await rebuild(); engine.renderOnce(); await refreshStats(); },
+  refresh: refreshStats
+};
+</script>
+</body></html>

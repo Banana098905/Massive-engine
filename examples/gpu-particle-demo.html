@@ -1,0 +1,155 @@
+<!doctype html>
+<html lang="ja"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>MASSIVE ENGINE 3.0 — GPU Particle Lab</title>
+<style>
+  html,body{margin:0;background:#0b111c;color:#dbe6f3;font:14px/1.5 system-ui,sans-serif;height:100%}
+  header{padding:10px 16px;border-bottom:1px solid #1d2b3f;display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap}
+  h1{font-size:15px;margin:0}
+  .wrap{display:flex;gap:12px;padding:12px;align-items:stretch}
+  .stage{position:relative;flex:1;min-width:320px;background:#0e1522;border-radius:8px;overflow:hidden}
+  canvas#view{width:100%;height:100%;display:block;touch-action:none}
+  .panel{width:330px;flex:none;background:#101a29;border:1px solid #1d2b3f;border-radius:8px;padding:12px;overflow:auto;max-height:calc(100vh - 90px)}
+  .row{display:flex;gap:8px;align-items:center;margin:6px 0}
+  .row label{flex:1;color:#9fb6cc;font-size:12px}
+  .row input[type=range]{flex:1.3;accent-color:#5aa6e8}
+  .row .val{width:64px;text-align:right;font-family:ui-monospace,monospace;font-size:12px;color:#cfe2f5}
+  select,input[type=color],button{background:#1d3550;border:1px solid #315074;color:#dbe6f3;border-radius:6px;padding:5px 8px}
+  button{cursor:pointer} button:hover{background:#2e6ea6}
+  button.primary{background:#2e6ea6;border-color:#5aa6e8}
+  dl{display:grid;grid-template-columns:auto 1fr;gap:2px 10px;margin:6px 0;font-family:ui-monospace,monospace;font-size:12px}
+  dt{color:#7f9ab5} dd{margin:0;color:#cfe2f5;word-break:break-word}
+  h2{font-size:12px;color:#7f9ab5;text-transform:uppercase;letter-spacing:.08em;margin:16px 0 4px;border-bottom:1px solid #1d2b3f;padding-bottom:4px}
+  #error{color:#ff8a8a;white-space:pre-wrap;font-size:12px}
+  .ok{color:#66dd88}.warn{color:#ffcc66}
+  .hint{color:#7f9ab5;font-size:11px;margin:4px 0 0}
+</style></head>
+<body>
+<header>
+  <h1>MASSIVE ENGINE 3.0 — GPU Particle Lab（Compute → Instanced Billboard）</h1>
+  <span id="headline" class="hint">初期化中…</span>
+</header>
+<div class="wrap">
+  <div class="stage"><canvas id="view"></canvas></div>
+  <aside class="panel">
+    <div class="row">
+      <button id="playpause" class="primary">Pause</button>
+      <button id="reset">Reset</button>
+      <select id="preset" title="Effect Preset">
+        <option value="fire">Fire</option><option value="smoke">Smoke</option><option value="sparks">Sparks</option>
+        <option value="magic">Magic</option><option value="dust">Dust</option><option value="rain">Rain</option>
+      </select>
+    </div>
+    <div class="row"><label for="count">Particle Count</label><input id="count" type="range" min="0" max="3" step="1" value="1"><span class="val" id="countV">4096</span></div>
+    <div class="row"><label for="rate">Emission Rate</label><input id="rate" type="range" min="0" max="3000" step="10"><span class="val" id="rateV"></span></div>
+    <div class="row"><label for="gravity">Gravity Y</label><input id="gravity" type="range" min="-15" max="5" step="0.1"><span class="val" id="gravityV"></span></div>
+    <div class="row"><label for="speed">Initial Speed</label><input id="speed" type="range" min="0" max="10" step="0.1"><span class="val" id="speedV"></span></div>
+    <div class="row"><label for="life">Particle Lifetime</label><input id="life" type="range" min="0.1" max="6" step="0.1"><span class="val" id="lifeV"></span></div>
+    <div class="row"><label for="size">Particle Size</label><input id="size" type="range" min="0.01" max="0.6" step="0.01"><span class="val" id="sizeV"></span></div>
+    <div class="row"><label for="color">Color</label><input id="color" type="color"><span class="val" id="colorV"></span></div>
+    <p class="hint">設定変更は実行中の GPU Particle System に反映されます。Particle Count の変更だけはシステム再作成です。</p>
+    <h2>Live Status</h2>
+    <dl id="status"></dl>
+    <h2>Dispatch</h2>
+    <dl id="dispatch"></dl>
+    <div id="error"></div>
+  </aside>
+</div>
+<script type="module">
+import * as ME from '../dist/massive-engine.esm.js';
+const $ = id => document.getElementById(id);
+const err = m => { $('error').textContent = String(m && m.message ? m.message : m); console.error(m); };
+const hex = c => '#' + c.slice(0, 3).map(v => Math.round(Math.max(0, Math.min(1, v)) * 255).toString(16).padStart(2, '0')).join('');
+const fromHex = h => [parseInt(h.slice(1, 3), 16) / 255, parseInt(h.slice(3, 5), 16) / 255, parseInt(h.slice(5, 7), 16) / 255, 1];
+const COUNTS = [1024, 4096, 16384, 65536];
+
+let engine = null, system = null, presetName = 'fire', lastStats = null, statsTimer = 0, fps = 0;
+
+try {
+  engine = new ME.Engine({ canvas: $('view'), backend: 'webgpu', controls: false, background: 0x0e1522 });
+  await engine.initializeAsync();
+  engine.camera.setPosition(0, 2, 8); engine.camera.lookAt(0, 0.8, 0);
+  engine.addDefaultLights();
+  engine.addBox({ size: [12, 0.1, 12], position: [0, -1.5, 0], color: 0x223247 });
+} catch (e) { err('WebGPU を初期化できません: ' + e.message); }
+
+async function createSystem(maxParticles) {
+  if (system) { system.dispose(); system = null; }
+  const preset = ME.getParticlePreset(presetName);
+  system = await engine.particles.create(Object.assign({ maxParticles }, preset));
+  system.play();
+  syncUiFromConfig();
+}
+function cfg() { return system.configuration; }
+function syncUiFromConfig() {
+  if (!system) return;
+  const c = cfg(), e = c.emitter, s = c.simulation;
+  $('rate').value = e.emissionRate; $('rateV').textContent = e.emissionRate.toFixed(0);
+  $('gravity').value = s.gravity[1]; $('gravityV').textContent = s.gravity[1].toFixed(1);
+  $('speed').value = e.speed[1]; $('speedV').textContent = e.speed[1].toFixed(1);
+  $('life').value = e.lifetime[1]; $('lifeV').textContent = e.lifetime[1].toFixed(1);
+  $('size').value = e.size[1]; $('sizeV').textContent = e.size[1].toFixed(2);
+  $('color').value = hex(e.color); $('colorV').textContent = hex(e.color);
+  $('countV').textContent = system.capacity;
+  $('count').value = String(Math.max(0, COUNTS.indexOf(system.capacity)));
+}
+function update(partial) { if (!system) return; try { system.updateConfiguration(partial); syncUiFromConfig(); } catch (e) { err(e); } }
+
+$('playpause').onclick = () => { if (!system) return; if (system.running) system.pause(); else system.play(); $('playpause').textContent = system.running ? 'Pause' : 'Play'; };
+$('reset').onclick = () => { if (system) system.reset(); };
+$('preset').onchange = e => { presetName = e.target.value; if (system) { try { system.updateConfiguration(ME.getParticlePreset(presetName)); syncUiFromConfig(); } catch (x) { err(x); } } };
+$('count').oninput = async e => { const n = COUNTS[Number(e.target.value)]; $('countV').textContent = n; try { await createSystem(n); } catch (x) { err(x); } };
+$('rate').oninput = e => { $('rateV').textContent = e.target.value; update({ emitter: { emissionRate: Number(e.target.value) } }); };
+$('gravity').oninput = e => { $('gravityV').textContent = Number(e.target.value).toFixed(1); update({ simulation: { gravity: [0, Number(e.target.value), 0] } }); };
+$('speed').oninput = e => { const v = Number(e.target.value); $('speedV').textContent = v.toFixed(1); update({ emitter: { speed: [v * 0.4, v] } }); };
+$('life').oninput = e => { const v = Number(e.target.value); $('lifeV').textContent = v.toFixed(1); update({ emitter: { lifetime: [v * 0.6, v] } }); };
+$('size').oninput = e => { const v = Number(e.target.value); $('sizeV').textContent = v.toFixed(2); update({ emitter: { size: [v * 0.6, v] } }); };
+$('color').oninput = e => { $('colorV').textContent = e.target.value; update({ emitter: { color: fromHex(e.target.value) } }); };
+
+function row(dl, k, v) { const d = document.createElement('dt'); d.textContent = k; const dd = document.createElement('dd'); dd.textContent = v; dl.append(d, dd); }
+function describe() {
+  const s = $('status'); s.textContent = '';
+  const caps = engine.renderer.capabilities, ai = caps.adapterInfo || {};
+  row(s, 'FPS', fps.toFixed(1));
+  row(s, 'Particle Count', String(system ? system.capacity : 0));
+  row(s, 'Active Particle Count', lastStats ? String(lastStats.active) : '（未取得）');
+  row(s, 'GPU Simulation Status', system ? (system.running ? 'running (GPU Compute)' : 'paused (GPU Compute)') : 'n/a');
+  row(s, 'Backend', engine.backendName + ' / ' + ([ai.vendor, ai.architecture, ai.device, ai.description].filter(Boolean).join(' ') || 'GPU info unavailable'));
+  row(s, 'GPU Buffer Memory', system ? (system.bufferBytes / 1024).toFixed(1) + ' KB' : '0 KB');
+  const d = $('dispatch'); d.textContent = '';
+  if (system) {
+    const sim = system.simulation.stats;
+    row(d, 'Workgroup Size', sim.workgroupSize + ' x 1 x 1');
+    row(d, 'Workgroups', sim.workgroups + ' x 1 x 1');
+    row(d, 'Dispatches (total)', String(sim.dispatches));
+    row(d, 'Invocations (total)', String(sim.invocations));
+    row(d, 'Last dt', system.stats.lastDt.toFixed(4) + ' s');
+    row(d, 'Timestamp Query', system.simulation.timingSupported ? 'available' : 'not enabled');
+  }
+  row(d, 'Stats Readback', '8 bytes / 500ms（描画には未使用）');
+}
+
+engine.addUpdate((dt, t) => {
+  fps = engine.getStats().fps || fps;
+  statsTimer += dt;
+  if (statsTimer > 0.5) {
+    statsTimer = 0;
+    if (system) system.readStats().then(st => { lastStats = st; describe(); }).catch(() => { });
+    else describe();
+  }
+});
+
+try {
+  await createSystem(COUNTS[1]);
+  $('playpause').textContent = 'Pause';
+  describe();
+  $('headline').textContent = 'WebGPU / GPU Compute 稼働中';
+} catch (e) { err(e); }
+
+window.__gpuParticleDemo = {
+  engine, get system() { return system; }, get lastStats() { return lastStats; }, get preset() { return presetName; },
+  applyPreset: async n => { presetName = n; $('preset').value = n; if (system) { system.updateConfiguration(ME.getParticlePreset(n)); syncUiFromConfig(); } },
+  setConfig: partial => update(partial),
+  frames: async (n = 10, dt = 1 / 60) => { if (!system) return 0; for (let i = 0; i < n; i++) system.update(dt); const st = await system.readStats(); lastStats = st; return st.active; }
+};
+</script>
+</body></html>

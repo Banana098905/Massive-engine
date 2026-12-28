@@ -1,0 +1,101 @@
+<!doctype html>
+<html lang="ja"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>MASSIVE ENGINE 3.0 — Fluid Simulation Lab</title>
+<style>
+  html,body{margin:0;background:#0b111c;color:#dbe6f3;font:14px/1.5 system-ui,sans-serif;height:100%}
+  header{padding:10px 16px;border-bottom:1px solid #1d2b3f;display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap}
+  h1{font-size:15px;margin:0}
+  .wrap{display:flex;gap:12px;padding:12px;height:calc(100vh - 60px);box-sizing:border-box}
+  .stage{position:relative;flex:1;min-width:320px;background:#0e1522;border-radius:8px;overflow:hidden}
+  canvas#view{width:100%;height:100%;display:block;touch-action:none}
+  .panel{width:350px;flex:none;background:#101a29;border:1px solid #1d2b3f;border-radius:8px;padding:12px;overflow:auto}
+  .row{display:flex;gap:8px;align-items:center;margin:6px 0;flex-wrap:wrap}
+  .row label{flex:1;color:#9fb6cc;font-size:12px}
+  select,button{background:#1d3550;border:1px solid #315074;color:#dbe6f3;border-radius:6px;padding:4px 7px}
+  button{cursor:pointer} button:hover{background:#2e6ea6} button.on{background:#2e6ea6}
+  dl{display:grid;grid-template-columns:auto 1fr;gap:1px 10px;margin:5px 0;font-family:ui-monospace,monospace;font-size:11px}
+  dt{color:#7f9ab5} dd{margin:0;color:#cfe2f5;word-break:break-word}
+  h2{font-size:11px;color:#7f9ab5;text-transform:uppercase;letter-spacing:.08em;margin:12px 0 3px;border-bottom:1px solid #1d2b3f;padding-bottom:3px}
+  #error{color:#ff8a8a;white-space:pre-wrap;font-size:12px}
+  .hint{color:#7f9ab5;font-size:11px;margin:3px 0 0}
+  .ok{color:#66dd88}.warn{color:#ffcc66}
+</style></head>
+<body>
+<header><h1>MASSIVE ENGINE 3.0 — Fluid Simulation Lab（SPH / CPU）</h1><span id="headline" class="hint">初期化中…</span></header>
+<div class="wrap">
+  <div class="stage"><canvas id="view"></canvas></div>
+  <aside class="panel">
+    <div class="row"><button id="pause">Pause</button><button id="reset">Reset</button></div>
+    <div class="row" id="scenarios">
+      <button data-s="water" class="on">Water Particles</button><button data-s="falling">Falling Water</button><button data-s="container">Fluid Container</button><button data-s="viscous">Viscous Fluid</button><button data-s="emitter">Fluid Emitter</button>
+    </div>
+    <div class="row"><label for="debug">Color Mode</label><select id="debug"><option value="speed">Velocity</option><option value="density">Density</option></select></div>
+    <p class="hint">粒子は SPH（CPU）で更新し、InstancedMesh へ CPU 同期します。GPU Compute ソルバは未実装のため、WebGPU でも effectiveMode は cpu です。</p>
+    <h2>Statistics</h2>
+    <dl id="status"></dl>
+    <div id="error"></div>
+  </aside>
+</div>
+<script type="module">
+import * as ME from '../dist/massive-engine.esm.js';
+const $ = id => document.getElementById(id);
+const err = m => { $('error').textContent = String(m && m.message ? m.message : m); console.error(m); };
+let engine = null, fluid = null, im = null, paused = false, timer = 0, scenario = 'water', last = null;
+const MAX = 4096;
+
+function build(s) {
+  scenario = s;
+  for (const b of document.querySelectorAll('#scenarios button')) b.classList.toggle('on', b.dataset.s === s);
+  if (fluid) fluid.dispose();
+  fluid = engine.fluids.create({ maxParticles: MAX, smoothingRadius: 0.5, substeps: 2, material: { viscosity: s === 'viscous' ? 0.8 : 0.08, particleRadius: 0.12 } });
+  fluid.addBoundary({ type: 'box', min: [-4, 0, -4], max: [4, 8, 4] });
+  const s3 = Math.ceil(Math.cbrt(s === 'falling' ? 512 : 1000));
+  const spawn = (n, y) => { for (let i = 0; i < n; i++) fluid.addParticle({ position: [(i % s3) * 0.35 - s3 * 0.18, y + Math.floor(i / s3) % s3 * 0.35, Math.floor(i / (s3 * s3)) * 0.35 - 1], velocity: [0, 0, 0] }); };
+  if (s === 'water' || s === 'container' || s === 'viscous') spawn(1000, 1);
+  if (s === 'falling') spawn(512, 6);
+  if (s === 'emitter') fluid.addEmitter({ position: [0, 6, 0], rate: 400, velocity: [0, -1, 0], radius: 0.4, max: 3000 });
+  if (im) im.dispose();
+  im = new ME.InstancedMesh(ME.Geometry.sphere(1, 8, 6), new ME.Material({ color: 0x66ccff }), { count: MAX, capacity: MAX });
+  im.frustumCulled = false; engine.add(im);
+  fluid.syncInstances(im);
+  $('headline').textContent = `${s} / ${fluid.count} particles / ${engine.fluids.effectiveMode}`;
+}
+try {
+  engine = new ME.Engine({ canvas: $('view'), backend: 'webgpu', background: 0x0e1522 });
+  await engine.initializeAsync();
+  engine.addDefaultLights(); engine.camera.setPosition(7, 5, 10); engine.camera.lookAt(0, 3, 0);
+  engine.controls.target.set(0, 3, 0); engine.controls.distance = 14; engine.controls.update();
+  const ground = engine.addPlane({ width: 20, depth: 20, color: 0x1b2a3d }); ground.setPosition(0, 0, 0);
+  build('water');
+} catch (e) { err('初期化できません: ' + e.message); }
+function row(dl, k, v, cls = '') { const d = document.createElement('dt'); d.textContent = k; const dd = document.createElement('dd'); dd.className = cls; dd.textContent = v; dl.append(d, dd); }
+function refresh() {
+  if (!fluid) return;
+  const st = fluid.statsSnapshot(); last = st;
+  const dl = $('status'); dl.textContent = '';
+  row(dl, 'Particle Count', `${st.particles} / ${st.capacity}`);
+  row(dl, 'Average Density', st.avgDensity.toFixed(2) + ' (measured)');
+  row(dl, 'Average Velocity', st.avgSpeed.toFixed(3) + ' (measured)');
+  row(dl, 'Neighbor Count (avg)', st.avgNeighbors.toFixed(1) + ` / cap ${fluid.solver.maxNeighbors} (measured)`);
+  row(dl, 'Solver Time', st.totalMs.toFixed(2) + ' ms (density ' + st.densityMs.toFixed(2) + ' / pressure ' + st.pressureMs.toFixed(2) + ' / integrate ' + st.integrateMs.toFixed(2) + ')');
+  row(dl, 'GPU / CPU Mode', 'requested gpu → effective ' + st.effectiveMode + '（GPU ソルバ未実装）', 'warn');
+  row(dl, 'Memory Usage', (st.memoryBytes / 1024).toFixed(1) + ' KB');
+  row(dl, 'Frame Time', (engine.getStats().frameMs || 0).toFixed(2) + ' ms');
+  row(dl, 'Grid Cells', String(st.cells));
+}
+$('pause').onclick = () => { paused = !paused; $('pause').textContent = paused ? 'Resume' : 'Pause'; };
+$('reset').onclick = () => build(scenario);
+for (const b of document.querySelectorAll('#scenarios button')) b.onclick = () => build(b.dataset.s);
+$('debug').onchange = () => { };
+engine.addUpdate(dt => {
+  if (!paused && fluid) { fluid.step(dt); fluid.syncInstances(im); }
+  timer += dt; if (timer > 0.4) { timer = 0; refresh(); }
+});
+refresh();
+window.__fluidLab = {
+  engine, get fluid() { return fluid; }, get last() { return last; }, get scenario() { return scenario; },
+  setScenario: build,
+  frames: (n = 10, dt = 1 / 60) => { for (let i = 0; i < n; i++) { fluid.step(dt); fluid.syncInstances(im); } refresh(); return last; }
+};
+</script>
+</body></html>

@@ -1,0 +1,145 @@
+<!doctype html>
+<html lang="ja"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>MASSIVE ENGINE 3.0 — Occlusion Culling Lab</title>
+<style>
+  html,body{margin:0;background:#0b111c;color:#dbe6f3;font:14px/1.5 system-ui,sans-serif;height:100%}
+  header{padding:10px 16px;border-bottom:1px solid #1d2b3f;display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap}
+  h1{font-size:15px;margin:0}
+  .wrap{display:flex;gap:12px;padding:12px;height:calc(100vh - 60px);box-sizing:border-box}
+  .stage{position:relative;flex:1;min-width:320px;background:#0e1522;border-radius:8px;overflow:hidden}
+  canvas#view{width:100%;height:100%;display:block;touch-action:none}
+  .panel{width:350px;flex:none;background:#101a29;border:1px solid #1d2b3f;border-radius:8px;padding:12px;overflow:auto}
+  .row{display:flex;gap:8px;align-items:center;margin:7px 0}
+  .row label{flex:1;color:#9fb6cc;font-size:12px}
+  select,button{background:#1d3550;border:1px solid #315074;color:#dbe6f3;border-radius:6px;padding:5px 8px}
+  button{cursor:pointer} button:hover{background:#2e6ea6}
+  dl{display:grid;grid-template-columns:auto 1fr;gap:2px 10px;margin:6px 0;font-family:ui-monospace,monospace;font-size:12px}
+  dt{color:#7f9ab5} dd{margin:0;color:#cfe2f5;word-break:break-word}
+  h2{font-size:12px;color:#7f9ab5;text-transform:uppercase;letter-spacing:.08em;margin:14px 0 4px;border-bottom:1px solid #1d2b3f;padding-bottom:4px}
+  #error{color:#ff8a8a;white-space:pre-wrap;font-size:12px}
+  .hint{color:#7f9ab5;font-size:11px;margin:4px 0 0}
+  .ok{color:#66dd88}.warn{color:#ffcc66}.bad{color:#ff8a8a}
+</style></head>
+<body>
+<header><h1>MASSIVE ENGINE 3.0 — Occlusion Culling Lab（HZB + Frustum）</h1><span id="headline" class="hint">初期化中…</span></header>
+<div class="wrap">
+  <div class="stage"><canvas id="view"></canvas></div>
+  <aside class="panel">
+    <div class="row"><label for="occ">Occlusion Culling</label><input id="occ" type="checkbox" checked></div>
+    <div class="row"><label for="frus">Frustum Culling</label><input id="frus" type="checkbox" checked></div>
+    <div class="row"><label for="mode">CPU / GPU / AUTO</label>
+      <select id="mode"><option value="gpu" selected>GPU</option><option value="cpu">CPU</option><option value="auto">AUTO</option></select>
+    </div>
+    <div class="row"><label for="count">Object Count</label>
+      <select id="count"><option>1024</option><option>4096</option><option selected>16384</option><option>65536</option><option>100000</option></select>
+    </div>
+    <div class="row"><button id="resetCam">Reset Camera</button><button id="rebuild">Rebuild</button></div>
+    <p class="hint">壁（大きな遮蔽物）の後ろに大量のインスタンスを配置。Occlusion は前フレームの深度から作った HZB を使い、カメラ移動直後は時間的誤判定を避けるため自動で無効化されます。</p>
+    <h2>Live Status</h2>
+    <dl id="status"></dl>
+    <h2>HZB / Culling</h2>
+    <dl id="hzb"></dl>
+    <div id="error"></div>
+  </aside>
+</div>
+<script type="module">
+import * as ME from '../dist/massive-engine.esm.js';
+const $ = id => document.getElementById(id);
+const err = m => { $('error').textContent = String(m && m.message ? m.message : m); console.error(m); };
+
+let engine = null, mesh = null, timer = 0, last = null, timestamp = false;
+
+function buildField(n) {
+  if (mesh) { mesh.dispose(); mesh = null; }
+  mesh = new ME.InstancedMesh(ME.Geometry.box(0.5, 0.5, 0.5), new ME.Material({ color: 0x66ccff }), { count: n });
+  const side = Math.max(1, Math.round(Math.cbrt(n)));
+  for (let i = 0; i < n; i++) {
+    const x = (i % side) / Math.max(1, side - 1) - 0.5, y = (Math.floor(i / side) % side) / Math.max(1, side - 1) - 0.5, z = (Math.floor(i / (side * side)) % side) / Math.max(1, side - 1) - 0.5;
+    mesh.setPositionAt(i, x * 90, y * 60, z * 90);
+  }
+  engine.add(mesh);
+}
+function buildOccluders() {
+  const mat = new ME.Material({ color: 0x2b3d52 });
+  const wall = (x, y, z, sx, sy, sz) => { const m = new ME.Mesh(ME.Geometry.box(sx, sy, sz), mat); m.setPosition(x, y, z); engine.add(m); };
+  wall(0, 0, 0, 36, 24, 2);
+  wall(-18, 0, -18, 2, 24, 36);
+  wall(18, 0, -18, 2, 24, 36);
+  wall(0, 0, -34, 36, 24, 2);
+}
+async function applyModes() {
+  if (!engine) return;
+  engine.culling.setFrustumCulling($('frus').checked);
+  engine.culling.setOcclusionMode($('occ').checked ? $('mode').value : 'off');
+  await engine.culling.ready();
+}
+
+try {
+  const adapter = navigator.gpu ? await navigator.gpu.requestAdapter() : null;
+  timestamp = !!(adapter && adapter.features && adapter.features.has('timestamp-query'));
+  engine = new ME.Engine({ canvas: $('view'), backend: 'webgpu', background: 0x0e1522, requiredFeatures: timestamp ? ['timestamp-query'] : [] });
+  await engine.initializeAsync();
+  engine.renderer.cullingTiming = timestamp; engine.renderer.occlusionTiming = timestamp;
+  engine.addDefaultLights();
+  engine.camera.setPosition(55, 35, 55); engine.camera.lookAt(0, 0, 0);
+  engine.controls.target.set(0, 0, 0); engine.controls.yaw = 0.78; engine.controls.pitch = 0.42; engine.controls.distance = 90; engine.controls.update();
+  buildOccluders();
+  buildField(16384);
+  engine.culling.setMode('gpu');
+  await applyModes();
+  $('headline').textContent = 'WebGPU / ' + engine.culling.describe().occlusionEffective + ' occlusion' + (timestamp ? ' / timestamp-query' : '');
+} catch (e) { err('初期化できません: ' + e.message); }
+
+function row(dl, k, v, cls = '') { const d = document.createElement('dt'); d.textContent = k; const dd = document.createElement('dd'); dd.className = cls; dd.textContent = v; dl.append(d, dd); }
+
+async function refresh() {
+  if (!engine || !mesh) return;
+  const d = engine.culling.describe(), st = engine.getStats();
+  const gs = await engine.renderer.readInstancedCullingStats(mesh);
+  const hzbMs = await engine.renderer.readHZBTiming();
+  const fr = new ME.Frustum().setFromMatrix(engine.camera.viewProjection);
+  const t0 = performance.now();
+  const cpuVisible = ME.cullInstancesCPU({ matrices: mesh.matrices, colors: mesh.colors, count: mesh.count, world: mesh._world, localCenter: mesh.geometry.bounds.center, localRadius: mesh.geometry.bounds.radius, frustum: fr });
+  const cpuMs = performance.now() - t0;
+  last = { total: mesh.count, gpuVisible: gs ? gs.visible : null, occluded: gs ? gs.occluded : null, culled: gs ? gs.culled : null, cpuVisible, cpuMs, hzbMs, gpuMs: gs ? gs.gpuTimeMs : null };
+  const dl = $('status'); dl.textContent = '';
+  row(dl, 'Total Objects', String(mesh.count));
+  row(dl, 'Visible Objects', gs ? String(gs.visible) : 'n/a');
+  row(dl, 'Culled Objects (frustum)', gs ? String(gs.culled) : 'n/a');
+  row(dl, 'Occluded Objects', gs ? String(gs.occluded) : 'n/a', gs && gs.occluded > 0 ? 'ok' : '');
+  row(dl, 'Visibility Ratio', gs ? (gs.visible / mesh.count * 100).toFixed(1) + ' %' : 'n/a');
+  row(dl, 'CPU Visible (comparison)', String(cpuVisible), gs && gs.visible === cpuVisible ? 'ok' : 'warn');
+  row(dl, 'Current Backend', engine.backendName);
+  row(dl, 'Current Culling Mode', d.requested + ' → ' + d.effective);
+  row(dl, 'Occlusion Mode', d.occlusionRequested + ' → ' + d.occlusionEffective, d.occlusionEffective === 'gpu' ? 'ok' : 'warn');
+  if (d.occlusionFallbackReason) row(dl, 'Fallback Reason', d.occlusionFallbackReason);
+  row(dl, 'FPS', (st.fps || 0).toFixed(1));
+  const h = $('hzb'); h.textContent = '';
+  row(h, 'HZB Levels', engine.renderer._hzb ? String(engine.renderer._hzb.mipCount) : 'n/a');
+  row(h, 'HZB Size', engine.renderer._hzb ? engine.renderer._hzb.width + ' x ' + engine.renderer._hzb.height : 'n/a');
+  row(h, 'HZB Generation Time', hzbMs !== null && hzbMs !== undefined ? hzbMs.toFixed(4) + ' ms (timestamp)' : 'n/a（timestamp 無効）');
+  row(h, 'CPU Culling Time', cpuMs.toFixed(3) + ' ms（実測）');
+  row(h, 'GPU Dispatch Time', gs && gs.gpuTimeMs !== null ? gs.gpuTimeMs.toFixed(4) + ' ms (timestamp)' : 'n/a（timestamp 無効）');
+  row(h, 'Rendering Time', (st.renderMs || 0).toFixed(2) + ' ms');
+}
+
+$('occ').onchange = () => applyModes().catch(err);
+$('frus').onchange = () => applyModes().catch(err);
+$('mode').onchange = () => applyModes().catch(err);
+$('count').onchange = () => { buildField(Number($('count').value)); };
+$('rebuild').onclick = () => { buildField(Number($('count').value)); };
+$('resetCam').onclick = () => { engine.controls.target.set(0, 0, 0); engine.controls.yaw = 0.78; engine.controls.pitch = 0.42; engine.controls.distance = 90; engine.controls.update(); };
+
+engine.addUpdate(dt => { timer += dt; if (timer > 0.5) { timer = 0; refresh().catch(err); } });
+await refresh().catch(err);
+
+window.__occlusionDemo = {
+  engine, get mesh() { return mesh; }, get last() { return last; },
+  setMode: async m => { $('mode').value = m; await applyModes(); await refresh(); },
+  setOcclusion: async on => { $('occ').checked = !!on; await applyModes(); await refresh(); },
+  setFrustum: async on => { $('frus').checked = !!on; await applyModes(); await refresh(); },
+  setCount: async n => { $('count').value = String(n); buildField(n); await refresh(); },
+  refresh
+};
+</script>
+</body></html>

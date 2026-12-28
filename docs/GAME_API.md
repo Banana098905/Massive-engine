@@ -1,3 +1,5 @@
+> **歴史的記録。現在の状態は FEATURE_MATRIX.md を参照。**（この文書は作成時点の内容で、その後更新されていません）
+
 # Game Runtime API リファレンス（1.3）
 
 使い方の流れは [GAME_RUNTIME.md](GAME_RUNTIME.md) を先に読んでください。ここは公開メソッドの一覧です。

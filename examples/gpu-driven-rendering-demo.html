@@ -1,0 +1,140 @@
+<!doctype html>
+<html lang="ja"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>MASSIVE ENGINE 3.0 — GPU Driven Rendering Lab</title>
+<style>
+  html,body{margin:0;background:#0b111c;color:#dbe6f3;font:14px/1.5 system-ui,sans-serif;height:100%}
+  header{padding:10px 16px;border-bottom:1px solid #1d2b3f;display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap}
+  h1{font-size:15px;margin:0}
+  .wrap{display:flex;gap:12px;padding:12px;height:calc(100vh - 60px);box-sizing:border-box}
+  .stage{position:relative;flex:1;min-width:320px;background:#0e1522;border-radius:8px;overflow:hidden}
+  canvas#view{width:100%;height:100%;display:block;touch-action:none}
+  .panel{width:360px;flex:none;background:#101a29;border:1px solid #1d2b3f;border-radius:8px;padding:12px;overflow:auto}
+  .row{display:flex;gap:8px;align-items:center;margin:6px 0}
+  .row label{flex:1;color:#9fb6cc;font-size:12px}
+  select,button{background:#1d3550;border:1px solid #315074;color:#dbe6f3;border-radius:6px;padding:5px 8px}
+  button{cursor:pointer} button:hover{background:#2e6ea6}
+  dl{display:grid;grid-template-columns:auto 1fr;gap:2px 10px;margin:6px 0;font-family:ui-monospace,monospace;font-size:12px}
+  dt{color:#7f9ab5} dd{margin:0;color:#cfe2f5;word-break:break-word}
+  h2{font-size:12px;color:#7f9ab5;text-transform:uppercase;letter-spacing:.08em;margin:14px 0 4px;border-bottom:1px solid #1d2b3f;padding-bottom:4px}
+  #error{color:#ff8a8a;white-space:pre-wrap;font-size:12px}
+  .hint{color:#7f9ab5;font-size:11px;margin:4px 0 0}
+  .ok{color:#66dd88}.warn{color:#ffcc66}
+</style></head>
+<body>
+<header><h1>MASSIVE ENGINE 3.0 — GPU Driven Rendering Lab</h1><span id="headline" class="hint">初期化中…</span></header>
+<div class="wrap">
+  <div class="stage"><canvas id="view"></canvas></div>
+  <aside class="panel">
+    <div class="row"><label for="mode">Mode</label><select id="mode"><option value="gpu" selected>GPU</option><option value="cpu">CPU</option><option value="auto">AUTO</option></select></div>
+    <div class="row"><label for="frus">Frustum Culling</label><input id="frus" type="checkbox" checked></div>
+    <div class="row"><label for="occ">Occlusion Culling</label><input id="occ" type="checkbox" checked></div>
+    <div class="row"><label for="meshc">Meshlet Culling</label><input id="meshc" type="checkbox" checked></div>
+    <div class="row"><label for="lod">LOD</label><input id="lod" type="checkbox" checked></div>
+    <div class="row"><label for="indirect">Indirect Drawing</label><input id="indirect" type="checkbox" checked></div>
+    <div class="row"><label for="count">Instances</label><select id="count"><option>1024</option><option>4096</option><option selected>16384</option><option>65536</option><option>100000</option></select></div>
+    <p class="hint">GPU: LOD 選択 → Cluster / Meshlet 判定 → Draw Command 生成 → Indirect Draw。Indirect OFF は CPU でコマンド生成して直接描画します（同一データ・同一カメラ）。</p>
+    <h2>Statistics</h2>
+    <dl id="status"></dl>
+    <div id="error"></div>
+  </aside>
+</div>
+<script type="module">
+import * as ME from '../dist/massive-engine.esm.js';
+const $ = id => document.getElementById(id);
+const err = m => { $('error').textContent = String(m && m.message ? m.message : m); console.error(m); };
+
+let engine = null, manager = null, hierarchy = null, timestamp = false, timer = 0, last = null, instanceCount = 16384;
+
+async function rebuild(n) {
+  if (!engine) return;
+  instanceCount = n;
+  const geo = ME.Geometry.sphere(1.2, 20, 14);
+  hierarchy = ME.MeshletBuilder.buildLODs([{ geometry: geo, maxDistance: 0 }, { geometry: geo, maxDistance: 45 }], { maxVertices: 64, maxTriangles: 64, clusterSize: 16 });
+  manager.reset();
+  await manager.initialize();
+  manager.addBlock(hierarchy, geo);
+  const mats = [new ME.Material({ color: 0x66ccff }), new ME.Material({ color: 0xff8040 })];
+  const side = Math.max(1, Math.round(Math.cbrt(n))), m = new Float32Array(n * 16);
+  for (let i = 0; i < n; i++) {
+    const o = i * 16; m[o] = m[o + 5] = m[o + 10] = m[o + 15] = 1;
+    m[o + 12] = (i % side) / side * 100 - 50; m[o + 13] = (Math.floor(i / side) % side) / side * 50 - 25; m[o + 14] = (Math.floor(i / (side * side)) / side) * 100 - 50;
+  }
+  manager.addInstances(hierarchy, m, { material: mats[0] });
+  // 一部を別 Material group にして分類を確認
+  const half = Math.floor(n / 2) * 16;
+  manager.addInstances(hierarchy, m.slice(half), { material: mats[1] });
+  manager.commit();
+  applyOptions();
+  $('headline').textContent = `${n} instances / ${hierarchy.meshletCount} meshlets / ${manager.scene.groupCount} material groups`;
+}
+
+function applyOptions() {
+  if (!manager) return;
+  manager.setMode($('mode').value);
+  manager.setOptions({ frustum: $('frus').checked, occlusion: $('occ').checked, normalCone: true, meshlet: $('meshc').checked, lod: $('lod').checked, indirect: $('indirect').checked });
+}
+
+try {
+  const adapter = navigator.gpu ? await navigator.gpu.requestAdapter() : null;
+  timestamp = !!(adapter && adapter.features && adapter.features.has('timestamp-query'));
+  engine = new ME.Engine({ canvas: $('view'), backend: 'webgpu', background: 0x0e1522, requiredFeatures: timestamp ? ['timestamp-query'] : [] });
+  await engine.initializeAsync();
+  engine.renderer.gpuDrivenTiming = timestamp;
+  engine.addDefaultLights();
+  engine.camera.setPosition(0, 30, 140); engine.camera.lookAt(0, 0, 0);
+  engine.controls.target.set(0, 0, 0); engine.controls.distance = 160; engine.controls.update();
+  // 遮蔽物
+  const wall = engine.addBox({ size: [120, 80, 2], position: [0, 0, -20], color: 0x223247 });
+  manager = engine.gpuDriven;
+  await manager.initialize();
+  await rebuild(instanceCount);
+} catch (e) { err('初期化できません: ' + e.message); }
+
+function row(dl, k, v, cls = '') { const d = document.createElement('dt'); d.textContent = k; const dd = document.createElement('dd'); dd.className = cls; dd.textContent = v; dl.append(d, dd); }
+
+async function refresh() {
+  if (!engine || !manager || !manager.scene || !manager.scene.commands) return;
+  const st = await manager.readStats();
+  if (!st) return;
+  const gpuMs = await engine.renderer.readGPUDrivenTiming();
+  const frame = engine.getStats();
+  const drawCommands = st.args.reduce((a, x) => a + x.instanceCount, 0);
+  let visibleObjects = 'n/a';
+  if (drawCommands <= 200000) {
+    const set = new Set();
+    for (let g = 0; g < st.args.length; g++) { const c = await manager.scene.commands.readCommands(g, st.args[g].instanceCount); for (let i = 0; i < c.length; i += 4) set.add(c[i]); }
+    visibleObjects = String(set.size);
+  }
+  const readbackSize = 32 + st.args.length * 16 + st.lods.length * 4 + (timestamp ? 16 : 0);
+  last = { objects: manager.scene.objectCount, visibleObjects, visibleMeshlets: st.visibleMeshlets, drawCommands, triangles: st.visibleTriangles, gpuMs, cpuMs: manager.lastCpuMs, readbackSize, memory: manager.scene.stats.memoryBytes, mode: manager.effectiveMode };
+  const dl = $('status'); dl.textContent = '';
+  row(dl, 'Total Objects', String(manager.scene.objectCount));
+  row(dl, 'Visible Objects', visibleObjects + ' (commands から集計)');
+  row(dl, 'Total Meshlets', String(manager.scene.stats.meshlets));
+  row(dl, 'Visible Meshlets', String(st.visibleMeshlets), 'ok');
+  row(dl, 'Draw Commands', String(drawCommands));
+  row(dl, 'Draw Calls', String(frame.drawCalls));
+  row(dl, 'Triangle Count', String(st.visibleTriangles) + ' (measured: GPU atomic)');
+  row(dl, 'GPU Processing Time', gpuMs !== null && gpuMs !== undefined ? gpuMs.toFixed(4) + ' ms (timestamp)' : 'n/a（timestamp 無効）');
+  row(dl, 'CPU Processing Time', (manager.lastCpuMs || 0).toFixed(3) + ' ms (measured: encode/command generation)');
+  row(dl, 'Readback Size', readbackSize + ' bytes');
+  row(dl, 'Memory Usage', (manager.scene.stats.memoryBytes / 1024 / 1024).toFixed(2) + ' MB (GPU buffers)');
+  row(dl, 'Effective Mode', manager.effectiveMode + (manager.options.indirect ? ' / indirect' : ' / direct') + ' / occlusion ' + (manager.options.occlusion ? 'requested' : 'off'), manager.effectiveMode === 'gpu' ? 'ok' : 'warn');
+  row(dl, 'Overflow', String(st.overflow), st.overflow ? 'warn' : '');
+  row(dl, 'FPS', (frame.fps || 0).toFixed(1));
+}
+
+$('mode').onchange = applyOptions;
+for (const id of ['frus', 'occ', 'meshc', 'lod', 'indirect']) $(id).onchange = applyOptions;
+$('count').onchange = () => rebuild(Number($('count').value)).catch(err);
+
+engine.addUpdate(dt => { timer += dt; if (timer > 0.5) { timer = 0; refresh().catch(err); } });
+setTimeout(() => refresh().catch(err), 300);
+
+window.__gpuDrivenDemo = {
+  engine, get manager() { return manager; }, get hierarchy() { return hierarchy; }, get last() { return last; },
+  setOptions: o => { Object.assign(manager.options, o); applyOptions(); },
+  frames: async (n = 8, dt = 1 / 60) => { engine.stop(); for (let i = 0; i < n; i++) engine.renderOnce(); await refresh(); return last; }
+};
+</script>
+</body></html>

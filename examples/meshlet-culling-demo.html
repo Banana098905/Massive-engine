@@ -1,0 +1,183 @@
+<!doctype html>
+<html lang="ja"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>MASSIVE ENGINE 3.0 — Meshlet / Cluster Culling Lab</title>
+<style>
+  html,body{margin:0;background:#0b111c;color:#dbe6f3;font:14px/1.5 system-ui,sans-serif;height:100%}
+  header{padding:10px 16px;border-bottom:1px solid #1d2b3f;display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap}
+  h1{font-size:15px;margin:0}
+  .wrap{display:flex;gap:12px;padding:12px;height:calc(100vh - 60px);box-sizing:border-box}
+  .stage{position:relative;flex:1;min-width:320px;background:#0e1522;border-radius:8px;overflow:hidden}
+  canvas#view{width:100%;height:100%;display:block;touch-action:none}
+  .panel{width:360px;flex:none;background:#101a29;border:1px solid #1d2b3f;border-radius:8px;padding:12px;overflow:auto}
+  .row{display:flex;gap:8px;align-items:center;margin:6px 0}
+  .row label{flex:1;color:#9fb6cc;font-size:12px}
+  select,button{background:#1d3550;border:1px solid #315074;color:#dbe6f3;border-radius:6px;padding:5px 8px}
+  button{cursor:pointer} button:hover{background:#2e6ea6}
+  dl{display:grid;grid-template-columns:auto 1fr;gap:2px 10px;margin:6px 0;font-family:ui-monospace,monospace;font-size:12px}
+  dt{color:#7f9ab5} dd{margin:0;color:#cfe2f5;word-break:break-word}
+  h2{font-size:12px;color:#7f9ab5;text-transform:uppercase;letter-spacing:.08em;margin:14px 0 4px;border-bottom:1px solid #1d2b3f;padding-bottom:4px}
+  table{border-collapse:collapse;width:100%;font-family:ui-monospace,monospace;font-size:11px}
+  th,td{padding:2px 4px;border-bottom:1px solid #1a2940;text-align:right} th{color:#7f9ab5;font-weight:normal} th:first-child,td:first-child{text-align:left}
+  #error{color:#ff8a8a;white-space:pre-wrap;font-size:12px}
+  .hint{color:#7f9ab5;font-size:11px;margin:4px 0 0}
+  .ok{color:#66dd88}.warn{color:#ffcc66}.bad{color:#ff8a8a}
+</style></head>
+<body>
+<header><h1>MASSIVE ENGINE 3.0 — Meshlet / Cluster Culling Lab</h1><span id="headline" class="hint">初期化中…</span></header>
+<div class="wrap">
+  <div class="stage"><canvas id="view"></canvas></div>
+  <aside class="panel">
+    <div class="row"><label for="mode">CPU / GPU / AUTO</label><select id="mode"><option value="gpu" selected>GPU</option><option value="cpu">CPU</option><option value="auto">AUTO</option></select></div>
+    <div class="row"><label for="frus">Frustum Culling</label><input id="frus" type="checkbox" checked></div>
+    <div class="row"><label for="occ">Occlusion Culling</label><input id="occ" type="checkbox" checked></div>
+    <div class="row"><label for="cone">Normal Cone Culling</label><input id="cone" type="checkbox" checked></div>
+    <div class="row"><label for="lod">LOD</label><input id="lod" type="checkbox" checked></div>
+    <div class="row"><label for="debug">Bounding Display</label>
+      <select id="debug"><option value="none">None</option><option value="aabb">AABB</option><option value="sphere">Sphere</option><option value="both" selected>Both</option><option value="cone">+ Normal Cone</option></select>
+    </div>
+    <div class="row"><button id="resetCam">Reset Camera</button></div>
+    <p class="hint">Meshlet 単位で Frustum / Normal Cone / HZB Occlusion / LOD を判定し、可視 Meshlet を Indirect Draw します。デバッグ表示は先頭 384 Meshlet のサンプルです。</p>
+    <h2>Statistics</h2>
+    <dl id="status"></dl>
+    <h2>Clusters（先頭 10 件）</h2>
+    <table id="clusters"><thead><tr><th>#</th><th>LOD</th><th>Meshlets</th><th>Visible</th><th>Radius</th></tr></thead><tbody></tbody></table>
+    <div id="error"></div>
+  </aside>
+</div>
+<script type="module">
+import * as ME from '../dist/massive-engine.esm.js';
+const $ = id => document.getElementById(id);
+const err = m => { $('error').textContent = String(m && m.message ? m.message : m); console.error(m); };
+const MAX_DEBUG = 384;
+
+let engine = null, mesh = null, hierarchy = null, timestamp = false, timer = 0;
+let debug = null, lastVisibleSet = new Set(), lastStats = null;
+
+function mkOverlay(geometry, color, opacity) {
+  return new ME.InstancedMesh(geometry, new ME.Material({ color, unlit: true, transparent: true, opacity, depthWrite: false }), { count: MAX_DEBUG, frustumCulled: false });
+}
+function rebuildDebug() {
+  if (debug) { for (const m of [debug.aabb, debug.sphere, debug.cone]) { m.dispose(); } debug = null; }
+  const aabb = mkOverlay(ME.Geometry.box(1, 1, 1), 0x66dd88, 0.9);
+  const sphere = mkOverlay(ME.Geometry.sphere(1, 8, 6), 0x66ccff, 0.9);
+  const cone = mkOverlay(ME.Geometry.box(0.02, 1, 0.02), 0xffcc66, 0.9);
+  const selected = hierarchy.meshlets.filter(m => m.lod === (lastStats ? lastStats.selectedLod : 0)).slice(0, MAX_DEBUG);
+  const q = [0, 0, 0, 1];
+  for (let i = 0; i < MAX_DEBUG; i++) {
+    const m = selected[i];
+    if (!m) { const zero = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]; aabb.setMatrixAt(i, zero); sphere.setMatrixAt(i, zero); cone.setMatrixAt(i, zero); continue; }
+    const c = [m.sphere[0], m.sphere[1], m.sphere[2]], r = m.sphere[3];
+    const size = [Math.max(0.01, m.aabbMax[0] - m.aabbMin[0]), Math.max(0.01, m.aabbMax[1] - m.aabbMin[1]), Math.max(0.01, m.aabbMax[2] - m.aabbMin[2])];
+    const bc = [(m.aabbMin[0] + m.aabbMax[0]) / 2, (m.aabbMin[1] + m.aabbMax[1]) / 2, (m.aabbMin[2] + m.aabbMax[2]) / 2];
+    aabb.setMatrixAt(i, ME.mat4.compose([], bc, q, size));
+    sphere.setMatrixAt(i, ME.mat4.compose([], c, q, [r, r, r]));
+    // +Y を cone axis へ回す
+    const a = [0, 1, 0], b = m.coneAxis;
+    const dot = a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    const cr = [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+    const qq = dot < -0.9999 ? [1, 0, 0, 0] : (() => { const l = Math.hypot(cr[0], cr[1], cr[2], 1 + dot) || 1; return [cr[0] / l, cr[1] / l, cr[2] / l, (1 + dot) / l]; })();
+    const end = [c[0] + b[0] * r, c[1] + b[1] * r, c[2] + b[2] * r];
+    cone.setMatrixAt(i, ME.mat4.compose([], end, qq, [1, r, 1]));
+  }
+  for (const m of [aabb, sphere, cone]) { m.markInstancesDirty(0, MAX_DEBUG); engine.add(m); }
+  debug = { aabb, sphere, cone, selected };
+  applyDebugVisibility();
+}
+function applyDebugVisibility() {
+  if (!debug) return;
+  const mode = $('debug').value;
+  debug.aabb.visible = mode === 'aabb' || mode === 'both' || mode === 'cone';
+  debug.sphere.visible = mode === 'sphere' || mode === 'both' || mode === 'cone';
+  debug.cone.visible = mode === 'cone';
+  for (let i = 0; i < MAX_DEBUG; i++) {
+    const m = debug.selected[i]; const vis = m ? lastVisibleSet.has(m) : false;
+    const c = vis ? [0.25, 0.85, 0.45] : [0.9, 0.25, 0.25];
+    debug.aabb.setColorAt(i, c[0], c[1], c[2]);
+    debug.sphere.setColorAt(i, vis ? 0.25 : 0.9, vis ? 0.85 : 0.25, vis ? 0.45 : 0.25);
+    debug.cone.setColorAt(i, 1, 0.8, 0.3);
+  }
+  for (const m of [debug.aabb, debug.sphere, debug.cone]) m.markInstancesDirty(0, MAX_DEBUG);
+}
+
+async function buildMesh() {
+  if (mesh) { mesh.dispose(); mesh = null; }
+  const hi = ME.Geometry.sphere(3, 36, 24), lo = ME.Geometry.sphere(3, 12, 8);
+  hierarchy = ME.MeshletBuilder.buildLODs([{ geometry: hi, maxDistance: 0 }, { geometry: lo, maxDistance: 28 }], { maxVertices: 64, maxTriangles: 124, clusterSize: 16 });
+  mesh = new ME.Mesh(hi, new ME.Material({ color: 0x66ccff }));
+  engine.add(mesh);
+  await engine.meshlets.attach(mesh, hierarchy, { mode: $('mode').value, lod: $('lod').checked, occlusion: $('occ').checked, frustum: $('frus').checked, normalCone: $('cone').checked });
+  engine.renderer.meshletTiming = timestamp;
+  rebuildDebug();
+}
+
+try {
+  const adapter = navigator.gpu ? await navigator.gpu.requestAdapter() : null;
+  timestamp = !!(adapter && adapter.features && adapter.features.has('timestamp-query'));
+  engine = new ME.Engine({ canvas: $('view'), backend: 'webgpu', background: 0x0e1522, requiredFeatures: timestamp ? ['timestamp-query'] : [] });
+  await engine.initializeAsync();
+  engine.renderer.meshletTiming = timestamp;
+  engine.addDefaultLights();
+  engine.camera.setPosition(0, 2, 14); engine.camera.lookAt(0, 0, 0);
+  engine.controls.target.set(0, 0, 0); engine.controls.distance = 16; engine.controls.update();
+  await buildMesh();
+  $('headline').textContent = 'WebGPU / Meshlet + Cluster Culling' + (timestamp ? ' / timestamp-query' : '');
+} catch (e) { err('初期化できません: ' + e.message); }
+
+function row(dl, k, v, cls = '') { const d = document.createElement('dt'); d.textContent = k; const dd = document.createElement('dd'); dd.className = cls; dd.textContent = v; dl.append(d, dd); }
+
+async function refresh() {
+  if (!engine || !mesh) return;
+  const st = await engine.renderer.readMeshletCullingStats(mesh);
+  if (!st) return; // まだ Meshlet パスで描画されていない
+  const visibleList = await engine.renderer.readMeshletVisibleList(mesh);
+  lastVisibleSet = new Set(Array.from(visibleList));
+  lastStats = st;
+  if (debug) {
+    const sel = hierarchy.meshlets.filter(m => m.lod === st.selectedLod).slice(0, MAX_DEBUG);
+    if (sel.length !== debug.selected.length || sel[0] !== debug.selected[0]) rebuildDebug(); else applyDebugVisibility();
+  }
+  const dl = $('status'); dl.textContent = '';
+  const frame = engine.getStats();
+  const lodInfo = hierarchy.lodLevels[st.selectedLod] || hierarchy.lodLevels[0];
+  row(dl, 'Total Meshlets (all LOD)', String(hierarchy.meshletCount));
+  row(dl, 'Total Meshlets (selected LOD)', String(lodInfo.meshletCount));
+  row(dl, 'Visible Meshlets', String(st.visible), 'ok');
+  row(dl, 'Culled Meshlets', String(st.culled + st.occluded + st.coneCulled));
+  row(dl, '  Frustum / Occlusion / Cone', `${st.culled} / ${st.occluded} / ${st.coneCulled}`);
+  row(dl, 'Total Clusters', String(hierarchy.clusterCount));
+  row(dl, 'Clusters Visible', String(st.clustersVisible));
+  row(dl, 'Draw Calls', String(frame.drawCalls));
+  row(dl, 'Triangle Count', st.visibleTriangles + ' (measured: GPU)');
+  row(dl, 'Vertex Invocations', (st.visible * hierarchy.maxTrianglesPerMeshlet * 3) + ' (estimated: upper bound)');
+  row(dl, 'Culling Time', st.gpuTimeMs !== null ? st.gpuTimeMs.toFixed(4) + ' ms (GPU timestamp)' : 'n/a（timestamp 無効）');
+  row(dl, 'LOD Selection Time', (st.lodMs * 1000).toFixed(3) + ' µs (measured: CPU)');
+  row(dl, 'LOD / SSE / Switches', `${st.selectedLod} / ${st.sse.toFixed(1)} px / ${st.lodSwitches}`);
+  row(dl, 'Buffer Memory', ((mesh.meshletHierarchy ? engine.renderer._meshletCache.get(mesh)?.visibility.bytes || 0 : 0) / 1024).toFixed(1) + ' KB + hierarchy');
+  row(dl, 'Backend / Mode', engine.backendName + ' / ' + engine.meshlets.effectiveMode);
+  row(dl, 'FPS', (frame.fps || 0).toFixed(1));
+  const tbody = $('clusters').querySelector('tbody'); tbody.textContent = '';
+  for (const c of hierarchy.clusters.slice(0, 10)) {
+    let vis = 0; for (let i = c.meshletOffset; i < c.meshletOffset + c.meshletCount; i++) if (lastVisibleSet.has(i)) vis++;
+    const tr = document.createElement('tr');
+    for (const v of [c.index, c.lod, c.meshletCount, vis, c.sphere[3].toFixed(2)]) { const td = document.createElement('td'); td.textContent = v; tr.append(td); }
+    tbody.append(tr);
+  }
+}
+
+$('mode').onchange = async () => { if (mesh) { engine.meshlets.setMode($('mode').value); mesh.meshletOptions.mode = $('mode').value; await engine.meshlets.ready(); } };
+$('frus').onchange = () => { if (mesh) mesh.meshletOptions.frustum = $('frus').checked; };
+$('occ').onchange = () => { if (mesh) mesh.meshletOptions.occlusion = $('occ').checked; };
+$('cone').onchange = () => { if (mesh) mesh.meshletOptions.normalCone = $('cone').checked; };
+$('lod').onchange = () => { if (mesh) mesh.meshletOptions.lod = $('lod').checked; };
+$('debug').onchange = () => applyDebugVisibility();
+$('resetCam').onclick = () => { engine.controls.target.set(0, 0, 0); engine.controls.yaw = 0; engine.controls.pitch = 0.2; engine.controls.distance = 16; engine.controls.update(); };
+
+engine.addUpdate(dt => { timer += dt; if (timer > 0.5) { timer = 0; refresh().catch(err); } });
+refresh().catch(err);
+
+window.__meshletDemo = {
+  engine, get mesh() { return mesh; }, get hierarchy() { return hierarchy; }, get last() { return lastStats; },
+  frames: async (n = 8, dt = 1 / 60) => { engine.stop(); for (let i = 0; i < n; i++) engine.renderOnce(); await refresh(); return lastStats; }
+};
+</script>
+</body></html>

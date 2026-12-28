@@ -1,0 +1,88 @@
+<!doctype html><html lang="ja"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>MASSIVE ENGINE — カメラの仕上げ（段階5）</title>
+<style>html,body{margin:0;height:100%;background:#bfe0ee;font-family:system-ui}canvas{width:100vw;height:100vh;display:block}
+#label{position:fixed;left:14px;top:12px;background:rgba(255,255,255,.85);padding:8px 12px;border-radius:10px;font-size:14px;line-height:1.5}</style></head>
+<body><canvas id="view"></canvas><div id="label">カメラの仕上げ</div>
+<script type="module">
+import * as ME from '../src/index.js';
+const q = new URLSearchParams(location.search), mode = q.get('scene') || 'aa';
+const engine = new ME.Engine({ canvas: document.getElementById('view'), controls: false, defaultLights: false, autoStart: false, background: '#bfe0ee', antialias: true, preserveDrawingBuffer: true });
+const scene = engine.scene;
+scene.add(new ME.AmbientLight(0xffffff, 0.55));
+const sun = new ME.DirectionalLight(0xffe2bd, 1.5, { direction: [-0.45, -0.85, -0.35], castShadow: true });
+scene.add(sun);
+const box = (x, y, z, sx, sy, sz, color, opts = {}) => {
+  const m = new ME.Mesh(ME.Geometry.box(sx, sy, sz), new ME.Material({ color, ...opts }));
+  m.setPosition(x, y, z); m.castShadow = true; m.receiveShadow = true; scene.add(m); return m;
+};
+const cyl = (x, y, z, r, h, color) => {
+  const m = new ME.Mesh(ME.Geometry.cylinder(r, r, h, 20), new ME.Material({ color }));
+  m.setPosition(x, y, z); m.castShadow = true; m.receiveShadow = true; scene.add(m); return m;
+};
+// 地面（駅のホーム風）
+box(0, -0.25, -10, 60, 0.5, 44, '#9fb4a8');
+// 背景の施設風の箱群（柱・屋根・光る窓・ベンチ・看板）
+for (let i = 0; i < 6; i++) cyl(-15 + i * 6, 3.2, -16, 0.45, 6.4, '#dfe9ec');
+box(0, 6.9, -16, 38, 0.7, 7, '#7fb3c8');
+box(0, 3.4, -21, 38, 6.8, 1.2, '#cfe0e4');
+for (let i = 0; i < 9; i++) box(-16 + i * 4, 4.2, -20.3, 2.4, 2.2, 0.15, '#fff3c4', { emissive: '#ffdf8a' });
+for (let i = 0; i < 4; i++) { box(-12 + i * 8, 0.55, -11, 3.4, 0.25, 1.1, '#8a6f4d'); box(-12 + i * 8, 1.05, -11.5, 3.4, 0.9, 0.2, '#8a6f4d'); }
+box(9.5, 4.6, -13, 5.5, 1.6, 0.3, '#2e7ea6', { emissive: '#1d5a78' });
+for (let i = 0; i < 7; i++) box(-18 + i * 6, 1.4 + (i % 3), -27 - (i % 2) * 4, 4, 2.8 + (i % 3) * 2, 4, ['#e8e3d5', '#cfe3ea', '#f2d5b8'][i % 3]);
+// 近景の付箋ロボット風（白い装甲の箱・付箋の顔・継ぎ目線）
+const robot = new ME.Group(); scene.add(robot);
+const part = (x, y, z, sx, sy, sz, color, opts = {}) => {
+  const m = new ME.Mesh(ME.Geometry.box(sx, sy, sz), new ME.Material({ color, ...opts }));
+  m.setPosition(x, y, z); m.castShadow = true; m.receiveShadow = true; robot.add(m); return m;
+};
+part(0, 1.55, 0, 1.15, 1.25, 0.8, '#f4f7f8');            // 胴
+part(0, 2.62, 0, 0.95, 0.85, 0.8, '#eef3f5');            // 頭
+part(0, 2.66, 0.42, 0.62, 0.58, 0.04, '#ffe066');        // 付箋の顔
+part(-0.15, 2.72, 0.45, 0.09, 0.13, 0.03, '#333a40');    // 目
+part(0.15, 2.72, 0.45, 0.09, 0.13, 0.03, '#333a40');
+part(0, 2.5, 0.45, 0.2, 0.045, 0.03, '#333a40');         // 口
+part(-0.78, 1.7, 0, 0.42, 1.05, 0.55, '#e6edf0');        // 腕
+part(0.78, 1.7, 0, 0.42, 1.05, 0.55, '#e6edf0');
+part(-0.32, 0.48, 0, 0.45, 0.95, 0.6, '#dde7ea');        // 脚
+part(0.32, 0.48, 0, 0.45, 0.95, 0.6, '#dde7ea');
+part(0, 1.95, 0.41, 0.8, 0.05, 0.03, '#9fb2ba');         // 継ぎ目線
+part(0, 1.2, 0.41, 0.8, 0.05, 0.03, '#9fb2ba');
+robot.setPosition(0, 0, 0);
+
+const pp = engine.postProcessing;
+const cam = engine.camera;
+const labels = {
+  aa: 'アンチエイリアス（FXAA+MSAA4）: 斜めの縁のギザギザを見る',
+  dof: '被写界深度: ロボットにピント、背景の施設がぼける',
+  motion: 'モーションブラー: カメラが左右に動く（カメラの動きのみ）',
+  grade: '色調整 warm + ビネット + ブルーム softKnee/radius'
+};
+if (mode === 'aa') {
+  pp.setEffect('antialias', { enabled: true, mode: 'both', samples: 4, strength: 1 });
+  cam.setPosition(3.4, 2.6, 8.5); cam.lookAt(0, 1.7, -4);
+} else if (mode === 'dof') {
+  pp.setEffect('depthOfField', { enabled: true, focusDistance: 7.5, focusRange: 2.5, aperture: 1.4, focalLength: 50, maxBlur: 14 });
+  cam.setPosition(1.6, 2.2, 7.5); cam.lookAt(0, 1.8, -6);
+} else if (mode === 'motion') {
+  pp.setEffect('motionBlur', { enabled: true, strength: 1.2, shutter: 0.8, samples: 16 });
+  cam.setPosition(0, 2.4, 10); cam.lookAt(0, 1.8, -6);
+} else if (mode === 'grade') {
+  pp.setEffect('toneMapping', { enabled: true, mode: 'aces', exposure: 1.25 });
+  pp.setEffect('bloom', { enabled: true, threshold: 0.75, intensity: 0.55, iterations: 3, softKnee: 0.6, radius: 1.6 });
+  pp.setEffect('colorGrade', { enabled: true, preset: 'warm' });
+  pp.setEffect('vignette', { enabled: true, strength: 0.4, radius: 0.72, softness: 0.5 });
+  cam.setPosition(2.6, 2.5, 9); cam.lookAt(0, 1.9, -6);
+} else {
+  cam.setPosition(4, 3, 10); cam.lookAt(0, 1.8, -4);
+}
+document.getElementById('label').textContent = labels[mode] || 'カメラの仕上げ（?scene=aa|dof|motion|grade）';
+let t = 0; window.__frames = 0;
+function frame() {
+  t += 1 / 60;
+  if (mode === 'motion') { cam.setPosition(Math.sin(t * 1.6) * 4.5, 2.4, 10); cam.lookAt(0, 1.8, -6); }
+  engine.stepFrame(1 / 60); engine.renderOnce();
+  window.__frames++; window.__stats = engine.renderer.stats;
+  requestAnimationFrame(frame);
+}
+frame(); window.__ready = true; window.__engine = engine;
+</script></body></html>

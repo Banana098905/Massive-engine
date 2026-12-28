@@ -1,0 +1,18 @@
+{
+  "source": {
+    "include": [
+      "src"
+    ],
+    "includePattern": ".+\\.js$",
+    "excludePattern": "(generated|shaders)\\.js$"
+  },
+  "opts": {
+    "destination": "docs/api-generated",
+    "recurse": true,
+    "readme": "README.md"
+  },
+  "templates": {
+    "cleverLinks": false,
+    "monospaceLinks": false
+  }
+}

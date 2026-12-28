@@ -1,0 +1,151 @@
+<!doctype html>
+<html lang="ja"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>MASSIVE ENGINE 3.0 — GPU Skinning Lab</title>
+<style>
+  html,body{margin:0;background:#0b111c;color:#dbe6f3;font:14px/1.5 system-ui,sans-serif;height:100%}
+  header{padding:10px 16px;border-bottom:1px solid #1d2b3f;display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap}
+  h1{font-size:15px;margin:0}
+  .wrap{display:flex;gap:12px;padding:12px;height:calc(100vh - 60px);box-sizing:border-box}
+  .stage{position:relative;flex:1;min-width:320px;background:#0e1522;border-radius:8px;overflow:hidden}
+  canvas#view{width:100%;height:100%;display:block;touch-action:none}
+  .panel{width:340px;flex:none;background:#101a29;border:1px solid #1d2b3f;border-radius:8px;padding:12px;overflow:auto}
+  .row{display:flex;gap:8px;align-items:center;margin:6px 0}
+  .row label{flex:1;color:#9fb6cc;font-size:12px}
+  .row input[type=range]{flex:1.3;accent-color:#5aa6e8}
+  .row .val{width:62px;text-align:right;font-family:ui-monospace,monospace;font-size:12px;color:#cfe2f5}
+  select,button{background:#1d3550;border:1px solid #315074;color:#dbe6f3;border-radius:6px;padding:5px 8px}
+  button{cursor:pointer} button:hover{background:#2e6ea6}
+  button.primary{background:#2e6ea6;border-color:#5aa6e8}
+  dl{display:grid;grid-template-columns:auto 1fr;gap:2px 10px;margin:6px 0;font-family:ui-monospace,monospace;font-size:12px}
+  dt{color:#7f9ab5} dd{margin:0;color:#cfe2f5;word-break:break-word}
+  h2{font-size:12px;color:#7f9ab5;text-transform:uppercase;letter-spacing:.08em;margin:16px 0 4px;border-bottom:1px solid #1d2b3f;padding-bottom:4px}
+  #error{color:#ff8a8a;white-space:pre-wrap;font-size:12px}
+  .hint{color:#7f9ab5;font-size:11px;margin:4px 0 0}
+  .ok{color:#66dd88}.warn{color:#ffcc66}
+</style></head>
+<body>
+<header><h1>MASSIVE ENGINE 3.0 — GPU Skinning Lab（Joint Matrix は CPU / 頂点変形は GPU）</h1><span id="headline" class="hint">初期化中…</span></header>
+<div class="wrap">
+  <div class="stage"><canvas id="view"></canvas></div>
+  <aside class="panel">
+    <div class="row">
+      <button id="playpause" class="primary">Pause</button>
+      <button id="reset">Reset</button>
+    </div>
+    <div class="row"><label for="mode">Skinning Mode</label>
+      <select id="mode"><option value="cpu">CPU</option><option value="gpu" selected>GPU</option><option value="auto">Auto</option></select>
+    </div>
+    <div class="row"><label for="clip">Animation</label>
+      <select id="clip"><option value="wave">Wave</option><option value="sway">Sway</option><option value="spin">Spin</option></select>
+    </div>
+    <div class="row"><label for="speed">Animation Speed</label><input id="speed" type="range" min="0" max="3" step="0.05" value="1"><span class="val" id="speedV">1.00</span></div>
+    <div class="row"><label for="bones">Bone Display</label><input id="bones" type="checkbox" checked></div>
+    <div class="row"><label for="wire">Wireframe</label><input id="wire" type="checkbox" disabled><span class="hint">WebGPU v1 は triangle-list のみ（未対応）</span></div>
+    <p class="hint">Animation / Bone / Inverse Bind / Joint Matrix は既存 CPU 実装。頂点の LBS（position + normal）だけを Compute で実行し、その出力バッファを Renderer が直接使います。</p>
+    <h2>Live Status</h2>
+    <dl id="status"></dl>
+    <div id="error"></div>
+  </aside>
+</div>
+<script type="module">
+import * as ME from '../dist/massive-engine.esm.js';
+const $ = id => document.getElementById(id);
+const err = m => { $('error').textContent = String(m && m.message ? m.message : m); console.error(m); };
+const q = (x, y, z) => { const o = [0, 0, 0, 1]; ME.quat.fromEuler(o, x, y, z); return o; };
+
+let engine = null, ch = null, skin = null, anim = null, boneMeshes = [], statsTimer = 0, lastStats = null, timestamp = false;
+
+function tube(rings = 14, sides = 8, height = 3) {
+  const positions = [], normals = [], indices = [];
+  for (let i = 0; i < rings; i++) { const y = i / (rings - 1) * height; for (let s = 0; s < sides; s++) { const a = s / sides * Math.PI * 2; positions.push(Math.cos(a) * 0.5, y, Math.sin(a) * 0.5); normals.push(Math.cos(a), 0, Math.sin(a)); } }
+  for (let i = 0; i < rings - 1; i++) for (let s = 0; s < sides; s++) { const a = i * sides + s, b = i * sides + (s + 1) % sides, c = (i + 1) * sides + s, d = (i + 1) * sides + (s + 1) % sides; indices.push(a, c, b, b, c, d); }
+  return new ME.Geometry({ positions, normals, indices });
+}
+function buildCharacter() {
+  const root = new ME.Bone('root'); let parent = root; const bones = [root];
+  for (let i = 1; i < 4; i++) { const b = new ME.Bone('bone' + i); b.setPosition(0, 1, 0); parent.add(b); bones.push(b); parent = b; }
+  const skeleton = new ME.Skeleton(root);
+  const geo = tube();
+  const mesh = new ME.Mesh(geo, new ME.Material({ color: 0x66ccff }));
+  mesh.name = 'character';
+  const vc = geo.vertexCount, indices = new Uint32Array(vc * 4), weights = new Float32Array(vc * 4);
+  for (let v = 0; v < vc; v++) {
+    const y = geo.positions[v * 3 + 1], seg = Math.max(0, Math.min(2, Math.floor(y))), t = Math.max(0, Math.min(1, y - seg));
+    indices[v * 4] = seg; indices[v * 4 + 1] = seg + 1; weights[v * 4] = 1 - t; weights[v * 4 + 1] = t;
+  }
+  const bind = skeleton.bindMesh(mesh, { indices, weights });
+  return { root, bones, skeleton, mesh, bind, geometry: bind.binding.geometry };
+}
+function boneVisuals() {
+  const mat = new ME.Material({ color: 0xffcc66, unlit: true });
+  const jointMat = new ME.Material({ color: 0xff6688, unlit: true });
+  for (const b of ch.bones) {
+    const s = new ME.Mesh(ME.Geometry.sphere(0.09, 10, 8), jointMat); b.add(s); boneMeshes.push(s);
+  }
+  for (let i = 1; i < ch.bones.length; i++) { const link = new ME.Mesh(ME.Geometry.box(0.04, 1, 0.04), mat); link.setPosition(0, 0.5, 0); ch.bones[i].add(link); boneMeshes.push(link); }
+}
+
+try {
+  const adapter = navigator.gpu ? await navigator.gpu.requestAdapter() : null;
+  timestamp = !!(adapter && adapter.features && adapter.features.has('timestamp-query'));
+  engine = new ME.Engine({ canvas: $('view'), backend: 'webgpu', background: 0x0b111c, requiredFeatures: timestamp ? ['timestamp-query'] : [] });
+  await engine.initializeAsync();
+  engine.renderer.skinningTiming = timestamp;
+  engine.addDefaultLights();
+  engine.camera.setPosition(0, 2, 7); engine.camera.lookAt(0, 1.4, 0);
+  ch = buildCharacter();
+  engine.add(ch.root); engine.add(ch.mesh);
+  boneVisuals();
+  anim = new ME.SkeletalAnimator(ch.skeleton);
+  const clip = (a, b, dur) => ({ duration: dur, tracks: [
+    { bone: 'root', rotation: [{ time: 0, value: q(0, 0, 0) }, { time: dur / 2, value: q(0, 0, a) }, { time: dur, value: q(0, 0, 0) }] },
+    { bone: 'bone1', rotation: [{ time: 0, value: q(0, 0, 0) }, { time: dur / 2, value: q(a * 0.8, 0, 0) }, { time: dur, value: q(0, 0, 0) }] },
+    { bone: 'bone2', rotation: [{ time: 0, value: q(0, 0, 0) }, { time: dur / 2, value: q(0, b, 0) }, { time: dur, value: q(0, 0, 0) }] }
+  ] });
+  anim.addClip('wave', clip(0.5, 0.8, 2));
+  anim.addClip('sway', clip(0.25, -0.5, 1.4));
+  anim.addClip('spin', { duration: 3, tracks: [{ bone: 'root', rotation: [{ time: 0, value: q(0, 0, 0) }, { time: 3, value: q(0, 6.283, 0) }] }, { bone: 'bone2', rotation: [{ time: 0, value: q(0, 0, 0) }, { time: 3, value: q(0, 0, 6.283) }] }] });
+  anim.play('wave', { loop: true, speed: 1 });
+  engine.addAnimator(anim);
+  skin = await engine.skinning.create({ mesh: ch.mesh, skeleton: ch.skeleton, binding: ch.bind.binding, mode: 'gpu' });
+  $('headline').textContent = 'WebGPU / ' + skin.effectiveMode + ' skinning' + (timestamp ? ' / timestamp-query' : '');
+} catch (e) { err('初期化できません: ' + e.message); }
+
+function row(dl, k, v, cls = '') { const d = document.createElement('dt'); d.textContent = k; const dd = document.createElement('dd'); dd.className = cls; dd.textContent = v; dl.append(d, dd); }
+
+async function refreshStats() {
+  const dl = $('status'); dl.textContent = '';
+  const st = engine.getStats();
+  const caps = engine.renderer.capabilities, ai = caps.adapterInfo || {};
+  const sk = skin ? await skin.readStats() : null;
+  row(dl, 'Current Backend', engine.backendName + ' / ' + ([ai.vendor, ai.architecture].filter(Boolean).join(' ') || 'GPU'));
+  row(dl, 'Skinning Mode', skin ? skin.mode : '-');
+  row(dl, 'Effective Skinning Mode', skin ? skin.effectiveMode : '-', skin && skin.effectiveMode === 'gpu' ? 'ok' : 'warn');
+  row(dl, 'Vertex Count', String(skin ? skin.vertexCount : 0));
+  row(dl, 'Joint Count', String(skin ? skin.jointCount : 0));
+  row(dl, 'Compute Dispatch Count', sk ? String(sk.dispatches) : '-');
+  row(dl, 'Buffer Memory', skin ? (skin.bufferBytes / 1024).toFixed(1) + ' KB' : '-');
+  row(dl, 'CPU Update Time', sk ? sk.jointUpdateMs.toFixed(3) + ' ms（Joint 計算 + upload）' : '-');
+  row(dl, 'GPU Skinning Time', sk && sk.gpuTimeMs !== null ? sk.gpuTimeMs.toFixed(4) + ' ms (timestamp)' : 'n/a（timestamp 無効）');
+  row(dl, 'Rendering Time', (st.renderMs || 0).toFixed(2) + ' ms');
+  row(dl, 'FPS', (st.fps || 0).toFixed(1));
+}
+
+$('playpause').onclick = () => { if (!anim) return; if (anim.playing) { anim.stop(); $('playpause').textContent = 'Play'; } else { anim.play(anim.name || 'wave', { loop: true, speed: Number($('speed').value) }); $('playpause').textContent = 'Pause'; } };
+$('mode').onchange = async e => { if (!skin) return; try { await skin.setMode(e.target.value); $('headline').textContent = 'WebGPU / ' + skin.effectiveMode + ' skinning'; await refreshStats(); } catch (x) { err(x); } };
+$('clip').onchange = e => { if (anim) anim.play(e.target.value, { loop: true, speed: Number($('speed').value) }); };
+$('speed').oninput = e => { $('speedV').textContent = Number(e.target.value).toFixed(2); if (anim) anim.speed = Number(e.target.value); };
+$('bones').onchange = e => { for (const m of boneMeshes) m.visible = e.target.checked; };
+$('reset').onclick = () => { if (!anim) return; for (const b of ch.bones) b.setQuaternion(0, 0, 0, 1); anim.time = 0; anim.play($('clip').value, { loop: true, speed: Number($('speed').value) }); $('playpause').textContent = 'Pause'; if (skin) skin.needsDispatch = true; };
+
+engine.addUpdate((dt) => { statsTimer += dt; if (statsTimer > 0.5) { statsTimer = 0; refreshStats().catch(err); } });
+refreshStats().catch(err);
+
+window.__gpuSkinningDemo = {
+  engine, get skin() { return skin; }, get anim() { return anim; }, get character() { return ch; },
+  setMode: async m => { $('mode').value = m; await skin.setMode(m); await refreshStats(); },
+  setClip: n => { $('clip').value = n; anim.play(n, { loop: true, speed: Number($('speed').value) }); },
+  frames: async (n = 10, dt = 1 / 60) => { for (let i = 0; i < n; i++) { anim.update(dt); skin.update(); engine.renderOnce(); } return skin.readStats(); }
+};
+</script>
+</body></html>

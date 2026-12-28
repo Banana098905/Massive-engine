@@ -1,0 +1,53 @@
+<!doctype html><html lang="ja"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>空・雲・霧・雨（段階4）</title>
+<style>body{margin:0;background:#0e1622;color:#e8f0f8;font:14px system-ui}canvas{width:100vw;height:100vh;display:block}#label{position:fixed;left:12px;top:10px;background:rgba(10,18,28,.65);padding:6px 10px;border-radius:8px}</style>
+<canvas id="c"></canvas><div id="label"></div>
+<script src="../massive-engine.js"></script><script>
+const E = MassiveEngine;
+const sceneName = new URLSearchParams(location.search).get('scene') || 'clear';
+const conf = {
+  clear:  { label:'晴れの雲', time:12,   cloud:{coverage:.35,high:.4,low:.6,storm:0}, rain:false, fog:false },
+  evening:{ label:'夕方の雲', time:17.6, cloud:{coverage:.45,high:.5,low:.7,storm:0}, rain:false, fog:false },
+  cloudy: { label:'曇り',     time:12,   cloud:{coverage:.92,high:.6,low:.9,storm:.35}, rain:false, fog:false },
+  rain:   { label:'雨で濡れた地面', time:15, cloud:{coverage:.95,high:.3,low:.8,storm:.95}, rain:true, fog:false },
+  fog:    { label:'霧の光の筋', time:8,  cloud:{coverage:.3,high:.3,low:.4,storm:0}, rain:false, fog:true },
+}[sceneName] || {};
+document.getElementById('label').textContent = conf.label || sceneName;
+const e = E.create({ canvas: document.querySelector('#c'), background: 0x9ac8e8, shadows: true });
+const scene = e.scene;
+const ambient = e.addAmbientLight({ color: 0xffffff, intensity: .5 });
+const sun = e.addDirectionalLight({ color: 0xffe2bd, intensity: 1, direction: [-.4,-1,-.2], castShadow: true });
+e.addPlane({ width: 160, depth: 160, color: 0x55794c });
+for (let i = 0; i < 14; i++) {
+  const x = -45 + (i * 37 % 90), z = -40 + (i * 53 % 70);
+  e.addBox({ size: [3 + i % 4, 2 + i % 5, 3], color: [0xc8ccd4,0xd9774a,0x8aa5b8][i % 3], position: [x, 1 + (i % 5) / 2, z] });
+  const cone = new E.Mesh(E.Geometry.cone(1.6, 5, 12), new E.Material({ color: 0x2f6b3a })); cone.setPosition(x + 5, 2.5, z - 4); scene.add(cone);
+}
+const sky = new E.AtmosphereSky(scene, { enabled: true, scattering: 1, haze: .3, hazeNear: 60, hazeFar: 500, redness: 1.2, stars: true, starCount: 600 });
+const day = new E.DayNightCycle({ scene, sun, ambient, sky, time: conf.time || 12 });
+sky.setTime(conf.time || 12);
+const cloud = new E.CloudSystem(scene, { enabled: true, ...(conf.cloud || {}), windDirection: 45, windSpeed: 5, seed: 7, baseHeight: 55, thickness: 14, shadowStrength: .4, quality: 'medium' });
+let rain = null, fogSys = null;
+if (conf.rain) {
+  rain = new E.RainSystem(scene, { enabled: true, rate: 900, speed: 16, streakLength: .8, windDirection: 20, windStrength: 2.5, splash: .7, puddleCoverage: .45, wetness: .85, dryTime: 45, seed: 11 });
+  new E.FogSystem({ color: [.55,.62,.7], near: 25, far: 220, density: .006 }).apply(scene);
+}
+if (conf.fog) {
+  fogSys = new E.FogVolumeSystem(scene, { enabled: true, strength: .7, godrayStrength: .8, quality: 'medium' });
+  fogSys.add(new E.LocalFogVolume({ shape: 'sphere', density: .5, color: [0.82,0.87,0.92], softness: .8, position: [-8, 3, -18], size: [36, 9, 26] }));
+  fogSys.add(new E.LocalFogVolume({ shape: 'box', density: .4, color: [0.85,0.89,0.94], softness: .7, position: [16, 2.5, -30], size: [40, 8, 24] }));
+  new E.FogSystem({ color: [.72,.79,.86], near: 12, far: 160, density: .012 }).apply(scene);
+}
+e.camera.setPosition(20, 9, 34); e.camera.lookAt(0, 7, -20);
+let last = performance.now();
+function tick(now) {
+  if (e.disposed) return;
+  const dt = Math.min(.05, (now - last) / 1000); last = now;
+  cloud.update(dt, e.camera, sky.sunDirection);
+  if (rain) rain.update(dt, e.camera);
+  if (fogSys) fogSys.update(dt, e.camera, sky.sunDirection, [.8,.86,.92]);
+  requestAnimationFrame(tick);
+}
+requestAnimationFrame(tick);
+window.__ready = true;
+</script></html>

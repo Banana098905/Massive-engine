@@ -1,0 +1,151 @@
+<!doctype html>
+<html lang="ja"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>MASSIVE ENGINE 3.0 — GPU Compute Integration</title>
+<style>
+  html,body{margin:0;background:#0b111c;color:#dbe6f3;font:14px/1.5 system-ui,sans-serif;height:100%}
+  header{padding:10px 16px;border-bottom:1px solid #1d2b3f;display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap}
+  h1{font-size:15px;margin:0}
+  .wrap{display:flex;gap:12px;padding:12px;height:calc(100vh - 60px);box-sizing:border-box}
+  .stage{position:relative;flex:1;min-width:320px;background:#0e1522;border-radius:8px;overflow:hidden}
+  canvas#view{width:100%;height:100%;display:block;touch-action:none}
+  .panel{width:340px;flex:none;background:#101a29;border:1px solid #1d2b3f;border-radius:8px;padding:12px;overflow:auto}
+  .row{display:flex;gap:8px;align-items:center;margin:6px 0}
+  .row label{flex:1;color:#9fb6cc;font-size:12px}
+  select,button{background:#1d3550;border:1px solid #315074;color:#dbe6f3;border-radius:6px;padding:5px 8px}
+  button{cursor:pointer} button:hover{background:#2e6ea6}
+  button.primary{background:#2e6ea6;border-color:#5aa6e8}
+  dl{display:grid;grid-template-columns:auto 1fr;gap:2px 10px;margin:6px 0;font-family:ui-monospace,monospace;font-size:12px}
+  dt{color:#7f9ab5} dd{margin:0;color:#cfe2f5;word-break:break-word}
+  h2{font-size:12px;color:#7f9ab5;text-transform:uppercase;letter-spacing:.08em;margin:14px 0 4px;border-bottom:1px solid #1d2b3f;padding-bottom:4px}
+  #error{color:#ff8a8a;white-space:pre-wrap;font-size:12px}
+  .hint{color:#7f9ab5;font-size:11px;margin:4px 0 0}
+  .ok{color:#66dd88}.warn{color:#ffcc66}
+</style></head>
+<body>
+<header><h1>MASSIVE ENGINE 3.0 — GPU Compute Integration（Particle + Culling + Skinning）</h1><span id="headline" class="hint">初期化中…</span></header>
+<div class="wrap">
+  <div class="stage"><canvas id="view"></canvas></div>
+  <aside class="panel">
+    <div class="row"><button id="playpause" class="primary">Pause</button><button id="reset">Reset</button></div>
+    <div class="row"><label for="cullmode">Culling Mode</label><select id="cullmode"><option value="cpu">CPU</option><option value="gpu" selected>GPU</option><option value="auto">Auto</option><option value="disabled">Disabled</option></select></div>
+    <div class="row"><label for="preset">Particle Preset</label><select id="preset"><option>fire</option><option>smoke</option><option>sparks</option><option>magic</option><option>dust</option><option>rain</option></select></div>
+    <div class="row"><label for="objects">Culled Instances</label><select id="objects"><option>1024</option><option selected>4096</option><option>16384</option></select></div>
+    <p class="hint">3 つの GPU 機能を同じ Scene・同じ CommandEncoder で実行します。Particle は Compute 更新 → billboard 描画、Culling は Compute → Indirect Draw、Skinning は Compute → 頂点バッファ差し替え。</p>
+    <h2>Live Status</h2>
+    <dl id="status"></dl>
+    <div id="error"></div>
+  </aside>
+</div>
+<script type="module">
+import * as ME from '../dist/massive-engine.esm.js';
+const $ = id => document.getElementById(id);
+const err = m => { $('error').textContent = String(m && m.message ? m.message : m); console.error(m); };
+const q = (x, y, z) => { const o = [0, 0, 0, 1]; ME.quat.fromEuler(o, x, y, z); return o; };
+
+let engine = null, particles = null, field = null, characters = [], timer = 0, timestamp = false, last = null;
+
+function tube(rings = 12, sides = 8, height = 3) {
+  const positions = [], normals = [], indices = [];
+  for (let i = 0; i < rings; i++) { const y = i / (rings - 1) * height; for (let s = 0; s < sides; s++) { const a = s / sides * Math.PI * 2; positions.push(Math.cos(a) * 0.5, y, Math.sin(a) * 0.5); normals.push(Math.cos(a), 0, Math.sin(a)); } }
+  for (let i = 0; i < rings - 1; i++) for (let s = 0; s < sides; s++) { const a = i * sides + s, b = i * sides + (s + 1) % sides, c = (i + 1) * sides + s, d = (i + 1) * sides + (s + 1) % sides; indices.push(a, c, b, b, c, d); }
+  return new ME.Geometry({ positions, normals, indices });
+}
+async function mkCharacter(index, x, color) {
+  const root = new ME.Bone('root'); let parent = root; const bones = [root];
+  for (let i = 1; i < 4; i++) { const b = new ME.Bone('b' + i); b.setPosition(0, 1, 0); parent.add(b); bones.push(b); parent = b; }
+  const skeleton = new ME.Skeleton(root);
+  const mesh = new ME.Mesh(tube(), new ME.Material({ color }));
+  mesh.setPosition(x, 0, 0);
+  const vc = mesh.geometry.vertexCount, indices = new Uint32Array(vc * 4), weights = new Float32Array(vc * 4);
+  for (let v = 0; v < vc; v++) { const y = mesh.geometry.positions[v * 3 + 1], seg = Math.max(0, Math.min(2, Math.floor(y))), t = Math.max(0, Math.min(1, y - seg)); indices[v * 4] = seg; indices[v * 4 + 1] = seg + 1; weights[v * 4] = 1 - t; weights[v * 4 + 1] = t; }
+  const bind = skeleton.bindMesh(mesh, { indices, weights });
+  const anim = new ME.SkeletalAnimator(skeleton);
+  anim.addClip('idle', { duration: 2, tracks: [
+    { bone: 'root', rotation: [{ time: 0, value: q(0, 0, 0) }, { time: 1, value: q(0, 0, 0.25 + index * 0.05) }, { time: 2, value: q(0, 0, 0) }] },
+    { bone: 'b1', rotation: [{ time: 0, value: q(0, 0, 0) }, { time: 1, value: q(0.35, 0, 0) }, { time: 2, value: q(0, 0, 0) }] },
+    { bone: 'b2', rotation: [{ time: 0, value: q(0, 0, 0) }, { time: 1, value: q(0, 0.4 + index * 0.05, 0) }, { time: 2, value: q(0, 0, 0) }] }
+  ] });
+  anim.play('idle', { loop: true, speed: 0.8 + index * 0.15 });
+  engine.add(root); engine.add(mesh); engine.addAnimator(anim);
+  const skin = await engine.skinning.create({ mesh, skeleton, binding: bind.binding, mode: 'gpu' });
+  return { root, bones, skeleton, mesh, anim, skin, bind };
+}
+function buildField(n) {
+  if (field) { field.dispose(); field = null; }
+  field = new ME.InstancedMesh(ME.Geometry.box(0.45, 0.45, 0.45), new ME.Material({ color: 0x335566 }), { count: n });
+  const s = Math.cbrt(n);
+  for (let i = 0; i < n; i++) field.setPositionAt(i, ((i % s) - s / 2) * 2.4, (Math.floor(i / s) % s - s / 2) * 1.3 + 2.5, (Math.floor(i / (s * s)) - s / 2) * 2.4);
+  engine.add(field);
+}
+
+try {
+  const adapter = navigator.gpu ? await navigator.gpu.requestAdapter() : null;
+  timestamp = !!(adapter && adapter.features && adapter.features.has('timestamp-query'));
+  engine = new ME.Engine({ canvas: $('view'), backend: 'webgpu', background: 0x0b111c, requiredFeatures: timestamp ? ['timestamp-query'] : [] });
+  await engine.initializeAsync();
+  engine.renderer.skinningTiming = timestamp; engine.renderer.cullingTiming = timestamp;
+  engine.addDefaultLights();
+  engine.camera.setPosition(0, 6, 18); engine.camera.lookAt(0, 2, 0);
+  const ground = engine.addPlane({ width: 80, depth: 80, color: 0x1b2a3d }); ground.setPosition(0, -1.6, 0);
+  characters = [];
+  for (let i = 0; i < 3; i++) characters.push(await mkCharacter(i, (i - 1) * 3, [0x66ccff, 0xff8040, 0x88ff88][i]));
+  particles = await engine.particles.create({ maxParticles: 4096, preset: 'fire', emitter: { position: [0, 0.2, 0] } });
+  particles.play();
+  buildField(4096);
+  engine.culling.setMode('gpu'); await engine.culling.ready();
+  $('headline').textContent = 'WebGPU / GPU Compute 稼働中' + (timestamp ? ' / timestamp-query' : '');
+} catch (e) { err('初期化できません: ' + e.message); }
+
+function row(dl, k, v, cls = '') { const d = document.createElement('dt'); d.textContent = k; const dd = document.createElement('dd'); dd.className = cls; dd.textContent = v; dl.append(d, dd); }
+async function refresh() {
+  const dl = $('status'); dl.textContent = '';
+  const st = engine.getStats(), caps = engine.renderer.capabilities, ai = caps.adapterInfo || {};
+  const ps = particles ? await particles.readStats() : null;
+  const cu = field ? await engine.renderer.readInstancedCullingStats(field) : null;
+  let skinMs = 0, skinDispatch = 0, skinBytes = 0;
+  for (const c of characters) { const s = await c.skin.readStats(); if (s.gpuTimeMs) skinMs += s.gpuTimeMs; skinDispatch += s.dispatches; skinBytes += c.skin.bufferBytes; }
+  const particleDispatch = particles ? particles.stats.dispatches : 0;
+  const memory = (particles ? particles.bufferBytes : 0) + skinBytes + (field ? field.capacity * 164 + 244 : 0);
+  last = { active: ps ? ps.active : 0, visible: cu ? cu.visible : 0, skinned: characters.length, particleDispatch, skinDispatch, memory };
+  row(dl, 'Backend', engine.backendName + ' / ' + ([ai.vendor, ai.architecture].filter(Boolean).join(' ') || 'GPU'));
+  row(dl, 'GPU Compute Status', (particles && characters.length && field) ? 'active (Particle + Culling + Skinning)' : 'partial', 'ok');
+  row(dl, 'Particle Count', particles ? `${ps.active} / ${particles.capacity}` : '0');
+  row(dl, 'Visible Objects', cu ? `${cu.visible} / ${field.count}` : 'n/a', cu ? 'ok' : 'warn');
+  row(dl, 'Skinned Mesh Count', String(characters.length));
+  row(dl, 'Dispatch Count', `${particleDispatch} particle / ${skinDispatch} skin / ${st.indirectDraws} indirect`, '');
+  row(dl, 'GPU Times', `${cu && cu.gpuTimeMs !== null ? 'cull ' + cu.gpuTimeMs.toFixed(4) + ' ms' : 'cull n/a'} / ${skinMs ? 'skin ' + skinMs.toFixed(4) + ' ms' : 'skin n/a'}`);
+  row(dl, 'FPS', (st.fps || 0).toFixed(1));
+  row(dl, 'Memory Usage', (memory / 1024 / 1024).toFixed(2) + ' MB (GPU buffers)');
+  row(dl, 'Rendering Time', (st.renderMs || 0).toFixed(2) + ' ms');
+}
+
+$('playpause').onclick = () => {
+  const pause = $('playpause').textContent === 'Pause';
+  for (const c of characters) pause ? c.anim.stop() : c.anim.play('idle', { loop: true, speed: 1 });
+  if (particles) pause ? particles.pause() : particles.play();
+  $('playpause').textContent = pause ? 'Play' : 'Pause';
+};
+$('cullmode').onchange = async () => { try { engine.culling.setMode($('cullmode').value); await engine.culling.ready(); } catch (e) { err(e); } };
+$('preset').onchange = () => { if (particles) { try { particles.updateConfiguration(ME.getParticlePreset($('preset').value)); } catch (e) { err(e); } } };
+$('objects').onchange = () => buildField(Number($('objects').value));
+$('reset').onclick = () => { engine.controls.target.set(0, 2, 0); engine.controls.yaw = 0; engine.controls.pitch = 0.25; engine.controls.distance = 24; engine.controls.update(); if (particles) particles.reset(); };
+
+const safeRefresh = () => refresh().catch(x => { if (!(x && x.code === 'E_DEVICE_LOST')) err(x); });
+engine.addUpdate(dt => { timer += dt; if (timer > 0.5) { timer = 0; safeRefresh(); } });
+safeRefresh();
+
+window.__gpuComputeIntegrationDemo = {
+  engine, get particles() { return particles; }, get field() { return field; }, get characters() { return characters; }, get last() { return last; },
+  frames: async (n = 8, dt = 1 / 60) => {
+    engine.stop();
+    for (let i = 0; i < n; i++) {
+      for (const c of characters) { c.anim.update(dt); c.skin.update(); }
+      if (particles) particles.update(dt);
+      engine.renderOnce();
+    }
+    await refresh();
+    return last;
+  }
+};
+</script>
+</body></html>

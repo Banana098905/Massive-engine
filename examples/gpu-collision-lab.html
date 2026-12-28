@@ -1,0 +1,175 @@
+<!doctype html>
+<html lang="ja"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>MASSIVE ENGINE 3.0 — GPU Collision Detection Lab</title>
+<style>
+  html,body{margin:0;background:#0b111c;color:#dbe6f3;font:14px/1.5 system-ui,sans-serif;height:100%}
+  header{padding:10px 16px;border-bottom:1px solid #1d2b3f;display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap}
+  h1{font-size:15px;margin:0}
+  .wrap{display:flex;gap:12px;padding:12px;height:calc(100vh - 60px);box-sizing:border-box}
+  .stage{position:relative;flex:1;min-width:320px;display:flex;flex-direction:column;gap:8px}
+  canvas#view{flex:1;min-height:240px;background:#0e1522;border-radius:8px;display:block;touch-action:none;width:100%}
+  canvas#map{width:100%;height:180px;background:#0a1320;border:1px solid #1d2b3f;border-radius:8px;display:block}
+  .panel{width:360px;flex:none;background:#101a29;border:1px solid #1d2b3f;border-radius:8px;padding:12px;overflow:auto}
+  .row{display:flex;gap:8px;align-items:center;margin:5px 0}
+  .row label{flex:1;color:#9fb6cc;font-size:12px}
+  select,button{background:#1d3550;border:1px solid #315074;color:#dbe6f3;border-radius:6px;padding:4px 7px}
+  button{cursor:pointer} button:hover{background:#2e6ea6}
+  dl{display:grid;grid-template-columns:auto 1fr;gap:1px 10px;margin:5px 0;font-family:ui-monospace,monospace;font-size:11px}
+  dt{color:#7f9ab5} dd{margin:0;color:#cfe2f5;word-break:break-word}
+  h2{font-size:11px;color:#7f9ab5;text-transform:uppercase;letter-spacing:.08em;margin:12px 0 3px;border-bottom:1px solid #1d2b3f;padding-bottom:3px}
+  #error{color:#ff8a8a;white-space:pre-wrap;font-size:12px}
+  .hint{color:#7f9ab5;font-size:11px;margin:3px 0 0}
+  .ok{color:#66dd88}.warn{color:#ffcc66}.grid2{display:grid;grid-template-columns:1fr 1fr;gap:0 10px}
+</style></head>
+<body>
+<header><h1>MASSIVE ENGINE 3.0 — GPU Collision Detection Lab</h1><span id="headline" class="hint">初期化中…</span></header>
+<div class="wrap">
+  <div class="stage"><canvas id="view"></canvas><canvas id="map" width="700" height="360"></canvas></div>
+  <aside class="panel">
+    <div class="row"><button id="pause">Pause</button><button id="reset">Reset</button><button id="addBox">+ Box</button></div>
+    <div class="row"><label for="mode">CPU / GPU / AUTO</label><select id="mode"><option value="gpu" selected>GPU</option><option value="cpu">CPU</option><option value="auto">AUTO</option></select></div>
+    <div class="row"><label for="bp">Broad Phase</label><select id="bp"><option value="auto" selected>Auto</option><option value="sap">Sweep and Prune</option><option value="hash">Spatial Hash</option><option value="bvh">BVH</option></select></div>
+    <div class="row"><label for="gpubp">GPU Broad Phase</label><input id="gpubp" type="checkbox" checked></div>
+    <div class="row"><label for="gpusolver">GPU Contact Solver</label><input id="gpusolver" type="checkbox" checked></div>
+    <div class="grid2">
+      <div class="row"><label for="showAabb">AABB</label><input id="showAabb" type="checkbox" checked></div>
+      <div class="row"><label for="showContacts">Contacts</label><input id="showContacts" type="checkbox" checked></div>
+      <div class="row"><label for="showHash">Spatial Hash</label><input id="showHash" type="checkbox" checked></div>
+      <div class="row"><label for="showBvh">BVH</label><input id="showBvh" type="checkbox"></div>
+    </div>
+    <div class="row"><label for="count">Body Count</label><select id="count"><option>256</option><option selected>512</option><option>1024</option><option>2048</option></select></div>
+    <p class="hint">GPU Broad Phase は候補ペア生成のみ。Narrow Phase / Solver は CPU（Hybrid）。可視化は CPU 側の最後の結果を使用し、実測値と推定値を分けて表示します。</p>
+    <h2>Statistics</h2>
+    <dl id="status"></dl>
+    <div id="error"></div>
+  </aside>
+</div>
+<script type="module">
+import * as ME from '../dist/massive-engine.esm.js';
+const $ = id => document.getElementById(id);
+const err = m => { $('error').textContent = String(m && m.message ? m.message : m); console.error(m); };
+
+let engine = null, world = null, sphereMesh = null, boxMesh = null, contactMesh = null, paused = false, timer = 0, last = null, count = 512, loopLast = performance.now(), running = true;
+
+function writeBoxes() {
+  if (!boxMesh || !world) return;
+  const s = world.cpuState, u = new Uint32Array(s.buffer), n = world.bodyCount;
+  for (let i = 0; i < n; i++) {
+    const o = i * 48;
+    if (u[o + 30] === 0) { boxMesh.setMatrixAt(i, [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1]); continue; }
+    const minx = s[o + 32], miny = s[o + 33], minz = s[o + 34], maxx = s[o + 36], maxy = s[o + 37], maxz = s[o + 38];
+    const sx = Math.max(0.02, maxx - minx), sy = Math.max(0.02, maxy - miny), sz = Math.max(0.02, maxz - minz);
+    boxMesh.setMatrixAt(i, [sx, 0, 0, 0, 0, sy, 0, 0, 0, 0, sz, 0, (minx + maxx) / 2, (miny + maxy) / 2, (minz + maxz) / 2, 1]);
+  }
+  boxMesh.markInstancesDirty(0, n);
+}
+function writeContacts() {
+  if (!contactMesh || !world) return;
+  const cs = (world.collisionSolver.lastContacts || []).slice(0, contactMesh.capacity);
+  for (let i = 0; i < contactMesh.capacity; i++) {
+    const c = cs[i];
+    if (!c) { contactMesh.setMatrixAt(i, [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1]); continue; }
+    const s = 0.08; contactMesh.setMatrixAt(i, [s, 0, 0, 0, 0, s, 0, 0, 0, 0, s, 0, c.px, c.py, c.pz, 1]);
+  }
+  contactMesh.markInstancesDirty(0, contactMesh.capacity);
+}
+function drawMap() {
+  if (!world) return;
+  const c = $('map'), g = c.getContext('2d'), W = c.width, Hh = c.height;
+  g.clearRect(0, 0, W, Hh);
+  const s = world.cpuState, u = new Uint32Array(s.buffer), n = world.bodyCount, scale = 6, cx = W / 2, cy = Hh / 2;
+  const px = x => cx + x * scale, py = z => cy + z * scale;
+  if ($('showHash').checked) {
+    const cs = 2, cells = new Map();
+    for (let i = 0; i < n; i++) { const o = i * 48; if (u[o + 30] === 0) continue; const k = Math.floor(s[o] / cs) + ',' + Math.floor(s[o + 2] / cs); cells.set(k, (cells.get(k) || 0) + 1); }
+    for (const [k, v] of cells) { const [gx, gz] = k.split(',').map(Number); g.strokeStyle = 'rgba(90,166,232,' + Math.min(0.8, 0.15 + v / 20) + ')'; g.strokeRect(px(gx * cs), py(gz * cs), cs * scale, cs * scale); }
+  }
+  if ($('showBvh').checked) {
+    // 簡易 BVH 可視化（XZ の AABB を深さ 2 まで）
+    const infos = []; for (let i = 0; i < n; i++) { const o = i * 48; if (u[o + 30] === 0) continue; infos.push({ i, min: [s[o + 32], s[o + 33], s[o + 34]], max: [s[o + 36], s[o + 37], s[o + 38]] }); }
+    const draw = (list, depth) => { if (!list.length || depth > 2) return; let mn = [1e9, 1e9, 1e9], mx = [-1e9, -1e9, -1e9]; for (const b of list) for (let k = 0; k < 3; k++) { mn[k] = Math.min(mn[k], b.min[k]); mx[k] = Math.max(mx[k], b.max[k]); } g.strokeStyle = ['rgba(255,204,102,.9)', 'rgba(255,204,102,.6)', 'rgba(255,204,102,.35)'][depth] || 'rgba(255,204,102,.2)'; g.strokeRect(px(mn[0]), py(mn[2]), (mx[0] - mn[0]) * scale, (mx[2] - mn[2]) * scale); if (list.length > 4) { const sorted = list.slice().sort((a, b) => (a.min[0] + a.max[0]) - (b.min[0] + b.max[0])); const mid = sorted.length >> 1; draw(sorted.slice(0, mid), depth + 1); draw(sorted.slice(mid), depth + 1); } };
+    draw(infos, 0);
+  }
+  for (let i = 0; i < n; i++) { const o = i * 48; if (u[o + 30] === 0) continue; g.fillStyle = u[o + 29] === 1 ? '#ff8040' : '#66ccff'; g.beginPath(); g.arc(px(s[o]), py(s[o + 2]), Math.max(1.5, s[o + 3] * scale), 0, Math.PI * 2); g.fill(); }
+  if ($('showContacts').checked) for (const c of (world.collisionSolver.lastContacts || []).slice(0, 2000)) { g.strokeStyle = '#ff4d6d'; g.beginPath(); g.moveTo(px(c.px), py(c.pz)); g.lineTo(px(c.px + c.nx * 0.8), py(c.pz + c.nz * 0.8)); g.stroke(); }
+  if ($('showAabb').checked) for (let i = 0; i < n; i++) { const o = i * 48; if (u[o + 30] === 0) continue; g.strokeStyle = 'rgba(102,221,136,.25)'; g.strokeRect(px(s[o + 32]), py(s[o + 34]), (s[o + 36] - s[o + 32]) * scale, (s[o + 38] - s[o + 34]) * scale); }
+  g.fillStyle = '#7f9ab5'; g.font = '12px ui-monospace,monospace'; g.fillText('XZ view / hash cell 2.0', 10, 18);
+}
+
+async function rebuild(n) {
+  count = n;
+  if (world) { engine.gpuPhysics.destroy(world); world = null; }
+  for (const m of [sphereMesh, boxMesh, contactMesh]) if (m) m.dispose();
+  world = await engine.gpuPhysics.create({ maxBodies: n, mode: $('mode').value, gravity: [0, 0, 0], ground: true, groundY: -2, restitution: 0.2, friction: 0.6, collision: true, solverIterations: 4, gpuCollision: $('gpubp').checked, gpuContacts: $('gpusolver').checked, solverMode: $('gpusolver').checked ? 'gpu' : 'cpu', broadphase: $('bp').value, maxPairs: 1 << 20 });
+  for (let i = 0; i < n; i++) world.addRigidBody({ position: [(i % 16) * 1.0 - 8, 0.5 + Math.floor(i / 16) % 8, (Math.floor(i / 128) % 8) * 1.0 - 4], radius: 0.45, mass: 1, velocity: [((i % 5) - 2) * 0.3, 0, ((i % 7) - 3) * 0.2] });
+  sphereMesh = new ME.InstancedMesh(ME.Geometry.sphere(1, 10, 8), new ME.Material({ color: 0x66ccff }), { count: n, capacity: n });
+  for (let i = 0; i < n; i++) sphereMesh.setColorAt(i, 0.4, 0.7, 1);
+  sphereMesh.frustumCulled = false; engine.add(sphereMesh);
+  world.bindInstanceOutput(sphereMesh); world.captureInitialState();
+  boxMesh = new ME.InstancedMesh(ME.Geometry.box(1, 1, 1), new ME.Material({ color: 0x66dd88, unlit: true, transparent: true, opacity: 0.25 }), { count: n, capacity: n });
+  boxMesh.frustumCulled = false; engine.add(boxMesh);
+  contactMesh = new ME.InstancedMesh(ME.Geometry.sphere(1, 6, 4), new ME.Material({ color: 0xff4d6d, unlit: true }), { count: 512, capacity: 512 });
+  contactMesh.frustumCulled = false; engine.add(contactMesh);
+  $('headline').textContent = `${n} bodies / broad ${$('bp').value} / GPU BP ${$('gpubp').checked ? 'on' : 'off'}`;
+  writeBoxes(); writeContacts(); drawMap();
+}
+
+async function loop() {
+  while (running) {
+    const now = performance.now(), dt = Math.min((now - loopLast) / 1000, 0.1); loopLast = now;
+    if (world && !paused) { try { await world.stepAsync(dt); writeBoxes(); writeContacts(); } catch (e) { if (!(e && e.code === 'E_DEVICE_LOST')) err(e); } }
+    await new Promise(requestAnimationFrame);
+  }
+}
+
+try {
+  engine = new ME.Engine({ canvas: $('view'), backend: 'webgpu', background: 0x0e1522 });
+  await engine.initializeAsync();
+  engine.addDefaultLights(); engine.camera.setPosition(0, 14, 18); engine.camera.lookAt(0, 0, 0);
+  engine.controls.target.set(0, 0, 0); engine.controls.distance = 24; engine.controls.update();
+  await rebuild(count); loop().catch(err);
+} catch (e) { err('初期化できません: ' + e.message); }
+
+function row(dl, k, v, cls = '') { const d = document.createElement('dt'); d.textContent = k; const dd = document.createElement('dd'); dd.className = cls; dd.textContent = v; dl.append(d, dd); }
+async function refresh() {
+  if (!world) return;
+  const st = world.stats, cs = world.collisionSolver.stats, frame = engine.getStats();
+  last = { mode: world.effectiveMode, pairs: cs.pairs, contacts: cs.contacts, broadMs: cs.broadphaseMs, narrowMs: cs.narrowphaseMs, gpuPairs: st.gpuBroadphasePairs || 0, overflow: st.gpuBroadphaseOverflow || 0, tick: world.tick };
+  const dl = $('status'); dl.textContent = '';
+  row(dl, 'Total Bodies', String(world.bodyCount));
+  row(dl, 'Candidate Pairs', String(cs.pairs));
+  row(dl, 'Actual Collision Pairs', String(cs.contacts));
+  row(dl, 'Contact Count', String(cs.contacts));
+  row(dl, 'Broad Phase Time', (cs.broadphaseMs || 0).toFixed(3) + ' ms (measured)');
+  row(dl, 'Narrow Phase Time', (cs.narrowphaseMs || 0).toFixed(3) + ' ms (measured)');
+  row(dl, 'Pair Generation Time', ((cs.broadphaseMs || 0) + (cs.narrowphaseMs || 0)).toFixed(3) + ' ms');
+  row(dl, 'GPU Broad Phase Time', st.broadphaseMs ? st.broadphaseMs.toFixed(3) + ' ms (CPU wall: encode+readback)' : 'n/a（GPU BP off）');
+  row(dl, 'GPU Pairs / Overflow', `${st.gpuBroadphasePairs || 0} / ${st.gpuBroadphaseOverflow || 0}`, (st.gpuBroadphaseOverflow || 0) > 0 ? 'warn' : 'ok');
+  row(dl, 'CPU Processing Time', (st.lastSolveMs || 0).toFixed(3) + ' ms (solver)');
+  row(dl, 'GPU Solver', (st.gpuSolved ? 'YES' : 'no') + ' / ' + (st.gpuSolverContacts || 0) + ' contacts', st.gpuSolved ? 'ok' : 'warn');
+  row(dl, 'Solver Readback', (st.contactReadbackMs || 0).toFixed(3) + ' ms');
+  row(dl, 'Effective Mode', `${world._mode} → ${world.effectiveMode}`, world.effectiveMode === 'gpu' ? 'ok' : 'warn');
+  row(dl, 'FPS', (frame.fps || 0).toFixed(1));
+  drawMap();
+}
+
+$('pause').onclick = () => { paused = !paused; paused ? world.pause() : world.resume(); $('pause').textContent = paused ? 'Resume' : 'Pause'; };
+$('reset').onclick = () => { if (world) { world.resetState(); writeBoxes(); } };
+$('addBox').onclick = () => { try { world.addRigidBody({ shape: 'box', halfExtents: [0.5, 0.5, 0.5], position: [0, 5, 0], mass: 1 }); writeBoxes(); } catch (e) { err(e); } };
+$('mode').onchange = () => world && world.setMode($('mode').value);
+$('bp').onchange = () => { if (world) world.broadphaseMode = $('bp').value; };
+$('gpubp').onchange = () => rebuild(count).catch(err);
+$('gpusolver').onchange = () => rebuild(count).catch(err);
+$('count').onchange = () => rebuild(Number($('count').value)).catch(err);
+for (const id of ['showAabb', 'showContacts', 'showHash', 'showBvh']) $(id).onchange = drawMap;
+engine.addUpdate(dt => { timer += dt; if (timer > 0.5) { timer = 0; refresh().catch(err); } });
+setTimeout(() => refresh().catch(err), 400);
+
+window.__gpuCollisionLab = {
+  engine, get world() { return world; }, get last() { return last; },
+  frames: async (n = 10, dt = 1 / 60) => { for (let i = 0; i < n; i++) { await world.stepAsync(dt); } writeBoxes(); writeContacts(); drawMap(); await refresh(); return last; },
+  setBroadphase: m => { $('bp').value = m; if (world) world.broadphaseMode = m; },
+  pause: () => { paused = true; world.pause(); }, resume: () => { paused = false; world.resume(); }
+};
+</script>
+</body></html>

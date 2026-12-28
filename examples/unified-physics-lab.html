@@ -1,0 +1,114 @@
+<!doctype html>
+<html lang="ja"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>MASSIVE ENGINE 3.0 — Unified Physics Lab</title>
+<style>
+  html,body{margin:0;background:#0b111c;color:#dbe6f3;font:14px/1.5 system-ui,sans-serif;height:100%}
+  header{padding:10px 16px;border-bottom:1px solid #1d2b3f;display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap}
+  h1{font-size:15px;margin:0}
+  .wrap{display:flex;gap:12px;padding:12px;height:calc(100vh - 60px);box-sizing:border-box}
+  .stage{position:relative;flex:1;min-width:320px;background:#0e1522;border-radius:8px;overflow:hidden}
+  canvas#view{width:100%;height:100%;display:block;touch-action:none}
+  .panel{width:340px;flex:none;background:#101a29;border:1px solid #1d2b3f;border-radius:8px;padding:12px;overflow:auto}
+  .row{display:flex;gap:8px;align-items:center;margin:5px 0}
+  .row label{flex:1;color:#9fb6cc;font-size:12px}
+  select,button{background:#1d3550;border:1px solid #315074;color:#dbe6f3;border-radius:6px;padding:4px 7px}
+  button{cursor:pointer} button:hover{background:#2e6ea6}
+  dl{display:grid;grid-template-columns:auto 1fr;gap:1px 10px;margin:5px 0;font-family:ui-monospace,monospace;font-size:11px}
+  dt{color:#7f9ab5} dd{margin:0;color:#cfe2f5;word-break:break-word}
+  h2{font-size:11px;color:#7f9ab5;text-transform:uppercase;letter-spacing:.08em;margin:12px 0 3px;border-bottom:1px solid #1d2b3f;padding-bottom:3px}
+  #error{color:#ff8a8a;white-space:pre-wrap;font-size:12px}
+  .hint{color:#7f9ab5;font-size:11px;margin:3px 0 0}
+  .ok{color:#66dd88}.warn{color:#ffcc66}
+</style></head>
+<body>
+<header><h1>MASSIVE ENGINE 3.0 — Unified Physics Lab</h1><span id="headline" class="hint">初期化中…</span></header>
+<div class="wrap">
+  <div class="stage"><canvas id="view"></canvas></div>
+  <aside class="panel">
+    <div class="row"><button id="pause">Pause</button><button id="reset">Reset</button></div>
+    <div class="row"><label for="mode">Mode</label><select id="mode"><option value="gpu" selected>GPU</option><option value="cpu">CPU</option><option value="auto">AUTO</option></select></div>
+    <div class="row"><label for="en-rigid">Rigid</label><input id="en-rigid" type="checkbox" checked></div>
+    <div class="row"><label for="en-softBody">Soft Body</label><input id="en-softBody" type="checkbox" checked></div>
+    <div class="row"><label for="en-particle">Particle</label><input id="en-particle" type="checkbox" checked></div>
+    <div class="row"><label for="en-fluid">Fluid</label><input id="en-fluid" type="checkbox" checked></div>
+    <p class="hint">P5-A〜F のサブシステムを 1 つの PhysicsSimulation で駆動します。GPU で実行していない処理（Soft Body / Fluid ソルバ等）は effectiveMode で cpu と表示します。</p>
+    <h2>Statistics</h2>
+    <dl id="status"></dl>
+    <div id="error"></div>
+  </aside>
+</div>
+<script type="module">
+import * as ME from '../dist/massive-engine.esm.js';
+const $ = id => document.getElementById(id);
+const err = m => { $('error').textContent = String(m && m.message ? m.message : m); console.error(m); };
+let engine = null, sim = null, rigid = null, soft = null, fluid = null, part = null, fluidIM = null, paused = false, timer = 0, last = null;
+
+try {
+  engine = new ME.Engine({ canvas: $('view'), backend: 'webgpu', background: 0x0e1522 });
+  await engine.initializeAsync();
+  engine.addDefaultLights(); engine.camera.setPosition(9, 6, 13); engine.camera.lookAt(0, 2, 0);
+  engine.controls.target.set(0, 2, 0); engine.controls.distance = 16; engine.controls.update();
+  const ground = engine.addPlane({ width: 30, depth: 30, color: 0x1b2a3d }); ground.setPosition(0, -2, 0);
+  sim = engine.physicsSimulation;
+  // Rigid
+  rigid = await engine.gpuPhysics.create({ maxBodies: 128, mode: 'gpu', autoGpuThreshold: 1, ground: true, groundY: -1.6, collision: true, restitution: 0.2 });
+  for (let i = 0; i < 128; i++) rigid.addRigidBody({ position: [(i % 8) * 1.0 - 4, 2 + Math.floor(i / 8) * 0.8, (Math.floor(i / 64) - 1) * 2], radius: 0.35, mass: 1 });
+  const rim = new ME.InstancedMesh(ME.Geometry.sphere(1, 10, 8), new ME.Material({ color: 0x66ccff }), { count: 128 });
+  for (let i = 0; i < 128; i++) rim.setColorAt(i, 0.4, 0.7, 1);
+  rim.frustumCulled = false; engine.add(rim); rigid.bindInstanceOutput(rim); rigid.captureInitialState();
+  // Soft Body（布）
+  const cloth = ME.Geometry.plane(2.4, 2.4, 12, 12);
+  soft = engine.softBodies.create({ geometry: cloth, iterations: 6, substeps: 2, gravity: [0, -9.81, 0] });
+  soft.pin([0, 12]);
+  soft.addCollider({ type: 'plane', y: -2 });
+  const clothMesh = new ME.Mesh(cloth, new ME.Material({ color: 0x88ff88, transparent: true, opacity: 0.85 })); clothMesh.setPosition(3, 4, 0); engine.add(clothMesh);
+  // Fluid
+  fluid = engine.fluids.create({ maxParticles: 512, smoothingRadius: 0.5, substeps: 1 });
+  fluid.addBoundary({ type: 'box', min: [-2, -2, -2], max: [2, 2, 2] });
+  for (let i = 0; i < 300; i++) fluid.addParticle({ position: [(i % 8) * 0.35 - 1.4, -1 + Math.floor(i / 8) % 8 * 0.35, Math.floor(i / 64) * 0.35 - 0.7] });
+  fluidIM = new ME.InstancedMesh(ME.Geometry.sphere(1, 8, 6), new ME.Material({ color: 0xffcc66 }), { count: 512, capacity: 512 });
+  fluidIM.frustumCulled = false; engine.add(fluidIM);
+  // Particle
+  part = await engine.particles.create({ maxParticles: 1024, preset: 'fire', emitter: { position: [-3, 1, 0] } });
+  if (part._unsubscribe) part._unsubscribe(); // Engine 自動更新から外し、Simulation で駆動
+  part.play();
+  sim.attach('rigid', rigid); sim.attach('softBody', soft); sim.attach('particle', part); sim.attach('fluid', fluid);
+  sim.setMode('gpu');
+  $('headline').textContent = 'WebGPU / Unified Physics Simulation';
+} catch (e) { err('初期化できません: ' + e.message); }
+
+function row(dl, k, v, cls = '') { const d = document.createElement('dt'); d.textContent = k; const dd = document.createElement('dd'); dd.className = cls; dd.textContent = v; dl.append(d, dd); }
+function refresh() {
+  if (!sim) return;
+  const st = sim.stats(); last = st;
+  const dl = $('status'); dl.textContent = '';
+  row(dl, 'Active Bodies (Rigid)', String(st.activeBodies));
+  row(dl, 'Soft Body Nodes', String(st.softBodyNodes));
+  row(dl, 'Particle Count', String(st.particleCount));
+  row(dl, 'Fluid Particle Count', String(st.fluidParticleCount));
+  row(dl, 'Collision Pairs / Contacts', st.collisionPairs + ' / ' + st.contactCount);
+  row(dl, 'Backend (Rigid)', st.backends.systems.rigid.effective, st.backends.systems.rigid.effective === 'gpu' ? 'ok' : 'warn');
+  row(dl, 'Backend (Particle)', st.backends.systems.particle.effective, st.backends.systems.particle.effective === 'gpu' ? 'ok' : 'warn');
+  row(dl, 'Backend (Soft / Fluid)', st.backends.systems.softBody.effective + ' / ' + st.backends.systems.fluid.effective + '（GPU ソルバ未実装）', 'warn');
+  row(dl, 'Simulation Time', st.simulationTime.toFixed(2) + ' s / tick ' + st.tick);
+  row(dl, 'Physics Pipeline Time', st.pipelineMs.toFixed(3) + ' ms');
+  row(dl, 'GPU Memory', (st.resources.totalBytes / 1024).toFixed(1) + ' KB (registered buffers)');
+  row(dl, 'CPU Memory (JS state)', ((soft?.memoryBytes || 0) + (fluid?.memoryBytes || 0)) + ' bytes (Soft + Fluid arrays)');
+  row(dl, 'Frame Time', (engine.getStats().frameMs || 0).toFixed(2) + ' ms');
+}
+$('pause').onclick = () => { paused = !paused; paused ? sim.scheduler.pause() : sim.scheduler.resume(); $('pause').textContent = paused ? 'Resume' : 'Pause'; };
+$('reset').onclick = () => { if (rigid) rigid.resetState(); if (sim) sim.scheduler.reset(); };
+$('mode').onchange = () => { try { sim.setMode($('mode').value); } catch (e) { err(e); } };
+for (const k of ['rigid', 'softBody', 'particle', 'fluid']) $('en-' + k).onchange = () => { sim.setEnabled(k, $('en-' + k).checked); };
+engine.addUpdate(dt => {
+  try { if (!paused && sim) { sim.step(Math.min(dt, 0.05)); if (soft) soft.syncGeometry(); if (fluid) fluid.syncInstances(fluidIM); } } catch (e) { err(e); }
+  timer += dt; if (timer > 0.5) { timer = 0; refresh(); }
+});
+setTimeout(() => refresh(), 500);
+window.__unifiedLab = {
+  engine, get sim() { return sim; }, get systems() { return { rigid, soft, fluid, part }; }, get last() { return last; },
+  frames: (n = 10, dt = 1 / 60) => { for (let i = 0; i < n; i++) { sim.step(dt); if (soft) soft.syncGeometry(); if (fluid) fluid.syncInstances(fluidIM); } refresh(); return last; },
+  setEnabled: (k, v) => { $('en-' + k).checked = !!v; sim.setEnabled(k, !!v); }, setMode: m => { $('mode').value = m; sim.setMode(m); }
+};
+</script>
+</body></html>

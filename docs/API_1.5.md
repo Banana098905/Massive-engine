@@ -1,3 +1,5 @@
+> **歴史的記録。現在の状態は FEATURE_MATRIX.md を参照。**（この文書は作成時点の内容で、その後更新されていません）
+
 # API 仕様（1.5 で追加・変更されたもの）
 
 1.4.0 の API はすべてそのまま使えます（互換性は [MIGRATION.md](MIGRATION.md)）。ここには **1.5 で増えたものだけ**を載せます。既存 API は [API.md](API.md) / [GAME_API.md](GAME_API.md) / [STREAMING_API.md](STREAMING_API.md) / [RIGID_BODY.md](RIGID_BODY.md)。

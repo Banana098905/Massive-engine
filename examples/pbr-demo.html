@@ -1,0 +1,79 @@
+<!doctype html>
+<html lang="ja"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>MASSIVE ENGINE 3.0 — PBR / 法線マップ比較デモ</title>
+<style>
+  html,body{margin:0;background:#0b0f18;color:#dbe6f3;font:14px/1.5 system-ui,sans-serif;height:100%;overflow:hidden}
+  canvas{width:100vw;height:100vh;display:block}
+  .panel{position:fixed;top:12px;left:12px;background:rgba(14,21,34,.92);border:1px solid #1d2b3f;border-radius:8px;padding:12px;width:280px;backdrop-filter:blur(4px)}
+  h1{font-size:14px;margin:0 0 8px}
+  .row{display:flex;gap:8px;align-items:center;margin:6px 0}
+  .row label{flex:1;color:#9fb6cc;font-size:12px}
+  input[type=range]{flex:1.2;accent-color:#5aa6e8}
+  .val{width:48px;text-align:right;font-family:ui-monospace,monospace;font-size:12px;color:#cfe2f5}
+  .hint{color:#7f9ab5;font-size:11px;margin:8px 0 0}
+  .legend{position:fixed;bottom:10px;left:12px;color:#7f9ab5;font-size:12px}
+</style></head>
+<body>
+<canvas id="view"></canvas>
+<div class="panel">
+  <h1>PBR / 法線マップ比較</h1>
+  <div class="row"><label for="metallic">metallic</label><input id="metallic" type="range" min="0" max="1" step="0.01" value="0.85"><span class="val" id="metallicV">0.85</span></div>
+  <div class="row"><label for="roughness">roughness</label><input id="roughness" type="range" min="0.04" max="1" step="0.01" value="0.25"><span class="val" id="roughnessV">0.25</span></div>
+  <div class="row"><label for="normal">法線マップ</label><input id="normal" type="checkbox" checked></div>
+  <div class="row"><label for="pbr">右の球を PBR にする</label><input id="pbr" type="checkbox" checked></div>
+  <div class="row"><label for="bloom">Bloom + トーンマップ</label><input id="bloom" type="checkbox" checked></div>
+  <div class="row"><label for="env">IBL 環境マップ</label><input id="env" type="checkbox" checked></div>
+  <p class="hint">左 = Blinn-Phong（互換モード）、右 = PBR。床は法線マップ付き。すべて手続き生成で外部アセットなし。</p>
+</div>
+<div class="legend">ドラッグで回転・ホイールでズーム</div>
+<script src="../massive-engine.js"></script>
+<script>
+const { create, Geometry, Mesh, Material, Texture, EnvironmentMap, PostProcessPipeline } = MassiveEngine;
+const canvas = document.getElementById('view');
+const engine = create({ canvas, background: 0x0b0f18, hdr: true, controls: true });
+engine.addDefaultLights();
+engine.addPlane({ width: 16, depth: 16, color: 0x2a2f3a });
+
+// 手続き法線マップ（外部画像なし）
+const S = 128, nd = new Uint8Array(S * S * 4);
+for (let y = 0; y < S; y++) for (let x = 0; x < S; x++) {
+  const nx = Math.sin(x / S * Math.PI * 8) * 0.7, ny = Math.cos(y / S * Math.PI * 8) * 0.7, l = Math.hypot(nx, ny, 1), i = (y * S + x) * 4;
+  nd[i] = (nx / l * 0.5 + 0.5) * 255; nd[i + 1] = (ny / l * 0.5 + 0.5) * 255; nd[i + 2] = (1 / l * 0.5 + 0.5) * 255; nd[i + 3] = 255;
+}
+const normalTex = new Texture({ data: nd, width: S, height: S }, { minFilter: 'mipmap', wrapS: 'repeat', wrapT: 'repeat' });
+
+// 床: 接線付き
+const floorGeo = Geometry.plane(16, 16, 8, 8); floorGeo.computeTangents();
+const floorMat = new Material({ color: 0x9aa4b5, normalMap: normalTex, normalScale: 1.6 });
+const floor = new Mesh(floorGeo, floorMat); floor.setPosition(0, 0, 0); engine.add(floor);
+
+const sphereGeo = Geometry.sphere(1, 48, 32);
+const blinnMat = new Material({ color: 0xff8855, shininess: 32 });
+const pbrMat = new Material({ color: 0xff8855, pbr: true, metallic: 0.85, roughness: 0.25 });
+const left = new Mesh(sphereGeo, blinnMat); left.setPosition(-2.2, 1.2, 0); engine.add(left);
+const right = new Mesh(sphereGeo, pbrMat); right.setPosition(2.2, 1.2, 0); engine.add(right);
+const metal = new Mesh(sphereGeo, new Material({ color: 0x88bbff, pbr: true, metallic: 1, roughness: 0.08 })); metal.setPosition(0, 1.2, -2.6); engine.add(metal);
+
+// 合成 HDR 環境
+const w = 64, h = 32, hdr = new Float32Array(w * h * 3);
+for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+  const v = 1 - (y + 0.5) / h, o = (y * w + x) * 3, sky = Math.max(0, v), hor = Math.exp(-Math.pow((v - 0.05) * 8, 2));
+  hdr[o] = 0.4 * sky + 3 * hor; hdr[o + 1] = 0.6 * sky + 1.5 * hor; hdr[o + 2] = 1.2 * sky + 0.4 * hor;
+}
+const env = new EnvironmentMap({ width: w, height: h, data: hdr }, { intensity: 0.8 });
+
+engine.camera.setPosition(0, 4, 9); engine.camera.lookAt(0, 1, 0);
+engine.postProcessing.setEffect('toneMapping', { enabled: true, mode: 'aces', exposure: 1.1 });
+engine.postProcessing.setEffect('bloom', { enabled: true, threshold: 0.85, intensity: 0.5, iterations: 3 });
+engine.setEnvironment(env);
+
+const $ = id => document.getElementById(id);
+$('metallic').oninput = e => { pbrMat.metallic = +e.target.value; $('metallicV').textContent = e.target.value; };
+$('roughness').oninput = e => { pbrMat.roughness = +e.target.value; $('roughnessV').textContent = e.target.value; };
+$('normal').onchange = e => { floorMat.normalMap = e.target.checked ? normalTex : null; };
+$('pbr').onchange = e => { pbrMat.pbr = e.target.checked; };
+$('bloom').onchange = e => { engine.postProcessing.setEffect('toneMapping', { enabled: e.target.checked }); engine.postProcessing.setEffect('bloom', { enabled: e.target.checked }); };
+$('env').onchange = e => { engine.setEnvironment(e.target.checked ? env : null); };
+engine.start();
+</script>
+</body></html>

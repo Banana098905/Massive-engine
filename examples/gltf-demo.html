@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="ja"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>MASSIVE ENGINE 3.0 — glTF テクスチャ / アニメーションデモ</title>
+<style>
+  html,body{margin:0;background:#0b0f18;color:#dbe6f3;font:14px/1.5 system-ui,sans-serif;height:100%;overflow:hidden}
+  canvas{width:100vw;height:100vh;display:block}
+  .panel{position:fixed;top:12px;left:12px;background:rgba(14,21,34,.92);border:1px solid #1d2b3f;border-radius:8px;padding:12px;width:300px}
+  h1{font-size:14px;margin:0 0 8px}
+  button{background:#1d3550;border:1px solid #315074;color:#dbe6f3;border-radius:6px;padding:5px 10px;cursor:pointer;margin-right:6px}
+  button:hover{background:#2e6ea6}
+  .hint{color:#7f9ab5;font-size:11px;margin:8px 0 0}
+  #status{font-family:ui-monospace,monospace;font-size:11px;color:#9fb6cc;white-space:pre-wrap;margin-top:8px}
+</style></head>
+<body>
+<canvas id="view"></canvas>
+<div class="panel">
+  <h1>glTF: テクスチャ + ノードアニメーション</h1>
+  <button id="pause">Pause</button><button id="resume">Play</button>
+  <p class="hint">BoxTextured（テクスチャ）/ BoxAnimated（TRS アニメーション）。モデルは Khronos glTF-Sample-Models（<code>examples/assets/gltf/README.md</code> にライセンス）。</p>
+  <div id="status">読み込み中…</div>
+</div>
+<script src="../massive-engine.js"></script>
+<script>
+(async () => {
+  const { create, Geometry, Mesh, Material, Texture, Group, parseGLB, parseGLTF, gltfMaterialToOptions, GLTFAnimationPlayer, decomposeNodeMatrix } = MassiveEngine;
+  const engine = create({ canvas: document.getElementById('view'), background: 0x0b0f18, controls: true });
+  engine.addDefaultLights();
+  engine.addPlane({ width: 20, depth: 20, color: 0x2a2f3a });
+  engine.camera.setPosition(0, 4.5, 11); engine.camera.lookAt(0, 1, 0);
+  const status = document.getElementById('status');
+  const load = async (url, opts = {}) => {
+    const raw = new Uint8Array(await (await fetch(url)).arrayBuffer());
+    const { json, bin } = parseGLB(raw);
+    const doc = parseGLTF(json, bin, opts);
+    const bitmaps = await Promise.all(doc.images.map(im => im.bytes ? createImageBitmap(new Blob([im.bytes], { type: im.mimeType || 'image/png' })) : null));
+    const textures = doc.textures.map(t => (t.source !== null && bitmaps[t.source]) ? new Texture(bitmaps[t.source], t.options) : null);
+    return { doc, textures };
+  };
+  const makeMesh = (doc, textures, prim) => {
+    const opts = prim.material === null ? {} : gltfMaterialToOptions(doc.materials[prim.material], { pbr: true, textureResolver: i => textures[i] || null });
+    if (opts.pbr) { opts.metallic = Math.min(opts.metallic, 0.2); opts.roughness = Math.max(opts.roughness, 0.45); } // metallicRoughness テクスチャは未接続のため補正
+    return new Mesh(new Geometry(prim.geometry), new Material(opts));
+  };
+  // --- BoxTextured（静的・ワールド変換済み）---
+  const box = await load('./assets/gltf/BoxTextured.glb');
+  for (const m of box.doc.meshes) for (const prim of m.primitives) { const mesh = makeMesh(box.doc, box.textures, prim); mesh.setPosition(-3.2, 1.2, 0); engine.add(mesh); }
+  // --- BoxAnimated（ノード階層 + TRS アニメーション）---
+  const anim = await load('./assets/gltf/BoxAnimated.glb', { applyTransforms: false });
+  const groups = new Map(), container = new Group('box-animated'); container.setPosition(2.4, 0, 0); engine.add(container);
+  for (const nd of anim.doc.nodes) {
+    const g = new Group(nd.name || ('node-' + nd.index)), t = decomposeNodeMatrix(nd.localMatrix);
+    g.setPosition(...t.position); g.setQuaternion(...t.rotation); g.setScale(...t.scale);
+    groups.set(nd.index, g);
+  }
+  for (const nd of anim.doc.nodes) if (nd.parent !== null) groups.get(nd.parent).add(groups.get(nd.index)); else container.add(groups.get(nd.index));
+  for (const m of anim.doc.meshes) for (const prim of m.primitives) groups.get(m.node).add(makeMesh(anim.doc, anim.textures, prim));
+  const player = new GLTFAnimationPlayer(anim.doc, { resolveNode: idx => groups.get(idx) || null });
+  const animName = player.animations[0]; player.play(animName);
+  engine.addUpdate(dt => player.update(dt));
+  status.textContent = `BoxTextured: 画像 ${box.doc.images.length} / テクスチャ ${box.textures.length}\nBoxAnimated: clip "${animName}" / tracks ${anim.doc.animationClips[0].tracks.length} / nodes ${anim.doc.nodes.length}\nwarnings: ${[...box.doc.warnings, ...anim.doc.warnings].join('; ') || 'なし'}`;
+  const pause = () => { player.pause(); engine.stop(); };
+  document.getElementById('pause').onclick = pause;
+  document.getElementById('resume').onclick = () => { player.resume(); engine.start(); };
+  window.__demo = {
+    ready: true, player, animName, pause, engine,
+    setTime(t) { const wasPaused = player.paused; player.resume(); player.stop(); player.play(animName); player.update(t); if (wasPaused) player.pause(); },
+    get time() { return player.time; }
+  };
+  engine.start();
+})().catch(err => { console.error(err); document.getElementById('status').textContent = 'エラー: ' + err.message; window.__demo = { ready: false, error: String(err) }; });
+</script>
+</body></html>

@@ -1,0 +1,37 @@
+<!doctype html><html lang="ja"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>雨の実験 — MASSIVE ENGINE 実験場</title><style>html,body{margin:0;height:100%;background:#0b1220;color:#e8f0f8;font:14px system-ui}canvas{width:100vw;height:100vh;display:block}
+.panel{position:fixed;top:12px;left:12px;background:rgba(14,21,34,.92);border:1px solid #1d2b3f;border-radius:10px;padding:12px;width:270px}
+.panel h1{font-size:15px;margin:0 0 8px}.row{display:flex;gap:8px;align-items:center;margin:6px 0}
+.row label{flex:1;color:#9fb6cc;font-size:12px}input[type=range]{flex:1.2;accent-color:#5aa6e8}
+.val{width:44px;text-align:right;font-family:ui-monospace,monospace;font-size:12px}
+a{color:#8fc3ff;font-size:12px}</style></head><body>
+<canvas id="view"></canvas>
+<div class="panel"><h1>雨（実験中）</h1>
+<div class="row"><label>雨量 rate</label><input id="rate" type="range" min="0" max="1" step="0.01" value="0.85"><span class="val" id="rateV">0.85</span></div>
+<div class="row"><label>風の強さ</label><input id="wind" type="range" min="0" max="12" step="0.1" value="2.5"><span class="val" id="windV">2.5</span></div>
+<div class="row"><label>筋の長さ</label><input id="len" type="range" min="0.1" max="2" step="0.05" value="0.6"><span class="val" id="lenV">0.6</span></div>
+<div class="row"><label>水たまり</label><input id="puddle" type="range" min="0" max="1" step="0.01" value="0.45"><span class="val" id="puddleV">0.45</span></div>
+<p style="color:#7f9ab5;font-size:11px;margin:8px 0">雨筋・跳ね・水たまり・濡れを見る枠。ドラッグで回転。</p>
+<a href="../index.html">実験場トップへ戻る</a></div>
+<script type="module">
+import * as ME from '../src/index.js';
+const engine = new ME.Engine({ canvas: document.getElementById('view'), controls: true, background: '#8fa5b5', antialias: true, shadows: true });
+const scene = engine.scene;
+scene.add(new ME.AmbientLight(0xffffff, 0.65));
+scene.add(new ME.DirectionalLight(0xdfe8f0, 0.9, { direction: [-0.4,-1,-0.3], castShadow: true }));
+const ground = new ME.Mesh(ME.Geometry.box(60,0.4,60), new ME.Material({ color:'#4c5a52', pbr:true, roughness:0.9 }));
+ground.setPosition(0,-0.2,0); scene.add(ground);
+for (let i=0;i<8;i++){ const b=new ME.Mesh(ME.Geometry.box(2.4,2+(i%3)*1.4,2.4), new ME.Material({ color:['#c8ccd4','#a8b8c4','#d9c9a8'][i%3] }));
+  b.setPosition(-14+i*4, 1+(i%3)*0.7, -10-(i%2)*4); scene.add(b); }
+const lamp = new ME.Mesh(ME.Geometry.sphere(0.35,24,16), new ME.Material({ color:'#ffe9a8', emissive:'#ffca55', emissiveIntensity:1.6 }));
+lamp.setPosition(3,3.2,2); scene.add(lamp);
+const rain = new ME.RainSystem(scene, { enabled:true, rate:0.85, speed:16, streakLength:0.6, windDirection:20, windStrength:2.5, splash:0.7, puddleCoverage:0.45, wetnessTarget:0.85, quality:'medium' });
+engine.camera.setPosition(10,6,18); engine.camera.lookAt(0,2,-6);
+const $=id=>document.getElementById(id);
+const bind=(id,key,vid)=>{ $(id).oninput=e=>{ const v=+e.target.value; if(rain.options) rain.options[key]=v; rain[key]=v; if(rain.setOptions) rain.setOptions({[key]:v}); $(vid).textContent=e.target.value; }; };
+bind('rate','rate','rateV'); bind('wind','windStrength','windV'); bind('len','streakLength','lenV'); bind('puddle','puddleCoverage','puddleV');
+let last=performance.now();
+function tick(now){ const dt=Math.min(0.05,(now-last)/1000); last=now; rain.update(dt, engine.camera); requestAnimationFrame(tick); }
+requestAnimationFrame(tick);
+engine.start();
+</script></body></html>
