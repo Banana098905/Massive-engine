@@ -159,7 +159,7 @@ export class StreamingWorld extends Emitter {
   /* ---------------- 毎フレーム ---------------- */
   /**
    * 1 フレームぶんの処理（同じ Game フレームで 2 回呼んでも 2 回目は何もしない）。
-   * @param {{budgetMs?:number, dt?:number, force?:boolean}} [o] budgetMs を Infinity にすると予算なし（ロード画面・テスト用）。dt は休眠ロジック等に渡す経過秒（省略時は Game の dt）
+   * @param {{budgetMs:(number|undefined), dt:(number|undefined), force:(boolean|undefined)}} [o] budgetMs を Infinity にすると予算なし（ロード画面・テスト用）。dt は休眠ロジック等に渡す経過秒（省略時は Game の dt）
    */
   update(o = {}) {
     if (this.disposed) return this; const gf = this.game ? this.game.frame : -1; if (gf >= 0 && gf === this._lastGameFrame && o.force !== true && o.budgetMs === undefined) return this; this._lastGameFrame = gf;

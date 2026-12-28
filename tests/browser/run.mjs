@@ -421,6 +421,10 @@ for (const url of ['/index.html', '/examples/basic-scene.html', '/examples/physi
 
 const pass = results.filter(r => r.ok).length, fail = results.length - pass;
 const ua = page ? await page.evaluate(() => navigator.userAgent) : '';
-writeFileSync(path.join(ROOT, 'tests/browser/report.json'), JSON.stringify({ when: new Date().toISOString(), userAgent: ua, renderer: 'SwiftShader(ソフトウェアGL)想定: --use-angle=swiftshader', pass, fail, results }, null, 2));
-console.log(`\n結果: ${pass} PASS / ${fail} FAIL （tests/browser/report.json に保存）`);
+// 出力先: --out 指定 > --only（部分実行）は report-partial.json > 既定 report.json。
+// 部分実行でフルスイートの記録を上書きしない（P1 で report.json が 0/1 に上書きされた再発防止）。
+const outIdx = process.argv.indexOf('--out');
+const outRel = outIdx >= 0 ? process.argv[outIdx + 1] : only ? 'tests/browser/report-partial.json' : 'tests/browser/report.json';
+writeFileSync(path.join(ROOT, outRel), JSON.stringify({ when: new Date().toISOString(), userAgent: ua, renderer: 'SwiftShader(ソフトウェアGL)想定: --use-angle=swiftshader', partial: !!only, pass, fail, results }, null, 2));
+console.log(`\n結果: ${pass} PASS / ${fail} FAIL （${outRel} に保存）`);
 await browser.close(); server.close(); process.exit(fail ? 1 : 0);

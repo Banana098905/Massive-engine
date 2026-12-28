@@ -1,0 +1,76 @@
+{
+  "when": "2026-12-10T09:19:20.741Z",
+  "suite": "P3-B GPU Particle real-browser E2E",
+  "adapterMode": "metal",
+  "note": "Chromium + Metal（Apple Silicon 実 GPU）。機能確認であり性能測定ではない。",
+  "pass": 11,
+  "fail": 0,
+  "results": [
+    {
+      "name": "Particle: 実 GPU で生成・既定値・プリセット・上限",
+      "ok": true,
+      "ms": 1295,
+      "detail": "{\"capacity\":128,\"presets\":[\"fire\",\"smoke\",\"sparks\",\"magic\",\"dust\",\"rain\"],\"maxByStorage\":1677721}"
+    },
+    {
+      "name": "Particle: GPU の Spawn が JS ミラー（同じ PCG）と一致する",
+      "ok": true,
+      "ms": 1002,
+      "detail": "{\"gpuPos\":[0.0773,0.4437,-0.4221],\"jsPos\":[0.0776,0.4424,-0.4226],\"active\":1}"
+    },
+    {
+      "name": "Particle: Position / Velocity / Lifetime 更新（GPU Compute）",
+      "ok": true,
+      "ms": 737,
+      "detail": "{\"posX\":1,\"posY\":-0.5,\"velY\":-1}"
+    },
+    {
+      "name": "Particle: リサイクル（容量上限・emitted 増加・active <= capacity）",
+      "ok": true,
+      "ms": 810,
+      "detail": "{\"active\":32,\"emitted\":94,\"recycledEmitted\":893}"
+    },
+    {
+      "name": "Particle: 同じ Seed・同じ入力で決定的",
+      "ok": true,
+      "ms": 1227,
+      "detail": "{\"active\":64,\"comparedFloats\":1280,\"diff\":0}"
+    },
+    {
+      "name": "Particle: GPU 描画（CPU readback なしで画面に出る）",
+      "ok": true,
+      "ms": 687,
+      "detail": "{\"nonBgPixels\":1908,\"active\":266,\"drawCalls\":1}"
+    },
+    {
+      "name": "Particle: 6 プリセットがすべて生成・更新・描画できる",
+      "ok": true,
+      "ms": 490,
+      "detail": "{\"fire\":31,\"smoke\":12,\"sparks\":42,\"magic\":25,\"dust\":7,\"rain\":80}"
+    },
+    {
+      "name": "Particle: WebGL2 では E_BACKEND_UNSUPPORTED",
+      "ok": true,
+      "ms": 472,
+      "detail": "{\"code\":\"E_BACKEND_UNSUPPORTED\"}"
+    },
+    {
+      "name": "Particle: リソース破棄・Registry クリーンアップ",
+      "ok": true,
+      "ms": 1287,
+      "detail": "{\"resources\":0}"
+    },
+    {
+      "name": "Particle: Device Lost で update / readback が E_DEVICE_LOST",
+      "ok": true,
+      "ms": 785,
+      "detail": "{\"update\":\"E_DEVICE_LOST\",\"read\":\"E_DEVICE_LOST\"}"
+    },
+    {
+      "name": "デモ gpu-particle-demo.html（UI 操作 → GPU 計算 → 描画）",
+      "ok": true,
+      "ms": 1141,
+      "detail": "{\"active\":89,\"preset\":\"sparks\",\"capacity\":4096,\"bufferKB\":320.3,\"dispatches\":16,\"backend\":\"webgpu\"}"
+    }
+  ]
+}

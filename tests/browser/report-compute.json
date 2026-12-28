@@ -1,0 +1,64 @@
+{
+  "when": "2026-12-10T09:19:08.135Z",
+  "suite": "P3-A Compute Core real-browser E2E",
+  "adapterMode": "metal",
+  "note": "Chromium + --enable-unsafe-webgpu + Metal (Apple Silicon 実 GPU)。機能確認であり性能測定ではない。",
+  "pass": 9,
+  "fail": 0,
+  "results": [
+    {
+      "name": "Compute: Adapter 情報・compute 対応・workgroup 上限",
+      "ok": true,
+      "ms": 1353,
+      "detail": "{\"adapter\":\"apple/metal-3\",\"maxWorkgroup\":[256,256,64],\"maxInvocations\":256,\"maxStorageBinding\":134217728}"
+    },
+    {
+      "name": "Compute: u32 StorageBuffer を GPU で計算し Readback が一致する",
+      "ok": true,
+      "ms": 541,
+      "detail": "{\"first4\":[7,8,11,16]}"
+    },
+    {
+      "name": "Compute: 2 パス dispatch（f32）と途中/最終 Readback",
+      "ok": true,
+      "ms": 959,
+      "detail": "{\"mid0\":-7,\"out0\":-3.5,\"out255\":283.375}"
+    },
+    {
+      "name": "Compute: Buffer Resize / Copy / Readback",
+      "ok": true,
+      "ms": 1119,
+      "detail": "{\"afterCopy\":[1,2,3,4,5,6,7,8]}"
+    },
+    {
+      "name": "Compute: 不正 WGSL / 不正 entryPoint はエラーになる",
+      "ok": true,
+      "ms": 1097,
+      "detail": "{\"bad\":\"E_WGSL\",\"noEntry\":\"E_COMPUTE_PIPELINE\"}"
+    },
+    {
+      "name": "Compute: BindGroup / Dispatch の入力検証",
+      "ok": true,
+      "ms": 1009,
+      "detail": "{\"duplicate\":\"E_COMPUTE_BIND_GROUP\",\"alignment\":\"E_COMPUTE_BIND_GROUP\",\"range\":\"E_BUFFER_LIMIT\",\"group\":\"E_COMPUTE_BIND_GROUP\",\"zero\":\"RangeError\",\"foreignBg\":\"E_COMPUTE_DISPATCH\"}"
+    },
+    {
+      "name": "Compute: WebGL2 では E_BACKEND_UNSUPPORTED（偽装しない）",
+      "ok": true,
+      "ms": 627,
+      "detail": "{\"pipeline\":\"E_BACKEND_UNSUPPORTED\",\"storage\":\"E_BACKEND_UNSUPPORTED\",\"dispatch\":\"E_BACKEND_UNSUPPORTED\"}"
+    },
+    {
+      "name": "Compute: Device Lost で dispatch / readback が E_DEVICE_LOST",
+      "ok": true,
+      "ms": 544,
+      "detail": "{\"dispatch\":\"E_DEVICE_LOST\",\"read\":\"E_DEVICE_LOST\"}"
+    },
+    {
+      "name": "デモ compute-core-demo.html（GPU 計算 → Readback → 表示）",
+      "ok": true,
+      "ms": 1530,
+      "detail": "{\"mismatches\":0,\"maxErr\":2.384185791015625e-7,\"first\":[0.7835482954978943,0.8024281859397888,0.6333777904510498],\"inputFirst\":[-2.8775839805603027,-2.9007129669189453,0.25893476605415344],\"changed\":true,\"adapter\":{\"vendor\":\"apple\",\"architecture\":\"metal-3\",\"device\":\"\",\"description\":\"\"},\"workgroup\":[64,1,1],\"status\":\"完了: GPU 計算結果を readback しました\"}"
+    }
+  ]
+}

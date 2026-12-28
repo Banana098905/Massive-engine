@@ -1,0 +1,44 @@
+{
+  "when": "2026-12-23T09:33:47.780Z",
+  "suite": "P3 Rendering Quality",
+  "adapterMode": "swiftshader",
+  "note": "Chromium + SwiftShader（WebGL2 ソフトウェア描画）。実 GPU の結果ではない。",
+  "env": {
+    "platform": "darwin",
+    "arch": "arm64",
+    "node": "v24.21.0"
+  },
+  "pass": 4,
+  "fail": 0,
+  "partial": false,
+  "results": [
+    {
+      "name": "P3: PBR と Blinn-Phong が同一シーンで描き分けられる（材質比較）",
+      "ok": true,
+      "ms": 825,
+      "detail": "{\"nonBg\":77668,\"glError\":0,\"note\":\"左=PBR(metallic 0.85 / roughness 0.25), 右=Blinn-Phong\"}",
+      "shot": "01-pbr-vs-blinn-phong.png"
+    },
+    {
+      "name": "P3: 法線マップ（TANGENT 属性あり/なし両方）が描画を変える",
+      "ok": true,
+      "ms": 1042,
+      "detail": "{\"diffTangent\":21171,\"diffDerivative\":21171,\"nonBg\":65711,\"thirds\":[51200,51200,51200],\"note\":\"左=TANGENT 属性, 右=微分フォールバック, 中央=法線マップなし\"}",
+      "shot": "02-normal-map.png"
+    },
+    {
+      "name": "P3: HDR + トーンマッピング + ブルームが実描画に適用される",
+      "ok": true,
+      "ms": 841,
+      "detail": "{\"hdr\":\"on\",\"hdrSupported\":true,\"diff\":23841,\"glError\":0,\"note\":\"HDR(RGBA16F) + ACES tone mapping + bloom\"}",
+      "shot": "03-hdr-tonemap-bloom.png"
+    },
+    {
+      "name": "P3: IBL（環境マップ）が PBR 描画に反映される",
+      "ok": true,
+      "ms": 718,
+      "detail": "{\"diff\":23014,\"nonBg\":23128,\"mipCount\":7,\"glError\":0}",
+      "shot": "04-ibl.png"
+    }
+  ]
+}

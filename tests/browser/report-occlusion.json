@@ -1,0 +1,52 @@
+{
+  "when": "2026-12-10T09:20:00.084Z",
+  "suite": "P4-A Occlusion Culling / HZB real-browser E2E",
+  "adapterMode": "metal",
+  "note": "Chromium + Metal（Apple Silicon 実 GPU）。",
+  "pass": 7,
+  "fail": 0,
+  "results": [
+    {
+      "name": "Occlusion: HZB を生成し、遮蔽物の後ろのインスタンスを GPU で除外",
+      "ok": true,
+      "ms": 1011,
+      "detail": "{\"total\":2048,\"visible\":0,\"culled\":0,\"occluded\":2048,\"gpuTimeMs\":null,\"hzbLevels\":8,\"hzbMs\":null,\"pixels\":5977}"
+    },
+    {
+      "name": "Occlusion: OFF にすると従来の Frustum のみに戻る",
+      "ok": true,
+      "ms": 1238,
+      "detail": "{\"on\":{\"visible\":0,\"occluded\":2048},\"off\":{\"visible\":2048,\"occluded\":0},\"cpu\":2048}"
+    },
+    {
+      "name": "Occlusion: Frustum OFF でも Occlusion 単独で描画対象を減らす",
+      "ok": true,
+      "ms": 545,
+      "detail": "{\"total\":2048,\"visible\":0,\"culled\":0,\"occluded\":2048,\"gpuTimeMs\":null}"
+    },
+    {
+      "name": "Occlusion: カメラ移動直後は時間的誤判定を避けて無効化し、静止後に再開",
+      "ok": true,
+      "ms": 591,
+      "detail": "{\"moved\":0,\"settled\":2048}"
+    },
+    {
+      "name": "Occlusion: Resize で HZB を再生成し、深度が無いシーンでも安全",
+      "ok": true,
+      "ms": 555,
+      "detail": "{\"before\":{\"w\":320,\"h\":240,\"l0\":160},\"after\":{\"w\":480,\"h\":360,\"l0\":240}}"
+    },
+    {
+      "name": "Occlusion: WebGL2 は GPU Occlusion を偽装しない",
+      "ok": true,
+      "ms": 1356,
+      "detail": "{\"gpu\":\"off\",\"cpu\":\"off\",\"note\":\"CPU HZB は standalone コンポーネント\"}"
+    },
+    {
+      "name": "デモ occlusion-culling-demo.html（ON/OFF → GPU 判定）",
+      "ok": true,
+      "ms": 2405,
+      "detail": "{\"on\":{\"visible\":3019,\"occluded\":339,\"hzbMs\":0.14054},\"off\":{\"visible\":3358,\"occluded\":0},\"levels\":9}"
+    }
+  ]
+}

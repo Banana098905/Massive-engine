@@ -1,0 +1,58 @@
+{
+  "when": "2026-12-10T09:20:10.641Z",
+  "suite": "P4-B Meshlet / Cluster Culling real-browser E2E",
+  "adapterMode": "metal",
+  "note": "Chromium + Metal（Apple Silicon 実 GPU）。",
+  "pass": 8,
+  "fail": 0,
+  "results": [
+    {
+      "name": "Meshlet: 実 GPU で Culling し GPU/CPU の可視 Meshlet が一致・描画される",
+      "ok": true,
+      "ms": 955,
+      "detail": "{\"meshlets\":22,\"clusters\":2,\"gpuVisible\":18,\"cpuVisible\":18,\"coneCulled\":4,\"pixels\":20639}"
+    },
+    {
+      "name": "Meshlet: Normal Cone ON/OFF が描画対象数に反映される",
+      "ok": true,
+      "ms": 1312,
+      "detail": "{\"on\":{\"visible\":18,\"cone\":4},\"off\":{\"visible\":22,\"cone\":0}}"
+    },
+    {
+      "name": "Meshlet: HZB Occlusion と連携する（ON/OFF）",
+      "ok": true,
+      "ms": 622,
+      "detail": "{\"on\":{\"visible\":0,\"occluded\":10},\"off\":{\"visible\":10,\"occluded\":0}}"
+    },
+    {
+      "name": "Meshlet: LOD 選択（近距離=高詳細 / 遠距離=低詳細・ヒステリシス）",
+      "ok": true,
+      "ms": 526,
+      "detail": "{\"nearLod\":0,\"farLod\":1,\"nearVisible\":18,\"farVisible\":1,\"lodMeshlets\":[22,1]}"
+    },
+    {
+      "name": "Meshlet: GPU Skinning / GPU Culling と同一 Scene で共存する",
+      "ok": true,
+      "ms": 779,
+      "detail": "{\"meshletVisible\":9,\"cullingVisible\":955,\"skinnedMeshes\":1,\"indirectDraws\":2,\"pixels\":32350}"
+    },
+    {
+      "name": "Meshlet: リソース破棄で Registry が空になる",
+      "ok": true,
+      "ms": 1222,
+      "detail": "{\"before\":10,\"after\":0}"
+    },
+    {
+      "name": "Meshlet: WebGL2 は GPU Meshlet を偽装せず通常 Mesh 描画へフォールバック",
+      "ok": true,
+      "ms": 846,
+      "detail": "{\"effectiveMode\":\"cpu\",\"rendererIntegrated\":false,\"note\":\"通常 Mesh 描画\"}"
+    },
+    {
+      "name": "デモ meshlet-culling-demo.html（Meshlet/Cluster/LOD/境界表示）",
+      "ok": true,
+      "ms": 1299,
+      "detail": "{\"visible\":25,\"total\":29,\"clusters\":2,\"lod\":0,\"triangles\":1472,\"lodMs\":0,\"drawCalls\":3,\"meshlets\":31,\"clustersTotal\":3}"
+    }
+  ]
+}

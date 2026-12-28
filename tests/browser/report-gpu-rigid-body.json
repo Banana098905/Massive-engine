@@ -1,0 +1,64 @@
+{
+  "when": "2026-12-23T09:40:11.978Z",
+  "suite": "P5-B GPU Rigid Body real-browser E2E",
+  "adapterMode": "metal",
+  "note": "Chromium + Metal（Apple Silicon 実 GPU）。積分は GPU、Collision/Constraint は CPU の Hybrid。",
+  "pass": 9,
+  "fail": 0,
+  "results": [
+    {
+      "name": "Rigid: 実 GPU 積分 + CPU Collision の Hybrid で地面に安定して落下する",
+      "ok": true,
+      "ms": 130,
+      "detail": "{\"bodies\":128,\"tick\":60,\"minY\":0.55,\"maxContacts\":232,\"active\":128}"
+    },
+    {
+      "name": "Rigid: Constraint（Distance / Hinge）が Hybrid で解ける",
+      "ok": true,
+      "ms": 94,
+      "detail": "{\"distance\":1,\"target\":1,\"constraints\":1}"
+    },
+    {
+      "name": "Rigid: 衝突結果が InstancedMesh 描画へ反映される",
+      "ok": true,
+      "ms": 99,
+      "detail": "{\"pixels\":7604,\"body0Y\":1.428,\"instanceY\":1.428}"
+    },
+    {
+      "name": "Rigid: body の追加・削除と active 数の管理",
+      "ok": true,
+      "ms": 78,
+      "detail": "{\"active\":1,\"removed\":true}"
+    },
+    {
+      "name": "Rigid: WebGL2 は CPU Solver で動作し GPU を偽装しない",
+      "ok": true,
+      "ms": 86,
+      "detail": "{\"effectiveMode\":\"cpu\",\"y\":0.5,\"maxContacts\":1}"
+    },
+    {
+      "name": "Collision: GPU Broad Phase が重複なしの候補ペアを生成する",
+      "ok": true,
+      "ms": 87,
+      "detail": "{\"gpuPairs\":906,\"contacts\":472,\"overflow\":0}"
+    },
+    {
+      "name": "Collision: ペア上限超過時は overflow を記録し CPU Broad Phase へ安全に戻る",
+      "ok": true,
+      "ms": 94,
+      "detail": "{\"overflow\":4748,\"fallbackContacts\":6432}"
+    },
+    {
+      "name": "デモ gpu-collision-lab.html（Broad Phase 切替・可視化）",
+      "ok": true,
+      "ms": 574,
+      "detail": "{\"sap\":5,\"hash\":5,\"bvh\":1,\"contacts\":0}"
+    },
+    {
+      "name": "Contact: GPU Narrow Phase / Contact Generation が CPU 参照と一致",
+      "ok": true,
+      "ms": 118,
+      "detail": "{\"pairs\":1263,\"gpuContacts\":994,\"cpuContacts\":994,\"maxPen\":5.87642700056179e-8,\"maxN\":6.95662803209454e-8,\"stats\":{\"written\":994,\"overflow\":0,\"tested\":1263,\"plane\":0}}"
+    }
+  ]
+}

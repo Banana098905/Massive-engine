@@ -1,0 +1,16 @@
+{
+  "when": "2026-12-23T08:53:30.743Z",
+  "userAgent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/159.0.8154.6 Safari/537.36",
+  "renderer": "SwiftShader(ソフトウェアGL)想定: --use-angle=swiftshader",
+  "partial": true,
+  "pass": 1,
+  "fail": 0,
+  "results": [
+    {
+      "name": "起動と描画（非空・GLエラー無し）",
+      "ok": true,
+      "ms": 447,
+      "detail": "{\"nonBg\":7415,\"drawCalls\":1,\"tri\":12,\"initMs\":27.6}"
+    }
+  ]
+}

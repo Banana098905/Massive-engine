@@ -1,0 +1,52 @@
+{
+  "when": "2026-12-10T09:19:29.794Z",
+  "suite": "P3-C GPU Frustum Culling real-browser E2E",
+  "adapterMode": "metal",
+  "note": "Chromium + Metal（Apple Silicon 実 GPU）。機能確認であり性能測定ではない。",
+  "pass": 7,
+  "fail": 0,
+  "results": [
+    {
+      "name": "Culling: 実 GPU で InstancedMesh をカリングし Indirect Draw する",
+      "ok": true,
+      "ms": 1084,
+      "detail": "{\"total\":4096,\"gpuVisible\":2084,\"cpuVisible\":2084,\"indirectDraws\":1,\"gpuTimeMs\":null}"
+    },
+    {
+      "name": "Culling: 既知配置の Sphere 判定（前半=可視 / 後半=カメラ後方）",
+      "ok": true,
+      "ms": 588,
+      "detail": "{\"gpuVisible\":64,\"cpuVisible\":64,\"total\":128}"
+    },
+    {
+      "name": "Culling: 汎用 GPU CullingSystem（Sphere / AABB）が CPU 判定と一致",
+      "ok": true,
+      "ms": 531,
+      "detail": "{\"sphere\":{\"visible\":100,\"culled\":100},\"aabb\":{\"visible\":100,\"culled\":100}}"
+    },
+    {
+      "name": "Culling: CPU / GPU / Disabled モードの描画と統計",
+      "ok": true,
+      "ms": 708,
+      "detail": "{\"pixels\":{\"disabled\":8262,\"cpu\":8262,\"gpu\":8262},\"cpuVisible\":445,\"gpuVisible\":445}"
+    },
+    {
+      "name": "Culling: 空シーン・InstancedMesh 破棄でリソースが残らない",
+      "ok": true,
+      "ms": 913,
+      "detail": "{\"visible\":8}"
+    },
+    {
+      "name": "Culling: WebGL2 は GPU Culling を偽装せず CPU に落ちる",
+      "ok": true,
+      "ms": 826,
+      "detail": "{\"requested\":\"gpu\",\"effective\":\"cpu\",\"gpuSupported\":false}"
+    },
+    {
+      "name": "デモ gpu-culling-demo.html（モード切替 → GPU 判定 → 描画）",
+      "ok": true,
+      "ms": 1542,
+      "detail": "{\"gpu\":{\"visible\":3765,\"cpu\":3765,\"gpuTimeMs\":0.036956},\"cpuMode\":{\"visible\":3765,\"effective\":\"cpu\"},\"capacity\":4096,\"backend\":\"webgpu\"}"
+    }
+  ]
+}

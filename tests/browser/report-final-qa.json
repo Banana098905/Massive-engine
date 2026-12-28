@@ -1,0 +1,46 @@
+{
+  "when": "2026-12-10T09:20:39.303Z",
+  "suite": "P4-D Advanced Rendering Final QA",
+  "adapterMode": "metal",
+  "note": "Chromium + Metal（Apple Silicon 実 GPU）。",
+  "pass": 6,
+  "fail": 0,
+  "results": [
+    {
+      "name": "P4-D: Advanced Rendering Lab が全 GPU 機能を同一 Scene で描画",
+      "ok": true,
+      "ms": 1391,
+      "detail": "{\"backend\":\"webgpu\",\"mode\":\"auto\",\"particles\":133,\"meshlets\":4,\"gpuDriven\":1573,\"occlusion\":\"gpu\",\"drawCalls\":7}"
+    },
+    {
+      "name": "P4-D: 機能トグルと Mode が各 Manager の effectiveMode へ伝播",
+      "ok": true,
+      "ms": 1957,
+      "detail": "{\"occlusionOff\":\"off\",\"occlusionOn\":\"gpu\",\"frustumOff\":false,\"frustumOn\":true,\"modeCpu\":\"cpu\",\"modeGpu\":\"gpu\"}"
+    },
+    {
+      "name": "P4-D: 300 フレーム連続動作 + トグル + リソース数が増えない",
+      "ok": true,
+      "ms": 1891,
+      "detail": "{\"frames\":300,\"resourcesBefore\":39,\"resourcesAfter\":39,\"toggles\":10}"
+    },
+    {
+      "name": "P4-D: Resize と Camera 切替後も HZB / 描画が整合",
+      "ok": true,
+      "ms": 5121,
+      "detail": "{\"afterResize\":{\"w\":640,\"h\":400},\"camera\":[20,15,20]}"
+    },
+    {
+      "name": "P4-D: Device Lost で描画停止・各 GPU 機能が無効化",
+      "ok": true,
+      "ms": 990,
+      "detail": "{\"particle\":\"E_DEVICE_LOST\",\"skin\":\"E_DEVICE_LOST\",\"renderStopped\":true}"
+    },
+    {
+      "name": "P4-D: WebGL2 は Compute 依存機能を偽装せず CPU / 既存描画へ",
+      "ok": true,
+      "ms": 1079,
+      "detail": "{\"caps\":{\"compute\":false,\"particles\":\"unsupported\",\"gpuDriven\":\"unsupported\"},\"particleError\":\"E_BACKEND_UNSUPPORTED\",\"pixels\":3136,\"box\":\"Mesh\"}"
+    }
+  ]
+}

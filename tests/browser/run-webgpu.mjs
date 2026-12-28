@@ -11,7 +11,9 @@ const req = createRequire(import.meta.url);
 const { chromium } = req('playwright');
 const only = process.argv.includes('--only') ? process.argv[process.argv.indexOf('--only') + 1] : null;
 const server = await startServer(0, ROOT), port = server.address().port, base = `http://localhost:${port}`;
-const browser = await chromium.launch({ headless: true, args: ['--use-gl=angle', '--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist', '--enable-unsafe-webgpu'] });
+const adapterMode = process.env.MASSIVE_WEBGPU_ADAPTER || 'swiftshader';
+const launchArgs = adapterMode === 'metal' ? ['--enable-unsafe-webgpu', '--use-angle=metal', '--ignore-gpu-blocklist'] : ['--use-gl=angle', '--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist', '--enable-unsafe-webgpu'];
+const browser = await chromium.launch({ headless: true, args: launchArgs });
 const results = []; let page, pageErrors = [];
 async function fresh() {
   if (page) await page.close();
@@ -149,6 +151,8 @@ await T('WebGPU: dispose を繰り返してもリソースが残らない（Regi
 }
 
 const pass = results.filter(r => r.ok).length, fail = results.length - pass;
-writeFileSync(path.join(ROOT, 'tests/browser/report-webgpu.json'), JSON.stringify({ when: new Date().toISOString(), note: 'Chromium + --enable-unsafe-webgpu (SwiftShader/Metal; not a real-GPU performance test)', pass, fail, results }, null, 2));
+const outIdx = process.argv.indexOf('--out');
+const outRel = outIdx >= 0 ? process.argv[outIdx + 1] : only ? 'tests/browser/report-webgpu-partial.json' : 'tests/browser/report-webgpu.json';
+writeFileSync(path.join(ROOT, outRel), JSON.stringify({ when: new Date().toISOString(), note: 'Chromium + --enable-unsafe-webgpu; adapter=' + adapterMode + ' (functional test, not a performance benchmark)', pass, fail, results }, null, 2));
 console.log(`\n結果: ${pass} PASS / ${fail} FAIL （tests/browser/report-webgpu.json に保存）`);
 await browser.close(); server.close(); process.exit(fail ? 1 : 0);

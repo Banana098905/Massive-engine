@@ -1,0 +1,64 @@
+{
+  "when": "2026-12-10T09:20:23.928Z",
+  "suite": "P4-C GPU Driven Rendering real-browser E2E",
+  "adapterMode": "metal",
+  "note": "Chromium + Metal（Apple Silicon 実 GPU）。",
+  "pass": 9,
+  "fail": 0,
+  "results": [
+    {
+      "name": "GPU Driven: 実 GPU で Command 生成 → Indirect Draw → 描画",
+      "ok": true,
+      "ms": 1845,
+      "detail": "{\"objects\":200,\"meshlets\":12,\"gpuVisible\":1471,\"cpuVisible\":1471,\"tested\":2400,\"pixels\":91617,\"gpuTimeMs\":0.093699}"
+    },
+    {
+      "name": "GPU Driven: LOD を GPU で選択する（近距離 0 / 遠距離 1）",
+      "ok": true,
+      "ms": 726,
+      "detail": "{\"nearLods\":[0],\"farLods\":[1],\"lodSwitches\":64}"
+    },
+    {
+      "name": "GPU Driven: HZB Occlusion を統合する（ON/OFF）",
+      "ok": true,
+      "ms": 1023,
+      "detail": "{\"onVisible\":167,\"offVisible\":1554,\"occludedDelta\":1387,\"dbg\":{\"hzb\":true,\"allowed\":true,\"occlusionMode\":\"off\",\"wanted\":true,\"mip\":8,\"flags\":55,\"hzbAvailable\":1,\"occluded\":406,\"visible\":167,\"tested\":3072}}"
+    },
+    {
+      "name": "GPU Driven: Command Buffer Overflow を検出して描画を壊さない",
+      "ok": true,
+      "ms": 1153,
+      "detail": "{\"overflow\":1455,\"instanceCount\":16,\"max\":16,\"pixels\":2432}"
+    },
+    {
+      "name": "GPU Driven: 動的 Object は変更分だけ Buffer 更新する",
+      "ok": true,
+      "ms": 747,
+      "detail": "{\"initial\":0,\"changed\":1,\"unchanged\":0}"
+    },
+    {
+      "name": "GPU Driven: Device Lost で readback が E_DEVICE_LOST・描画停止",
+      "ok": true,
+      "ms": 760,
+      "detail": "{\"readback\":\"E_DEVICE_LOST\",\"renderStopped\":true}"
+    },
+    {
+      "name": "GPU Driven: WebGL2 は GPU Driven を偽装せず通常描画を維持",
+      "ok": true,
+      "ms": 1013,
+      "detail": "{\"effectiveMode\":\"cpu\",\"rendererIntegrated\":false,\"pixels\":3136,\"box\":\"Mesh\"}"
+    },
+    {
+      "name": "GPU Driven: 全リソース破棄で Registry が空になる",
+      "ok": true,
+      "ms": 540,
+      "detail": "{\"before\":11,\"after\":0}"
+    },
+    {
+      "name": "デモ gpu-driven-rendering-demo.html（GPU / CPU / Indirect 切替）",
+      "ok": true,
+      "ms": 2392,
+      "detail": "{\"gpu\":{\"objects\":24576,\"visibleMeshlets\":161862,\"drawCommands\":161862,\"mode\":\"gpu\",\"triangles\":10317468},\"cpu\":{\"visibleMeshlets\":161862,\"drawCommands\":161862,\"mode\":\"gpu\"}}"
+    }
+  ]
+}

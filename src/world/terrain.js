@@ -172,8 +172,8 @@ export class TerrainGenerator {
  * 地形メッシュの頂点配列を作る。
  * @param {TerrainChunkData} data
  * @param {number} step LOD ステップ（1 = 最も細かい, 2, 4, 8…。cells を割り切ること）
- * @param {{skirt?:boolean, skirtDepth?:number, uvPerChunk?:number, morphStep?:number}} [o] morphStep: 1 段粗い LOD のステップ（指定すると morph 属性＝ジオモーフィング用の高さ差を作る）
- * @returns {{positions:Float32Array, normals:Float32Array, colors:Float32Array, uvs:Float32Array, indices:Uint16Array|Uint32Array}}
+ * @param {{skirt:(boolean|undefined), skirtDepth:(number|undefined), uvPerChunk:(number|undefined), morphStep:(number|undefined)}} [o] morphStep: 1 段粗い LOD のステップ（指定すると morph 属性＝ジオモーフィング用の高さ差を作る）
+ * @returns {{positions:Float32Array, normals:Float32Array, colors:Float32Array, uvs:Float32Array, indices:(Uint16Array|Uint32Array)}}
  */
 export function buildTerrainArrays(data, step = 1, o = {}) {
   const cells = data.cells; if (!Number.isInteger(step) || step < 1 || cells % step) throw new RangeError('buildTerrainArrays: step は cells(' + cells + ') を割り切る正の整数が必要です。');
@@ -227,7 +227,7 @@ export function buildTerrainGeometry(data, step = 1, o = {}) {
 /**
  * 物理用の高さ場タイル。チャンクを tileCells × tileCells セルごとのタイルに割る（1 タイル = 1 つの静的ボディ）。
  * 高さは描画 LOD0 と同じ配列から複製するので、見た目と完全に一致し、タイルの境界の高さも一致する。
- * @returns {{tx:number, tz:number, ox:number, oz:number, hf:HeightfieldData, friction:number}[]}  ox, oz は「チャンク内ローカル」の左下
+ * @returns {Array<{tx:number, tz:number, ox:number, oz:number, hf:HeightfieldData, friction:number}>}  ox, oz は「チャンク内ローカル」の左下
  */
 export function buildCollisionTiles(data, tileCells = 8, pool = null) {
   const cells = data.cells; if (cells % tileCells) throw new RangeError('buildCollisionTiles: tileCells は cells(' + cells + ') を割り切る値が必要です。');

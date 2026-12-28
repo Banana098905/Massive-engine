@@ -43,7 +43,7 @@ let TASK_ID = 1;
 
 export class TerrainWorkerPool {
   /**
-   * @param {{terrain?:object, workers?:number, timeoutMs?:number, maxRetries?:number, maxRestarts?:number, factory?:Function}} o
+   * @param {{terrain:(object|undefined), workers:(number|undefined), timeoutMs:(number|undefined), maxRetries:(number|undefined), maxRestarts:(number|undefined), factory:(Function|undefined)}} o
    *  workers(既定: ブラウザ = min(4, hardwareConcurrency-1) 以上 1 / Node = 2)  timeoutMs(15000)  maxRetries(2)  maxRestarts(8)  factory(テスト用: () => Worker 互換)
    */
   constructor(o = {}) {

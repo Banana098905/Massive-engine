@@ -1,0 +1,16 @@
+{
+  "when": "2026-12-23T08:17:52.147Z",
+  "userAgent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/159.0.8154.6 Safari/537.36",
+  "renderer": "SwiftShader(ソフトウェアGL)想定: --use-angle=swiftshader",
+  "pass": 0,
+  "fail": 1,
+  "results": [
+    {
+      "name": "Game: 実ブラウザで起動・描画・停止/再開・一時停止中も描画が続く",
+      "ok": false,
+      "ms": 1678,
+      "detail": "page.evaluate: Error: GLエラー"
+    }
+  ],
+  "note": "P1 の --only 部分実行（2026-12-23）の結果で、P2 でこの別名に保存。フルスイートの記録ではない。"
+}

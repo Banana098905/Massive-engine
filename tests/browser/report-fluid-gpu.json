@@ -1,0 +1,58 @@
+{
+  "when": "2026-12-23T08:45:29.798Z",
+  "suite": "P5-J GPU SPH Fluid + P2 integration",
+  "adapterMode": "metal",
+  "note": "Chromium + Metal（Apple Silicon 実 GPU）。",
+  "pass": 8,
+  "fail": 0,
+  "results": [
+    {
+      "name": "P5-J: GPU SPH が WebGPU Compute で実行され、CPU と概ね一致する",
+      "ok": true,
+      "ms": 283,
+      "detail": "{\"particles\":0,\"mode\":\"gpu\",\"passes\":40,\"maxNeighbors\":19,\"overflow\":0,\"maxErr\":0.0007}"
+    },
+    {
+      "name": "P5-J: Neighbor Overflow 時は CPU へ安全にフォールバックする",
+      "ok": true,
+      "ms": 94,
+      "detail": "{\"overflow\":127,\"effectiveMode\":\"cpu\",\"reason\":\"neighbor bucket overflow\"}"
+    },
+    {
+      "name": "P5-J: Compute 非対応（WebGL2 相当）は CPU Solver で effectiveMode=cpu",
+      "ok": true,
+      "ms": 75,
+      "detail": "{\"requested\":\"gpu\",\"effective\":\"cpu\"}"
+    },
+    {
+      "name": "P2: GPU SPH の各 Pass を単独実行し、中間状態を検証する",
+      "ok": true,
+      "ms": 93,
+      "detail": "{\"cells\":{\"h\":0.5,\"h2\":0.25,\"poly6K\":802.1409301757812,\"particleCount\":128,\"bucketCount\":4096,\"bucketCapacity\":64,\"cellSum\":128,\"cellMax\":8,\"nonZeroCells\":32,\"stats\":{\"overflowCells\":0,\"avgNeighbors\":0,\"maxNeighbors\":0}},\"minDensity\":23.216,\"velY\":-0.1631}"
+    },
+    {
+      "name": "P2: 粒子数の変更（追加・削除・clear）と容量再確保でクラッシュ・NaN・消失が無い",
+      "ok": true,
+      "ms": 114,
+      "detail": "{\"bytes512\":2171088,\"bytes1024\":2212048,\"count\":400}"
+    },
+    {
+      "name": "P2: GPU 長時間安定性（1024 粒子 × 600 ステップ = 10 秒、NaN/発散なし）",
+      "ok": true,
+      "ms": 266,
+      "detail": "{\"particles\":1024,\"steps\":600,\"simSeconds\":10,\"wallMs\":178.9,\"msPerStep\":0.298,\"maxOverflowCells\":477,\"checkpoints\":[{\"step\":100,\"avgDensity\":333.85,\"maxSpeed\":0.27,\"overflowCells\":0},{\"step\":200,\"avgDensity\":530.78,\"maxSpeed\":9.31,\"overflowCells\":67},{\"step\":300,\"avgDensity\":611.19,\"maxSpeed\":3.64,\"overflowCells\":270},{\"step\":400,\"avgDensity\":688.59,\"maxSpeed\":1.63,\"overflowCells\":374},{\"step\":500,\"avgDensity\":744.98,\"maxSpeed\":1.19,\"overflowCells\":477},{\"step\":600,\"avgDensity\":755.61,\"maxSpeed\":0.76,\"overflowCells\":477}]}"
+    },
+    {
+      "name": "P2: 100K 粒子ベンチマーク（GPU）と CPU 比較",
+      "ok": true,
+      "ms": 706,
+      "detail": "{\"adapter\":\"metal-3\",\"adapterInfo\":{\"vendor\":\"apple\",\"architecture\":\"metal-3\",\"device\":\"\",\"description\":\"\"},\"particles\":100000,\"gpu\":{\"steps\":20,\"msPerStep\":7.58,\"fps\":131.9,\"overflowCells\":74767,\"maxNeighbors\":262},\"cpu\":{\"steps\":2,\"msPerStep\":110.1,\"fps\":9.1},\"readbackMs\":4.9,\"readbackMB\":7.63,\"speedup\":14.5}"
+    },
+    {
+      "name": "P2: GPU / CPU 性能比較（4096 粒子・同一初期状態・10 ステップ）",
+      "ok": true,
+      "ms": 190,
+      "detail": "{\"particles\":4096,\"steps\":10,\"gpuMsPerStep\":0.91,\"cpuMsPerStep\":7.22,\"speedup\":7.9,\"maxErr\":0.099}"
+    }
+  ]
+}

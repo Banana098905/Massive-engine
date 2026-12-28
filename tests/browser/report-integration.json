@@ -1,0 +1,40 @@
+{
+  "when": "2026-12-10T09:19:49.553Z",
+  "suite": "P3-E GPU Compute Integration",
+  "adapterMode": "metal",
+  "note": "Chromium + Metal（Apple Silicon 実 GPU）。",
+  "pass": 5,
+  "fail": 0,
+  "results": [
+    {
+      "name": "Integration: Particle + Culling + Skinning が同一 Scene で共存",
+      "ok": true,
+      "ms": 1608,
+      "detail": "{\"last\":{\"active\":53,\"visible\":2039,\"skinned\":3,\"particleDispatch\":10,\"skinDispatch\":42,\"memory\":1026196},\"painted\":384392,\"stats\":{\"particleSystems\":1,\"indirectDraws\":1,\"skinnedMeshes\":3}}"
+    },
+    {
+      "name": "Integration: 全 GPU 機能のリソースを破棄すると Registry が空になる",
+      "ok": true,
+      "ms": 1599,
+      "detail": "{\"resources\":0,\"particleSystems\":0,\"skinningSystems\":0}"
+    },
+    {
+      "name": "Integration: Device Lost で全 GPU 機能が E_DEVICE_LOST / 描画停止",
+      "ok": true,
+      "ms": 740,
+      "detail": "{\"particle\":\"E_DEVICE_LOST\",\"skin\":\"E_DEVICE_LOST\",\"culling\":\"E_DEVICE_LOST\",\"renderStopped\":true}"
+    },
+    {
+      "name": "Integration: WebGL2 では GPU 機能を偽装せず CPU 代替/SUnsupported",
+      "ok": true,
+      "ms": 941,
+      "detail": "{\"particles\":\"E_BACKEND_UNSUPPORTED\",\"gpuCulling\":\"E_BACKEND_UNSUPPORTED\",\"cullingEffective\":\"cpu\",\"skinningEffective\":\"cpu\"}"
+    },
+    {
+      "name": "Integration: 既存 CPU Particle と GPU Particle の API が共存する",
+      "ok": true,
+      "ms": 1303,
+      "detail": "{\"cpuCount\":4,\"gpuPresets\":6}"
+    }
+  ]
+}

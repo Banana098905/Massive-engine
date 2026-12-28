@@ -1,0 +1,22 @@
+{
+  "when": "2026-12-23T08:43:23.064Z",
+  "suite": "P5-I GPU XPBD Soft Body",
+  "adapterMode": "metal",
+  "note": "Chromium + Metal（Apple Silicon 実 GPU）。",
+  "pass": 2,
+  "fail": 0,
+  "results": [
+    {
+      "name": "P5-I: GPU XPBD Solver が WebGPU Compute で実行され、CPU と概ね一致する",
+      "ok": true,
+      "ms": 317,
+      "detail": "{\"nodes\":169,\"constraints\":864,\"colors\":13,\"dispatches\":1120,\"maxErr\":0.42497,\"readbackBytes\":0}"
+    },
+    {
+      "name": "P5-I: Compute 非対応では CPU Solver へフォールバック（偽装しない）",
+      "ok": true,
+      "ms": 75,
+      "detail": "{\"requested\":\"gpu\",\"effective\":\"cpu\"}"
+    }
+  ]
+}

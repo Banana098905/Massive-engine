@@ -197,8 +197,65 @@ test('F 積み上げ: 傾けて置いた箱は安定姿勢（面で接地）へ�
   assert.ok(w.isSleeping(h), 'スリープしない'); near(w.getPosition(h)[1], 0.5, 0.02);
 });
 
-/* ============================================================ G 斜面 */
-function slope(mu, shape) {
+/* ============================================================ P5 形状・多点接触・起床 */
+test('P5: Capsule × 箱: 静的箱の上で安定し、貫通しない', () => {
+  const w = mk({ enableSleeping: false }); const box = w.addBody({ type: 'static', shape: 'box', halfExtents: [1, 0.5, 1], position: [0, 0.5, 0] });
+  const cap = w.addBody({ shape: 'capsule', radius: 0.3, halfLength: 0.5, position: [0, 1.8, 0] });
+  run(w, 3); const p = w.getPosition(cap);
+  near(p[1], 1.8, 0.06, '箱上面(1.0)+半長(0.5)+半径(0.3)'); assert.ok(p[1] > 1.7, '貫通: ' + p[1]);
+  let pairs = 0, maxPts = 0; w.forEachContact((a, b, info) => { if ((a === box && b === cap) || (a === cap && b === box)) { pairs++; maxPts = Math.max(maxPts, info.count); } });
+  assert.ok(pairs >= 1, '接触が無い'); assert.ok(maxPts >= 1);
+  // 横向き: カプセルを箱の側面へ押し付ける
+  const w2 = mk({ enableSleeping: false }); w2.addBody({ type: 'static', shape: 'box', halfExtents: [0.5, 2, 2], position: [0, 2, 0] });
+  const cap2 = w2.addBody({ shape: 'capsule', radius: 0.25, halfLength: 0.4, position: [1.5, 2, 0], velocity: [-2, 0, 0] });
+  run(w2, 1); assert.ok(w2.getPosition(cap2)[0] > 0.7, '箱へめり込んだ: ' + w2.getPosition(cap2)[0]);
+});
+
+test('P5: OBB × OBB: 回転した箱どうしが深く貫通しない', () => {
+  const w = mk({ enableSleeping: false });
+  const a = w.addBody({ type: 'static', shape: 'box', halfExtents: [1, 0.5, 1], position: [0, 0.5, 0], orientation: qAxis(0, 0, 1, 0.35) });
+  const b = w.addBody({ shape: 'box', halfExtents: [0.5, 0.5, 0.5], position: [0, 2.2, 0], orientation: qAxis(1, 0.4, 0, 0.6) });
+  run(w, 3); const p = w.getPosition(b), q = w.getOrientation(b);
+  assert.ok(p[1] > 0.7, '深い貫通: y=' + p[1]); assert.ok(Math.hypot(p[0], p[2]) < 2.5, '横へ逃げすぎ: ' + p[0] + ',' + p[2]);
+  assert.ok(Math.abs(Math.hypot(q[0], q[1], q[2], q[3]) - 1) < 1e-6);
+  let pairs = 0; w.forEachContact((ha, hb, info) => { if ((ha === a && hb === b) || (ha === b && hb === a)) { pairs++; assert.ok(info.count >= 1 && info.count <= 4); } });
+  assert.ok(pairs >= 1, 'OBB 接触が無い');
+});
+
+test('P5: 箱を平面に寝かせると複数接触点（>= 3）が生成され、安定して静止する', () => {
+  const w = mk({ enableSleeping: false }); w.addBody({ type: 'static', shape: 'plane', normal: [0, 1, 0], offset: 0 });
+  const h = w.addBody({ shape: 'box', halfExtents: [0.5, 0.5, 0.5], position: [0, 0.6, 0] });
+  run(w, 1);
+  let pts = 0; w.forEachContact((a, b, info) => { if (a === h || b === h) pts = Math.max(pts, info.count); });
+  assert.ok(pts >= 3, '接触点数: ' + pts);
+  near(w.getPosition(h)[1], 0.5, 0.02); assert.ok(speed(w, h) < 0.05);
+});
+
+test('P5: 眠っている物体は衝突・力・トルクで起こされる', () => {
+  const w = mk(); ground(w); const h = w.addBody({ shape: 'box', halfExtents: [0.5, 0.5, 0.5], position: [0, 0.5, 0] });
+  run(w, 2); assert.ok(w.isSleeping(h), '先に眠らない');
+  let woke = false; w.addBody({ shape: 'sphere', radius: 0.4, position: [0, 3, 0] });
+  for (let i = 0; i < 90 && !woke; i++) { w.step(DT); if (!w.isSleeping(h)) woke = true; }
+  assert.ok(woke, '衝突で起きない');
+  run(w, 3); assert.ok(w.isSleeping(h), '再び眠らない');
+  w.applyForce(h, 1, 0, 0); assert.equal(w.isSleeping(h), false, '力で起きない');
+  run(w, 3); w.applyTorque(h, 0, 1, 0); assert.equal(w.isSleeping(h), false, 'トルクで起きない');
+});
+
+test('P5: 積み上げ安定性の数値（10段・Warm Starting 有/無）', () => {
+  const measure = (warm) => {
+    const w = mk({ enableSleeping: false, warmStarting: warm }); ground(w); const hs = []; for (let k = 0; k < 10; k++) hs.push(w.addBody({ shape: 'box', halfExtents: [0.5, 0.5, 0.5], position: [0, 0.5 + k, 0] }));
+    const steps = 300; for (let i = 0; i < steps; i++) w.step(DT);
+    let maxDisp = 0, maxVert = 0, maxJitter = 0; hs.forEach((h, k) => { const p = w.getPosition(h); maxDisp = Math.max(maxDisp, Math.hypot(p[0], p[2])); maxVert = Math.max(maxVert, Math.abs(p[1] - (0.5 + k))); maxJitter = Math.max(maxJitter, speed(w, h)); });
+    return { steps, maxDisp, maxVert, maxJitter };
+  };
+  const on = measure(true), off = measure(false);
+  console.log('    [情報] 10段積み ' + on.steps + ' ステップ: warm=ON 水平変位=' + on.maxDisp.toFixed(4) + ' m, 鉛直ずれ=' + on.maxVert.toFixed(4) + ' m, 最大速度=' + on.maxJitter.toFixed(4) + ' m/s / warm=OFF 水平変位=' + off.maxDisp.toFixed(4) + ' m');
+  assert.ok(on.maxDisp < 0.05, 'warm ON の水平ずれ ' + on.maxDisp); assert.ok(on.maxVert < 0.05, 'warm ON の鉛直ずれ ' + on.maxVert); assert.ok(on.maxJitter < 0.1, 'warm ON のジッタ ' + on.maxJitter);
+  assert.ok(on.maxDisp <= off.maxDisp + 1e-3, 'Warm Starting で悪化しない: ' + on.maxDisp + ' vs ' + off.maxDisp);
+});
+
+/* ============================================================ G 斜面 */function slope(mu, shape) {
   const th = Math.atan(0.5), q = qAxis(0, 0, 1, th); const w = mk({ enableSleeping: false, contactAngularDamping: 0 });
   w.addBody({ type: 'static', shape: 'box', halfExtents: [50, 0.5, 50], orientation: q, friction: mu });
   // 斜面の法線方向に少し浮かせて置く（法線 n = (-sinθ, cosθ, 0)）

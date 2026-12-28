@@ -1,0 +1,64 @@
+{
+  "when": "2026-12-10T09:19:40.484Z",
+  "suite": "P3-D GPU Skinning real-browser E2E",
+  "adapterMode": "metal",
+  "note": "Chromium + Metal（Apple Silicon 実 GPU）。機能確認であり性能測定ではない。",
+  "pass": 9,
+  "fail": 0,
+  "results": [
+    {
+      "name": "Skinning: 実 GPU で頂点を変形し CPU 参照と一致（position / normal）",
+      "ok": true,
+      "ms": 868,
+      "detail": "{\"maxPosError\":1.9833814235425962e-7,\"maxNormalError\":8.227773895530532e-8,\"changedComponents\":328,\"gpuTimeMs\":0.263834,\"timestamp\":true}"
+    },
+    {
+      "name": "Skinning: SkeletalAnimator と統合（速度・再生/停止・Joint 更新）",
+      "ok": true,
+      "ms": 1225,
+      "detail": "{\"diff\":324,\"time\":0.8,\"speed\":2,\"uploads\":2}"
+    },
+    {
+      "name": "Skinning: Renderer 統合（GPU 結果で描画・CPU/GPU 画像がほぼ一致）",
+      "ok": true,
+      "ms": 555,
+      "detail": "{\"gpuPixels\":3096,\"cpuPixels\":3096,\"diff\":0}"
+    },
+    {
+      "name": "Skinning: GPU Culling との同時利用（Indirect Draw + Skinning Dispatch）",
+      "ok": true,
+      "ms": 540,
+      "detail": "{\"indirectDraws\":1,\"cullingVisible\":1001,\"skinningDispatches\":1}"
+    },
+    {
+      "name": "Skinning: 複数キャラクター（複数 Skeleton）が独立して動く",
+      "ok": true,
+      "ms": 519,
+      "detail": "{\"characters\":3,\"skinnedMeshes\":3,\"first\":[0.6116588115692139,-0.7388005256652832,0]}"
+    },
+    {
+      "name": "Skinning: Auto モードと WebGL2 フォールバック",
+      "ok": true,
+      "ms": 489,
+      "detail": "{\"webgl2Effective\":\"cpu\"}"
+    },
+    {
+      "name": "Skinning: リソース破棄・Registry クリーンアップ",
+      "ok": true,
+      "ms": 1062,
+      "detail": "{\"resources\":0}"
+    },
+    {
+      "name": "デモ gpu-skinning-demo.html（GPU Skinning Lab）",
+      "ok": true,
+      "ms": 947,
+      "detail": "{\"mode\":\"gpu\",\"dispatches\":14,\"gpuTimeMs\":0.010457,\"vertices\":112,\"joints\":4}"
+    },
+    {
+      "name": "デモ gpu-skinning-multi-demo.html（複数キャラ + GPU Culling）",
+      "ok": true,
+      "ms": 1467,
+      "detail": "{\"skinnedMeshes\":6,\"indirectDraws\":1,\"characters\":6,\"cullingVisible\":1875,\"cullingMode\":\"gpu\"}"
+    }
+  ]
+}

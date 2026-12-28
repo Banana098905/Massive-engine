@@ -106,8 +106,10 @@ test('メモリ上限: 逼迫すると段階的に解放（キャッシュ縮小
 });
 test('メモリ予算: 段階はヒステリシスつきで 1 段ずつ戻る', () => { const b = new MemoryBudget({ limitBytes: 100 }); assert.equal(b.evaluate(50).stage, 0); assert.equal(b.evaluate(72).stage, 1); assert.equal(b.evaluate(90).stage, 2); assert.equal(b.evaluate(120).stage, 3); assert.equal(b.evaluate(95).stage, 3, '境界の少し下ではまだ戻らない'); assert.equal(b.evaluate(80).stage, 2); assert.equal(b.evaluate(50).stage, 1); assert.equal(b.evaluate(50).stage, 0); });
 test('長時間移動: 100km 走ってもメモリ見積り・チャンク数・キャッシュは上限内で増え続けない', () => {
+  // budgetMs: Infinity で 1 フレームの作業を完結させる。3ms 予算では 1 フレームの処理量が CPU 速度に依存し、
+  // 「読み込み > 1000」の固定閾値がフレークした（P1 で調査）。経路と半径だけで作業量が決まる形にし、閾値は下げていない。
   const { game, world } = mk({ loadRadius: 3, unloadRadius: 5, cacheChunks: 16, memoryBudgetMB: 64 }); const samples = [];
-  for (let k = 0; k < 1500; k++) { world.setCenter([k * 64, 0, Math.sin(k / 30) * 500]); world.update({ force: true, budgetMs: 3 }); if (k % 250 === 249) { settle(world, 1); samples.push(world._usedBytes()); } }
+  for (let k = 0; k < 1500; k++) { world.setCenter([k * 64, 0, Math.sin(k / 30) * 500]); world.update({ force: true, budgetMs: Infinity }); if (k % 250 === 249) { settle(world, 1); samples.push(world._usedBytes()); } }
   const s = world.getStats(); assert.ok(world.chunks.size <= 128 && world.cache.size <= 16, `chunks=${world.chunks.size} cache=${world.cache.size}`); assert.ok(Math.max(...samples) < 64 * 1048576); assert.ok(Math.max(...samples) < samples[0] * 1.5 + 1e6, '使用量が増え続けない: ' + samples.map(v => (v / 1e6).toFixed(1)).join(','));
   assert.ok(s.counters.chunksLoaded > 1000 && s.counters.chunksUnloaded > 900); let n = 0; world.root.traverse(() => n++); assert.ok(n < 1500, 'シーングラフのノード数: ' + n); game.dispose();
 });

@@ -1,0 +1,40 @@
+{
+  "when": "2026-12-23T10:55:50.802Z",
+  "suite": "P5-H2 GPU Contact Solver",
+  "adapterMode": "metal",
+  "note": "Chromium + Metal（Apple Silicon 実 GPU）。",
+  "pass": 5,
+  "fail": 0,
+  "results": [
+    {
+      "name": "P5-H2: GPU Contact Solver が stepAsync 内で実行され、速度を更新する",
+      "ok": true,
+      "ms": 543,
+      "detail": "{\"gpuSolved\":true,\"contacts\":210,\"changed\":64,\"readbackMs\":2.2}"
+    },
+    {
+      "name": "P5-H2: GPU Solver と CPU Solver が同条件で概ね一致する",
+      "ok": true,
+      "ms": 221,
+      "detail": "{\"maxVelocityDiff\":0,\"gpuContacts\":210,\"cpuContacts\":210}"
+    },
+    {
+      "name": "P5-H2: Contact Overflow 時は GPU Solver を実行せず CPU 経路へ戻る",
+      "ok": true,
+      "ms": 224,
+      "detail": "{\"overflow\":119,\"gpuSolved\":false,\"cpuContacts\":127}"
+    },
+    {
+      "name": "P5-H2: Device Lost / Resource Dispose",
+      "ok": true,
+      "ms": 218,
+      "detail": "{\"before\":13,\"deviceLost\":\"E_DEVICE_LOST\",\"after\":0}"
+    },
+    {
+      "name": "P5: 角Impulse改善: 等方近似 vs ワールド慣性テンソル（同条件・実GPU）",
+      "ok": true,
+      "ms": 420,
+      "detail": "{\"bodies\":3,\"steps\":60,\"gpuSteps\":47,\"maxContacts\":3,\"moreStable\":\"isotropic\",\"series\":[{\"s\":5,\"iso\":1.11,\"ten\":1.11},{\"s\":10,\"iso\":1.11,\"ten\":1.11},{\"s\":15,\"iso\":13.55,\"ten\":662.67},{\"s\":20,\"iso\":13.5,\"ten\":2034.49},{\"s\":25,\"iso\":13.44,\"ten\":1533.39},{\"s\":30,\"iso\":13.38,\"ten\":902.3},{\"s\":35,\"iso\":13.33,\"ten\":2183.71},{\"s\":40,\"iso\":13.27,\"ten\":2792.22},{\"s\":45,\"iso\":13.22,\"ten\":2780.61},{\"s\":50,\"iso\":13.16,\"ten\":2769.04},{\"s\":55,\"iso\":13.11,\"ten\":2757.52},{\"s\":60,\"iso\":13.05,\"ten\":2746.05}],\"residualSpin20\":{\"isotropic\":13.4957,\"tensor\":2034.4895},\"residualSpin60\":{\"isotropic\":13.0531,\"tensor\":2543.5858},\"meanOrientationDiffRad\":2.907,\"note\":\"静的床の上の箱。残留スピンが小さいほど安定。角度差は 2 モードの軌道の違い。\"}"
+    }
+  ]
+}

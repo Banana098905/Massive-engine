@@ -1,0 +1,28 @@
+{
+  "when": "2026-12-10T13:11:48.576Z",
+  "suite": "P5-G GPU Physics Final QA",
+  "adapterMode": "metal",
+  "note": "Chromium + Metal（Apple Silicon 実 GPU）。",
+  "pass": 3,
+  "fail": 0,
+  "results": [
+    {
+      "name": "P5-G: Unified Physics Lab が全システムを 1 つの Simulation で駆動する",
+      "ok": true,
+      "ms": 341,
+      "detail": "{\"activeBodies\":128,\"softNodes\":169,\"particles\":1024,\"fluid\":300,\"pipelineMs\":1.1000000089406967,\"tick\":14,\"fluidWhenDisabled\":\"disabled\"}"
+    },
+    {
+      "name": "P5-G: Device Lost で Simulation が停止・E_DEVICE_LOST",
+      "ok": true,
+      "ms": 143,
+      "detail": "{\"step\":\"E_DEVICE_LOST\",\"renderStopped\":true}"
+    },
+    {
+      "name": "P5-G: WebGL2 は Compute 依存システムを偽装しない",
+      "ok": true,
+      "ms": 104,
+      "detail": "{\"backend\":\"webgl2\",\"compute\":false,\"particle\":\"unsupported\",\"pixels\":1314,\"box\":\"Mesh\"}"
+    }
+  ]
+}

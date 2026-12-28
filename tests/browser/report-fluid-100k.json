@@ -1,0 +1,38 @@
+{
+  "when": "2026-12-23T08:45:29.797Z",
+  "kind": "gpu-fluid-100k-benchmark",
+  "adapterMode": "metal",
+  "env": {
+    "platform": "darwin",
+    "arch": "arm64",
+    "node": "v24.21.0",
+    "note": "Chromium (Playwright) + WebGPU metal. GPU 時間は queue.onSubmittedWorkDone で完了を待って計測（timestamp query ではない）。"
+  },
+  "pass": 1,
+  "fail": 0,
+  "result": {
+    "adapter": "metal-3",
+    "adapterInfo": {
+      "vendor": "apple",
+      "architecture": "metal-3",
+      "device": "",
+      "description": ""
+    },
+    "particles": 100000,
+    "gpu": {
+      "steps": 20,
+      "msPerStep": 7.58,
+      "fps": 131.9,
+      "overflowCells": 74767,
+      "maxNeighbors": 262
+    },
+    "cpu": {
+      "steps": 2,
+      "msPerStep": 110.1,
+      "fps": 9.1
+    },
+    "readbackMs": 4.9,
+    "readbackMB": 7.63,
+    "speedup": 14.5
+  }
+}

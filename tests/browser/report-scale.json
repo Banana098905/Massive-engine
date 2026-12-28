@@ -1,0 +1,206 @@
+{
+  "when": "2026-12-23T13:32:08.182Z",
+  "kind": "p8-scale-stages",
+  "adapterMode": "metal",
+  "env": {
+    "platform": "darwin",
+    "arch": "arm64",
+    "node": "v24.21.0"
+  },
+  "config": {
+    "smoothingRadius": 0.5,
+    "spacing": 0.3,
+    "substeps": 1,
+    "bucketCount": 131072,
+    "bucketCapacity": 64,
+    "warmup": 5,
+    "measured": 10,
+    "note": "P2 の 100K と同じ h=0.5・bucket 設定。箱は粒子雲に合わせて拡大。"
+  },
+  "stages": [
+    {
+      "particles": 100000,
+      "steps": 10,
+      "warmup": 5,
+      "timesMs": [
+        9.1,
+        7.6,
+        9.1,
+        8.4,
+        8.9,
+        8.6,
+        9.3,
+        8.9,
+        9.8,
+        9.1
+      ],
+      "medianMs": 9.1,
+      "p95Ms": 9.8,
+      "fps": 109.9,
+      "readbackMs": 9.7,
+      "readbackMB": 7.63,
+      "overflowCells": 0,
+      "maxNeighbors": 27,
+      "finite": true,
+      "enableMs": 28.6,
+      "gpuBufferMB": 40.13,
+      "cpuBufferMB": 4.39,
+      "mem": {
+        "jsHeapUsedMB": 17.4,
+        "jsHeapTotalMB": 23.4
+      },
+      "limits": {
+        "maxBufferSize": 4294967292,
+        "maxStorageBufferBindingSize": 4294967292,
+        "maxComputeWorkgroupsPerDimension": 65535
+      },
+      "adapterInfo": {
+        "vendor": "apple",
+        "architecture": "metal-3",
+        "device": ""
+      },
+      "status": "reached",
+      "wallSeconds": 0.3
+    },
+    {
+      "particles": 250000,
+      "steps": 10,
+      "warmup": 5,
+      "timesMs": [
+        44.7,
+        44.5,
+        49.4,
+        49.9,
+        50.1,
+        49.4,
+        50.3,
+        47.1,
+        48,
+        46.2
+      ],
+      "medianMs": 49.4,
+      "p95Ms": 50.3,
+      "fps": 20.2,
+      "readbackMs": 14.5,
+      "readbackMB": 19.07,
+      "overflowCells": 859,
+      "maxNeighbors": 136,
+      "finite": true,
+      "enableMs": 20.1,
+      "gpuBufferMB": 51.57,
+      "cpuBufferMB": 10.97,
+      "mem": {
+        "jsHeapUsedMB": 17.4,
+        "jsHeapTotalMB": 23.4
+      },
+      "limits": {
+        "maxBufferSize": 4294967292,
+        "maxStorageBufferBindingSize": 4294967292,
+        "maxComputeWorkgroupsPerDimension": 65535
+      },
+      "adapterInfo": {
+        "vendor": "apple",
+        "architecture": "metal-3",
+        "device": ""
+      },
+      "status": "reached",
+      "wallSeconds": 0.7
+    },
+    {
+      "particles": 500000,
+      "steps": 10,
+      "warmup": 5,
+      "timesMs": [
+        174.7,
+        180.7,
+        162,
+        171.2,
+        165.4,
+        165.3,
+        154.7,
+        156.7,
+        144.7,
+        140.4
+      ],
+      "medianMs": 165.3,
+      "p95Ms": 180.7,
+      "fps": 6,
+      "readbackMs": 31.5,
+      "readbackMB": 38.15,
+      "overflowCells": 5312,
+      "maxNeighbors": 192,
+      "finite": true,
+      "enableMs": 44.4,
+      "gpuBufferMB": 70.65,
+      "cpuBufferMB": 21.93,
+      "mem": {
+        "jsHeapUsedMB": 17.4,
+        "jsHeapTotalMB": 23.4
+      },
+      "limits": {
+        "maxBufferSize": 4294967292,
+        "maxStorageBufferBindingSize": 4294967292,
+        "maxComputeWorkgroupsPerDimension": 65535
+      },
+      "adapterInfo": {
+        "vendor": "apple",
+        "architecture": "metal-3",
+        "device": ""
+      },
+      "status": "reached",
+      "wallSeconds": 2.7
+    },
+    {
+      "particles": 1000000,
+      "steps": 10,
+      "warmup": 5,
+      "timesMs": [
+        797.5,
+        810,
+        787.2,
+        800.9,
+        791.7,
+        792.8,
+        767.1,
+        734.7,
+        737.4,
+        734.8
+      ],
+      "medianMs": 791.7,
+      "p95Ms": 810,
+      "fps": 1.3,
+      "readbackMs": 76.1,
+      "readbackMB": 76.29,
+      "overflowCells": 35222,
+      "maxNeighbors": 222,
+      "finite": true,
+      "enableMs": 54.7,
+      "gpuBufferMB": 108.79,
+      "cpuBufferMB": 43.87,
+      "mem": {
+        "jsHeapUsedMB": 17.4,
+        "jsHeapTotalMB": 23.4
+      },
+      "limits": {
+        "maxBufferSize": 4294967292,
+        "maxStorageBufferBindingSize": 4294967292,
+        "maxComputeWorkgroupsPerDimension": 65535
+      },
+      "adapterInfo": {
+        "vendor": "apple",
+        "architecture": "metal-3",
+        "device": ""
+      },
+      "status": "reached",
+      "wallSeconds": 12.7
+    }
+  ],
+  "cpuComparison": {
+    "particles": 100000,
+    "steps": 2,
+    "msPerStep": 238.75,
+    "fps": 4.2,
+    "finite": true
+  },
+  "pageErrors": []
+}

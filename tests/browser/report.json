@@ -1,15 +1,358 @@
 {
-  "when": "2026-12-08T05:12:23.145Z",
+  "when": "2026-12-10T07:49:58.232Z",
   "userAgent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/159.0.8154.6 Safari/537.36",
   "renderer": "SwiftShader(ソフトウェアGL)想定: --use-angle=swiftshader",
-  "pass": 0,
+  "pass": 57,
   "fail": 1,
   "results": [
     {
+      "name": "起動と描画（非空・GLエラー無し）",
+      "ok": true,
+      "ms": 980,
+      "detail": "{\"nonBg\":7415,\"drawCalls\":1,\"tri\":12,\"initMs\":72}"
+    },
+    {
+      "name": "カメラ変更で画像が変わる／正投影",
+      "ok": true,
+      "ms": 845,
+      "detail": "{\"perspectiveDiff\":7925,\"orthoDiff\":5308}"
+    },
+    {
+      "name": "リサイズ・高DPI追従",
+      "ok": true,
+      "ms": 907,
+      "detail": "{\"w0\":200,\"w1\":400,\"h1\":300,\"dpr\":1}"
+    },
+    {
+      "name": "stop/start/resume・フレーム停止確認",
+      "ok": true,
+      "ms": 1428,
+      "detail": "{\"before\":19,\"after\":50}"
+    },
+    {
+      "name": "dispose／再生成・リスナー漏れなし・E_DISPOSED・E_CANVAS_IN_USE",
+      "ok": true,
+      "ms": 3714,
+      "detail": "{\"listeners\":\"12種 すべて対で解除\"}"
+    },
+    {
+      "name": "2インスタンス共存・片方dispose",
+      "ok": true,
+      "ms": 553,
+      "detail": "ok"
+    },
+    {
+      "name": "コンテキスト喪失→復元で自動再開",
+      "ok": true,
+      "ms": 1912,
+      "detail": "[\"lost\",\"restored\"]"
+    },
+    {
+      "name": "影 ON/OFF で画像が変わる",
+      "ok": true,
+      "ms": 588,
+      "detail": "{\"diffPixels\":840,\"shadowsFlag\":true}"
+    },
+    {
+      "name": "透明描画（ブレンド）と奥行きテスト",
+      "ok": true,
+      "ms": 268,
+      "detail": "{\"blended\":[128,128],\"without\":[255,0]}"
+    },
+    {
+      "name": "10万インスタンス: 描画コール・カリング・メモリ",
+      "ok": true,
+      "ms": 145,
+      "detail": "{\"drawCalls\":25,\"visible\":25,\"culled\":0,\"culledWhenAway\":25,\"gpuMB\":8.4}"
+    },
+    {
+      "name": "ピッキング(raycast)・clickイベント・インスタンスID",
+      "ok": true,
+      "ms": 1830,
+      "detail": "{\"hitDistance\":14.9,\"instanceId\":1}"
+    },
+    {
+      "name": "テクスチャ: データ/URL、解放",
+      "ok": true,
+      "ms": 554,
+      "detail": "{\"checkerValues\":2}"
+    },
+    {
+      "name": "物理(メインスレッド): 落下・衝突・インスタンス同期",
+      "ok": true,
+      "ms": 2644,
+      "detail": "{\"bodies\":300,\"stepMs\":0.7,\"pairs\":896,\"minY\":0.25}"
+    },
+    {
+      "name": "剛体ヒンジ: 支点維持・角度制限・モーターとトルク上限",
+      "ok": true,
+      "ms": 138,
+      "detail": "{\"angle\":0.30000787168027965,\"pivotError\":0.04750052922663069,\"angularVelocity\":-0.00009446016335590062}"
+    },
+    {
+      "name": "物理(Web Worker): 起動・更新・dispose",
+      "ok": true,
+      "ms": 3137,
+      "detail": "{\"y0\":0,\"minY\":0.25}"
+    },
+    {
+      "name": "シーンJSON 保存→読込→画像一致",
+      "ok": true,
+      "ms": 910,
+      "detail": "{\"diffPixels\":0,\"jsonKB\":8.4}"
+    },
+    {
+      "name": "ボクセル: 追加/削除/raycast/時間分割再構築/破棄",
+      "ok": true,
+      "ms": 1343,
+      "detail": "{\"chunks\":0,\"triangles\":10368,\"drawCallsBefore\":9,\"afterAdd\":10384}"
+    },
+    {
+      "name": "試作版互換API（classic script・create({count})）",
+      "ok": true,
+      "ms": 1651,
+      "detail": "{\"candidatePairs\":13149,\"overlaps\":868}"
+    },
+    {
+      "name": "品質プリセット/適応品質で解像度が変わる",
+      "ok": true,
+      "ms": 556,
+      "detail": "{\"ultraW\":400,\"lowW\":240}"
+    },
+    {
+      "name": "エラー通知: updateコールバックの例外でも継続",
+      "ok": true,
+      "ms": 720,
+      "detail": "{\"calls\":37,\"errors\":1}"
+    },
+    {
+      "name": "create/dispose 50回ループでGPUリソースが増えない",
+      "ok": true,
+      "ms": 800,
+      "detail": "ok"
+    },
+    {
+      "name": "差分転送: 一部だけ更新しても画像が全更新と一致し、転送量が減る",
+      "ok": true,
+      "ms": 17389,
+      "detail": "{\"firstUploadBytes\":400000,\"partialBytes\":3200,\"fullBytes\":400000}"
+    },
+    {
+      "name": "加算合成(additive)の発光パーティクル: 描画・ドローコール1・加算で重なると明るい",
+      "ok": true,
+      "ms": 228,
+      "detail": "{\"aliveAfter\":41,\"maxRedOne\":51,\"maxRedMany\":255}"
+    },
+    {
+      "name": "visibilityFilter フック: 外部の可視判定でメッシュを描画から除外",
+      "ok": true,
+      "ms": 294,
+      "detail": "{\"all\":2,\"filtered\":1,\"visibilityCulled\":1}"
+    },
+    {
       "name": "Profiler統合: CPU/更新/描画/ドローコールを集計・GPU非対応は null で明示",
+      "ok": true,
+      "ms": 1038,
+      "detail": "{\"frames\":47,\"gpuSupported\":true,\"cpuMedianMs\":0.1,\"p95\":0.3}"
+    },
+    {
+      "name": "Engine統合: enableCollision（固定ステップ自動step・イベント）／addAnimator／addSystem／enableInput／DebugDraw 既定OFF",
+      "ok": true,
+      "ms": 1100,
+      "detail": "{\"collisionSteps\":0,\"events\":42,\"debugLines\":160,\"overlayPixels\":1550,\"canvasNonBg\":0}"
+    },
+    {
+      "name": "静的バッチング: 結合ジオメトリは1ドローコールで元と同じ見た目",
+      "ok": true,
+      "ms": 292,
+      "detail": "{\"before\":25,\"after\":1,\"diffPx\":0}"
+    },
+    {
+      "name": "Core: modules・config・logger・プラグイン・setScene/setCamera・disposeAsync が公開APIで動く",
+      "ok": true,
+      "ms": 129,
+      "detail": "{\"modules\":6,\"pluginCount\":0}"
+    },
+    {
+      "name": "Geometry: 新プリミティブ（torus/capsule/cone/circle/ring）が描画でき GL エラーなし",
+      "ok": true,
+      "ms": 320,
+      "detail": "{\"nonBg\":2407,\"kinds\":5}"
+    },
+    {
+      "name": "Occlusion: 壁の後ろのメッシュが visibilityFilter で除外され、無効化で戻る",
+      "ok": true,
+      "ms": 152,
+      "detail": "{\"culled\":1,\"tested\":1,\"before\":1}"
+    },
+    {
+      "name": "Renderer: WebGL2 バックエンドの共通インターフェース・能力・リソース生成/解放",
+      "ok": true,
+      "ms": 308,
+      "detail": "{\"maxTex\":8192,\"extensions\":16,\"coreTiers\":7}"
+    },
+    {
+      "name": "Renderer: auto は WebGL2 を選び、WebGPU の実装状況と API の有無を区別する",
+      "ok": true,
+      "ms": 146,
+      "detail": "{\"selected\":\"webgl2\",\"webgpuApi\":true,\"webgpuStatus\":\"available\"}"
+    },
+    {
+      "name": "Renderer: コンテキスト喪失でユーザー生成リソースは無効になり、復元後も自動再生成されない",
+      "ok": true,
+      "ms": 1327,
+      "detail": "{\"reason\":\"WebGL context lost\"}"
+    },
+    {
+      "name": "Renderer: WebGPU はアダプタ不可なら明示エラー（WebGL2 へ偽装しない）、Native 未実装、不正名は E_BACKEND_INVALID",
+      "ok": true,
+      "ms": 132,
+      "detail": "{\"webgpu\":\"E_WEBGPU_ADAPTER\",\"native\":\"E_BACKEND_UNAVAILABLE\",\"bad\":\"E_BACKEND_INVALID\"}"
+    },
+    {
+      "name": "Game: 実ブラウザで起動・描画・停止/再開・一時停止中も描画が続く",
       "ok": false,
-      "ms": 2273,
-      "detail": "page.evaluate: Error: frame 未集計"
+      "ms": 1632,
+      "detail": "page.evaluate: Error: GLエラー"
+    },
+    {
+      "name": "Game: 非表示タブ相当（handleVisibility）で停止し、復帰で再開・時間が飛ばない",
+      "ok": true,
+      "ms": 1327,
+      "detail": "{\"frames\":43}"
+    },
+    {
+      "name": "Game: シーンを 12 回切り替えても GPU ジオメトリ/バイト・剛体・Node が増えない",
+      "ok": true,
+      "ms": 2421,
+      "detail": "{\"geometries\":4,\"gpuBytes\":359744,\"afterUnload\":0}"
+    },
+    {
+      "name": "Game: Engine の Web Worker 物理が Game のループ下で動き、一時停止で止まる",
+      "ok": true,
+      "ms": 2755,
+      "detail": "{\"y1\":4.82,\"y2\":0.25}"
+    },
+    {
+      "name": "Game: キーボード/マウスの実イベントで pressed/down/released と視点移動量が取れる",
+      "ok": true,
+      "ms": 594,
+      "detail": "PdddddddddR"
+    },
+    {
+      "name": "Game: 大量 Entity（10万）の ECS 更新 + 剛体 300 個を同時に回す",
+      "ok": true,
+      "ms": 2714,
+      "detail": "{\"frames\":152,\"updateMs\":0.3,\"cpuMs\":1.7,\"fixedMs\":1.4}"
+    },
+    {
+      "name": "Streaming: 実描画で地形が表示され、GL エラーなし。チャンクの読み込み・解放で GPU 資源が増え続けない",
+      "ok": true,
+      "ms": 1176,
+      "detail": "{\"nonBg\":100601,\"geo0\":36,\"geo1\":75,\"gpuMB\":1.3,\"unloaded\":334}"
+    },
+    {
+      "name": "Streaming: 描画器の統計（カリング・LOD・DrawCall）と StreamingWorld の統計が整合する",
+      "ok": true,
+      "ms": 501,
+      "detail": "{\"culled\":63,\"visible\":18,\"lod\":[12,20,34,15],\"drawCalls\":45,\"triCulled\":40138,\"triAll\":42994}"
+    },
+    {
+      "name": "Streaming: 高さ場の物理（球・箱・カプセルが実地形の上に静止し、Entity が休眠→復元される）",
+      "ok": true,
+      "ms": 976,
+      "detail": "{\"sphereY\":9.22,\"ground\":8.72}"
+    },
+    {
+      "name": "デモ: オープンワールドが起動し、自動前進でチャンクが読み込まれ・解放され、エラーが出ない",
+      "ok": true,
+      "ms": 21091,
+      "detail": "{\"fps\":24.9,\"p95\":72.7,\"maxMs\":370.7,\"loaded\":7,\"unloaded\":0,\"chunks\":37}"
+    },
+    {
+      "name": "ページ起動 /index.html",
+      "ok": true,
+      "ms": 5118,
+      "detail": ""
+    },
+    {
+      "name": "ページ起動 /examples/basic-scene.html",
+      "ok": true,
+      "ms": 3178,
+      "detail": ""
+    },
+    {
+      "name": "ページ起動 /examples/physics-demo.html",
+      "ok": true,
+      "ms": 3643,
+      "detail": ""
+    },
+    {
+      "name": "ページ起動 /examples/resource-demo.html",
+      "ok": true,
+      "ms": 3204,
+      "detail": ""
+    },
+    {
+      "name": "ページ起動 /examples/voxel-demo.html",
+      "ok": true,
+      "ms": 3001,
+      "detail": ""
+    },
+    {
+      "name": "ページ起動 /examples/embed-example.html",
+      "ok": true,
+      "ms": 3092,
+      "detail": ""
+    },
+    {
+      "name": "ページ起動 /examples/module-example.html",
+      "ok": true,
+      "ms": 2944,
+      "detail": ""
+    },
+    {
+      "name": "ページ起動 /examples/game-sample.html",
+      "ok": true,
+      "ms": 3150,
+      "detail": ""
+    },
+    {
+      "name": "ページ起動 /examples/open-world-demo.html",
+      "ok": true,
+      "ms": 2761,
+      "detail": ""
+    },
+    {
+      "name": "ページ起動 /examples/game-input-demo.html",
+      "ok": true,
+      "ms": 3988,
+      "detail": ""
+    },
+    {
+      "name": "ページ起動 /examples/game-entity-demo.html",
+      "ok": true,
+      "ms": 2665,
+      "detail": ""
+    },
+    {
+      "name": "ページ起動 /examples/game-scene-demo.html",
+      "ok": true,
+      "ms": 2980,
+      "detail": ""
+    },
+    {
+      "name": "ページ起動 /examples/core-modules-demo.html",
+      "ok": true,
+      "ms": 2783,
+      "detail": ""
+    },
+    {
+      "name": "ページ起動 /bench/index.html?quick=1",
+      "ok": true,
+      "ms": 2734,
+      "detail": ""
     }
-  ]
+  ],
+  "note": "2026-12-10 のフルスイート記録。P1 の部分実行が report.json を上書きしたため、P2 で P0 土台から復元した。"
 }

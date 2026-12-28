@@ -8,8 +8,8 @@ const tnow = () => (typeof performance !== 'undefined' ? performance.now() : Dat
 
 /**
  * @param {TerrainGenerator} gen
- * @param {{cx:number, cz:number, chunkSize:number, cells:number, steps:number[], meshLods?:boolean, geomorph?:boolean}} job
- * @returns {{data:TerrainChunkData, lods:(object|null)[], genMs:number, meshMs:number}}
+ * @param {{cx:number, cz:number, chunkSize:number, cells:number, steps:Array<number>, meshLods:(boolean|undefined), geomorph:(boolean|undefined)}} job
+ * @returns {{data:TerrainChunkData, lods:Array<(object|null)>, genMs:number, meshMs:number}}
  */
 export function runTerrainJob(gen, job) {
   const g0 = tnow(), data = gen.generateChunk(job.cx, job.cz, { chunkSize: job.chunkSize, cells: job.cells }), g1 = tnow();

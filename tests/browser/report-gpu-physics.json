@@ -1,0 +1,40 @@
+{
+  "when": "2026-12-23T09:40:10.332Z",
+  "suite": "P5-A GPU Physics Architecture real-browser E2E",
+  "adapterMode": "metal",
+  "note": "Chromium + Metal（Apple Silicon 実 GPU）。",
+  "pass": 5,
+  "fail": 0,
+  "results": [
+    {
+      "name": "Physics: 実 GPU の積分が CPU ミラーと一致し、固定ステップが動く",
+      "ok": true,
+      "ms": 113,
+      "detail": "{\"bodies\":32,\"maxErr\":7.152557373046875e-7,\"tick\":10,\"gpuTimeMs\":null}"
+    },
+    {
+      "name": "Physics: instance 出力を GPU が書き、Renderer が readback なしで描画",
+      "ok": true,
+      "ms": 100,
+      "detail": "{\"bodies\":64,\"pixels\":6680,\"firstPosition\":[-4,2.85,0]}"
+    },
+    {
+      "name": "Physics: Buffer 再利用・Device Lost",
+      "ok": true,
+      "ms": 105,
+      "detail": "{\"capacity\":128,\"deviceLost\":\"E_DEVICE_LOST\"}"
+    },
+    {
+      "name": "Physics: WebGL2 は CPU ミラーで動作し GPU を偽装しない",
+      "ok": true,
+      "ms": 126,
+      "detail": "{\"effectiveMode\":\"cpu\",\"y\":4.992,\"bindCode\":\"E_BACKEND_UNSUPPORTED\",\"pixels\":3136,\"box\":\"Mesh\"}"
+    },
+    {
+      "name": "デモ gpu-physics-lab.html（GPU/CPU 切替・固定ステップ）",
+      "ok": true,
+      "ms": 569,
+      "detail": "{\"gpu\":{\"mode\":\"gpu\",\"tick\":34,\"substeps\":1,\"gpuMs\":0.082205,\"syncMs\":10.200000017881393,\"cpuMs\":0,\"bufferBytes\":98400,\"fps\":0},\"cpu\":{\"mode\":\"cpu\",\"tick\":39,\"substeps\":1,\"gpuMs\":0.082205,\"syncMs\":1.199999988079071,\"cpuMs\":0.09999999403953552,\"bufferBytes\":98400,\"fps\":0},\"bodies\":512,\"bufferBytes\":98400}"
+    }
+  ]
+}

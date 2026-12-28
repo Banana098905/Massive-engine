@@ -1,0 +1,31 @@
+{
+  "when": "2026-12-23T09:18:24.841Z",
+  "suite": "P4 glTF assets",
+  "adapterMode": "swiftshader",
+  "note": "Chromium + SwiftShader（WebGL2 ソフトウェア描画）。実 GPU の結果ではない。",
+  "env": {
+    "platform": "darwin",
+    "arch": "arm64",
+    "node": "v24.21.0"
+  },
+  "pass": 3,
+  "fail": 0,
+  "results": [
+    {
+      "name": "glTF デモの起動",
+      "ok": true,
+      "detail": "{\"pageErrors\":[]}"
+    },
+    {
+      "name": "BoxTextured が描画される（色の多様性 = テクスチャ）",
+      "ok": true,
+      "detail": "{\"pixels\":540000,\"distinctColors\":662}"
+    },
+    {
+      "name": "BoxAnimated の 2 時点で描画が変わる（アニメーション再生）",
+      "ok": true,
+      "detail": "{\"timeA\":0.15,\"timeB\":0.65,\"diffPixels\":3716,\"pose\":{\"a\":[[\"node-2\",[0,0,0],[0,0,0,-1]],[\"node-0\",[0,0.302,0],[0,0,0,1]]],\"b\":[[\"node-2\",[0,0,0],[0,0,0,-1]],[\"node-0\",[0,1.31,0],[0,0,0,1]]]}}"
+    }
+  ],
+  "pageErrors": []
+}

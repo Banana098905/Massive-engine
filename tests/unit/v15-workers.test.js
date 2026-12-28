@@ -81,8 +81,10 @@ test('[3] 生成のキャンセル: 待機中は即取り消し・実行中は�
 test('[3] 優先順位: 近い（priority が小さい）チャンクが先に完了する', async () => {
   const pool = new TerrainWorkerPool({ terrain: { seed: 'p' }, workers: 1 }); const order = [];
   const first = pool.submit(JOB, 0); const ts = [9, 3, 7, 1, 5].map(p => { const t = pool.submit(Object.assign({}, JOB, { cx: p }), p, p); return t; });
-  const t0 = Date.now(); const seen = new Set(); while (ts.some(t => t.state !== 'done') && Date.now() - t0 < 15000) { for (const t of ts) if (t.state === 'done' && !seen.has(t)) { seen.add(t); order.push(t.tag); } await sleep(1); }
-  for (const t of ts) if (t.state === 'done' && !seen.has(t)) { seen.add(t); order.push(t.tag); }
+  const t0 = Date.now(); while (ts.some(t => t.state !== 'done') && Date.now() - t0 < 15000) await sleep(1);
+  // 完了時刻（プールが記録する doneAt）で並べる。1ms ポーリングだと同時完了時に配列順で
+  // 記録されてしまうため（テスト側の競合）、実際の完了順をそのまま検証する。
+  for (const t of ts.filter(t => t.state === 'done').sort((a, b) => a.doneAt - b.doneAt)) order.push(t.tag);
   await waitTask(first); try { assert.deepEqual(order, [1, 3, 5, 7, 9]); } finally { pool.dispose(); }
 });
 test('[3] StreamingWorld: 範囲外へ出たチャンクの生成を取り消す（高速移動で無駄な生成を溜めない）', async () => {
