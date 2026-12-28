@@ -1,0 +1,52 @@
+{
+  "when": "2026-12-10T12:44:36.353Z",
+  "kind": "fluid-sph-cpu-benchmark",
+  "mode": "cpu",
+  "note": "CPU SPH。GPU ソルバは未実装（effectiveMode は常に cpu）。",
+  "results": [
+    {
+      "particles": 1000,
+      "totalMs": 2.99,
+      "densityMs": 1.57,
+      "pressureMs": 0.01,
+      "neighborMs": 0.05,
+      "integrateMs": 2.52,
+      "avgDensity": 28.23,
+      "avgNeighbors": 60.4,
+      "memoryBytes": 46000
+    },
+    {
+      "particles": 5000,
+      "totalMs": 15.45,
+      "densityMs": 7.82,
+      "pressureMs": 0.05,
+      "neighborMs": 0.2,
+      "integrateMs": 11.45,
+      "avgDensity": 27.91,
+      "avgNeighbors": 61,
+      "memoryBytes": 230000
+    },
+    {
+      "particles": 10000,
+      "totalMs": 48.01,
+      "densityMs": 14.28,
+      "pressureMs": 0.1,
+      "neighborMs": 0.51,
+      "integrateMs": 22.58,
+      "avgDensity": 34.91,
+      "avgNeighbors": 63.5,
+      "memoryBytes": 460000
+    },
+    {
+      "particles": 50000,
+      "totalMs": 56.32,
+      "densityMs": 27.91,
+      "pressureMs": 0.04,
+      "neighborMs": 1.7,
+      "integrateMs": 25.98,
+      "avgDensity": 34.68,
+      "avgNeighbors": 63.9,
+      "memoryBytes": 2300000
+    }
+  ]
+}

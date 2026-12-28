@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="ja"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>MASSIVE ENGINE 3.0 — Collision Detection Benchmark</title>
+<style>
+  body{margin:0;background:#0b111c;color:#dbe6f3;font:14px/1.5 system-ui,sans-serif}
+  header{padding:12px 16px;border-bottom:1px solid #1d2b3f;display:flex;gap:12px;align-items:center;flex-wrap:wrap}
+  h1{font-size:16px;margin:0}
+  .wrap{padding:12px;display:flex;gap:12px;flex-wrap:wrap}
+  canvas{width:420px;height:280px;background:#0e1522;border-radius:8px;display:block}
+  .panel{flex:1;min-width:520px;background:#101a29;border:1px solid #1d2b3f;border-radius:8px;padding:12px}
+  button{background:#2e6ea6;border:1px solid #5aa6e8;color:#fff;border-radius:6px;padding:7px 14px;cursor:pointer}
+  table{border-collapse:collapse;width:100%;font-family:ui-monospace,monospace;font-size:11px}
+  th,td{padding:3px 5px;border-bottom:1px solid #1a2940;text-align:right} th{color:#7f9ab5;font-weight:normal} th:first-child,td:first-child{text-align:left}
+  pre{background:#0a1320;border:1px solid #1d2b3f;border-radius:6px;padding:8px;font-size:11px;overflow:auto;max-height:240px}
+  #status{color:#9fb6cc}
+</style></head>
+<body>
+<header><h1>MASSIVE ENGINE 3.0 — Collision Detection Benchmark</h1><button id="run">Run benchmark</button><span id="status">idle</span></header>
+<div class="wrap">
+  <canvas id="view"></canvas>
+  <div class="panel">
+    <table id="table"><thead><tr><th>Bodies</th><th>SAP ms</th><th>Hash ms</th><th>BVH ms</th><th>SAP pairs</th><th>Hash pairs</th><th>BVH pairs</th><th>Contacts</th><th>GPU BP ms</th><th>GPU pairs</th><th>GPU overflow</th><th>Memory MB</th></tr></thead><tbody></tbody></table>
+    <p style="color:#7f9ab5;font-size:12px">SAP / Hash / BVH は CPU の Broad+Narrow+Solver 時間。GPU BP は encode + submit + pair readback の CPU 壁時計（timestamp ではない）。同じ初期状態を各方式の前に復元している。</p>
+    <pre id="json">（結果 JSON）</pre>
+  </div>
+</div>
+<script type="module">
+import * as ME from '../dist/massive-engine.esm.js';
+import { runCollisionBenchmark } from './collision-benchmark.mjs';
+const $ = id => document.getElementById(id);
+const err = m => { $('status').textContent = String(m && m.message ? m.message : m); console.error(m); };
+let engine = null;
+try {
+  engine = new ME.Engine({ canvas: $('view'), backend: 'webgpu', controls: false });
+  await engine.initializeAsync();
+  $('status').textContent = 'ready';
+} catch (e) { err('WebGPU を初期化できません: ' + e.message); }
+const tbody = $('table').querySelector('tbody');
+function row(r) {
+  const tr = document.createElement('tr');
+  const cells = [r.count, r.sap.totalMs, r.hash.totalMs, r.bvh.totalMs, r.sap.pairs, r.hash.pairs, r.bvh.pairs, r.sap.contacts, r.gpu ? r.gpu.totalMs : 'n/a', r.gpu ? r.gpu.pairs : 'n/a', r.gpu ? (r.gpu.overflowCells + r.gpu.overflowPairs) : 'n/a', (r.memoryBytes / 1048576).toFixed(1)];
+  for (const v of cells) { const td = document.createElement('td'); td.textContent = v; tr.append(td); }
+  tbody.append(tr);
+}
+async function run(opts = {}) {
+  if (!engine) throw new Error('WebGPU が利用できません。');
+  $('status').textContent = '実行中…'; tbody.textContent = '';
+  const report = await runCollisionBenchmark(ME, { engine, ...opts });
+  for (const r of report.results) row(r);
+  $('json').textContent = JSON.stringify(report, null, 2);
+  $('status').textContent = '完了';
+  window.__collisionBench.results = report;
+  return report;
+}
+window.__collisionBench = { engine, run, results: null };
+</script>
+</body></html>

@@ -1,0 +1,44 @@
+{
+  "when": "2026-12-10T12:06:06.536Z",
+  "kind": "soft-body-cpu-benchmark",
+  "mode": "cpu",
+  "note": "CPU XPBD。GPU ソルバは未実装（effectiveMode は常に cpu）。",
+  "results": [
+    {
+      "segments": 10,
+      "nodes": 121,
+      "constraints": 600,
+      "iterations": 8,
+      "substeps": 2,
+      "stepMs": 0.808,
+      "memoryBytes": 18796
+    },
+    {
+      "segments": 20,
+      "nodes": 441,
+      "constraints": 2400,
+      "iterations": 8,
+      "substeps": 2,
+      "stepMs": 1.366,
+      "memoryBytes": 71916
+    },
+    {
+      "segments": 32,
+      "nodes": 1089,
+      "constraints": 6144,
+      "iterations": 8,
+      "substeps": 2,
+      "stepMs": 3.522,
+      "memoryBytes": 181068
+    },
+    {
+      "segments": 45,
+      "nodes": 2116,
+      "constraints": 12150,
+      "iterations": 8,
+      "substeps": 2,
+      "stepMs": 6.898,
+      "memoryBytes": 355216
+    }
+  ]
+}

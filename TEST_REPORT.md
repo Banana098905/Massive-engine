@@ -1,177 +1,380 @@
 # MASSIVE ENGINE 3.0 — テストレポート
 
-最終更新: 引き継ぎ時点
-このファイルには**実際に実行した**テストと結果だけを記録しています。実行していないものは「未検証」と明記します。
+## P8 大規模検証（2026-12-23・最新・最終段階）
 
-## 1. 実行環境
-
-| 項目 | 内容 |
+### 環境
+| 項目 | 値 |
 |---|---|
-| OS | macOS（Apple Silicon） |
+| OS / CPU | macOS 26.7.2（25G332）/ Apple M2（arm64） |
+| GPU | Apple M2 / WebGPU Metal（`metal-3`、実 GPU） |
+| ブラウザ | Playwright 1.65.2 の Chromium（headless） |
+| Node.js / npm | v24.21.0 / 11.19.0 |
+
+### 段階計測（`node tests/browser/run-scale.mjs` → `report-scale.json`）
+| 粒子数 | 中央値 ms/step | p95 | fps | overflow | maxNeighbors | 有限性 | GPU バッファ（計算値） |
+|---|---|---|---|---|---|---|---|
+| 100K | 9.1 | 9.8 | 109.9 | 0 | 27 | OK | 40.13 MB |
+| 250K | 49.4 | 50.3 | 20.2 | 859 | 136 | OK | 51.57 MB |
+| 500K | 165.3 | 180.7 | 6.0 | 5,312 | 192 | OK | 70.65 MB |
+| 1M | 791.7 | 810 | 1.3 | 35,222 | 222 | OK | 108.79 MB |
+
+- 全 4 段階に到達（OOM・デバイス喪失なし）。overflow のある段階は**性能値のみ有効**で物理精度は保証しない。
+- CPU 100K 比較: 238.75 ms/step（4.2 fps、2 step 平均。別実行では 409、P2 は 110.1）。セッション・負荷で大きく変動する。
+- 同一条件の再計測で 100K 8.2 / 250K 53.0 / 500K 219.7 / 1M 1,039.4 ms の回もあり、熱・負荷の影響を含む。
+
+### 1 時間連続稼働（`node tests/browser/run-soak.mjs 3700` → `soak-log.json`）
+- 開始 / 終了: 2026-12-23T12:27:17Z / 2026-12-23T13:29:26Z、**3,730 秒**（3,600 秒以上）、60 サンプル。
+- クラッシュ・デバイス喪失なし、NaN なし、JS ヒープは 18.4 → 17.4 MB（単調増加なし）。
+- ms/step の中央値 5.313（全 60 分）。最初の 10 分 6.992 → 最後の 10 分 9.098 で、既定の基準では**性能劣化あり**。ただし分 58〜60 は 4〜5 ms 台に戻っており、**熱による劣化とは断定できない**（原因未確定）。
+- overflow は 99,744 セル（粒子の堆積による。物理精度の評価には使わない）。
+
+### メモリ
+- 実測: JS ヒープ 18.4 MB（全段階、`performance.memory`）。
+- 計算値: GPU バッファ 40.13 → 108.79 MB / CPU 粒子バッファ 4.39 → 43.87 MB。
+- NOT VERIFIED: GPU 実確保量、プロセス RSS、external memory。
+
+### 最終チェック
+| コマンド | 結果 |
+|---|---|
+| `npm test` | **558 / 558 成功**（件数は減っていない） |
+| `npm run build` | 成功 |
+| `npm run types:check` | 成功（終了コード 0） |
+| `npm run docs:api` | **終了コード 1**（HTML は `docs/api-generated/` に 204 エントリ生成。32 件の型注釈解析エラー） |
+| リンク切れ | **116 リンク / 切れ 0**（140 Markdown ファイル、P8 で再計測） |
+
+- `docs:api` の終了コードは P6 検証側の「0」と P7 報告の「1」が食い違っていた。P8 で同一環境において再実行した結果は **1**。P6 の「0」は `npm run docs:api | tail` のパイプで `$?` が `tail` の終了コードを見ていた計測ミスと判断する（環境差ではない）。警告 32 件は型注釈の書き方によるもので、握りつぶしていない。
+
+### 未検証の範囲
+- 他 GPU・OS・ブラウザ。
+- 1M の物理精度（overflow）。
+- GPU メモリの実測。
+
+---
+
+## P7 配布基盤（前段階・履歴）
+
+### 環境
+| 項目 | 値 |
+|---|---|
+| OS / CPU | macOS 26.7.2（25G332）/ Apple M2（arm64） |
+| Node.js / npm | v24.21.0 / 11.19.0 |
+| TypeScript / JSDoc | 7.1.2 / 4.0.5（開発依存） |
+
+### 実行結果
+| コマンド | 結果 | 備考 |
+|---|---|---|
+| `npm test` | **558 / 558 成功、失敗 0** | 回帰なし。 |
+| `npm run build` | 成功 | |
+| `npm run types:check` | 成功（終了コード 0） | |
+| `npm run types:emit` | 成功 | `types-generated/` に `.d.ts` **120 個**（トップ階層 62 + 8 サブディレクトリ内 58）。 |
+| `npm run docs:api` | HTML 生成（jsdoc の終了コードは **1**） | `docs/api-generated/` に 204 エントリ。TS 風型注釈の解析警告が残る。 |
+| `npm pack --dry-run` | **131 ファイル**、2.8 MB（packed）/ 10.3 MB（unpacked） | `index.d.ts` を含む。 |
+| Tarball install テスト | **成功** | `import('massive-engine')`・`import('massive-engine/src/math.js')`・`index.d.ts` の同梱を確認。 |
+
+### ライセンス
+- 決定していない。`UNLICENSED` のまま、`LICENSE` は未作成。比較表と下書きは `P7_DISTRIBUTION_REPORT.md` / `docs/LICENSE-MIT.draft.txt`。
+
+### 未検証の範囲
+- 所有者によるライセンス決定と `LICENSE` 追加。
+- Studio / BLOCKCRAFT / P5-E の統合（ZIP 内に実体が無い）。
+- npm レジストリへの公開（ライセンス未決定のため実施しない）。
+- GitHub Actions の実 CI、他ブラウザ・他 GPU。
+- JSDoc の解析警告の完全解消。
+
+---
+
+## P6 開発者体験（前段階・履歴）
+
+### 環境
+| 項目 | 値 |
+|---|---|
+| OS / CPU | macOS 26.7.2（25G332）/ Apple M2（arm64） |
+| Node.js / npm | v24.21.0 / 11.19.0 |
+| TypeScript / JSDoc | 7.1.2 / 4.0.5（開発依存） |
+| ブラウザ | Playwright 1.65.2 の Chromium（WebGL2 は SwiftShader、WebGPU は Metal） |
+
+### 実行結果
+| コマンド | 結果 | 備考 |
+|---|---|---|
+| `npm test` | **558 / 558 成功、失敗 0** | position 罠 4 件を追加。 |
+| `npm run build` | 成功 | |
+| `npm run types:check`（tsc） | **成功（終了コード 0）** | `index.d.ts` + `tests/types/sample.ts` を strict でチェック。 |
+| `npm run types:emit`（tsc） | 成功 | `types-generated/` に 120 個の `.d.ts`（トップ階層 62 + サブディレクトリ 58）。ルート `index.d.ts` は対象外（手書き）。 |
+| `npm run docs:api`（jsdoc） | 成功（警告あり） | `docs/api-generated/` に HTML。TS 風型注釈の解析警告。 |
+| `npm run api:inventory` | 成功 | 373 exports / `docs/API.md` 記載 77 / 未記載 296。 |
+| `node tests/browser/run-gpu-contact-solver.mjs`（Metal） | **5 / 5 成功** | 角 Impulse 比較は動的 3 箱のみを対象。 |
+
+### position の罠（テスト結果）
+| 操作 | 結果 |
+|---|---|
+| 素の `Float64Array.set(1,2,3)` | 例外も警告も無く値は `[0,0,0]` のまま（無言で壊れる） |
+| `Node.position.set(1,2,3)`（P6 後） | `[1,2,3]` になり `markDirty()` される |
+| `Node.position.set([7,8,9])` / `set([1,2],1)` | 従来の TypedArray 動作を維持 |
+| `Node.scale.set(1,2,3)` | 従来どおり無言で無視（未対策・文書化） |
+
+### 未検証の範囲
+- 全公開 API の型は定義していない（主要 API のみ）。
+- JSDoc の警告解消、生成ドキュメントの内容レビュー。
+- GitHub Actions の実 CI。
+- 他ブラウザ・他 GPU。
+
+---
+
+## P5 物理の実用化（前段階・履歴）
+
+### 環境
+| 項目 | 値 |
+|---|---|
+| OS / CPU | macOS 26.7.2（25G332）/ Apple M2（arm64） |
+| Node.js / npm | v24.21.0 / 11.19.0 |
+| ブラウザ | Playwright 1.65.2 の Chromium。WebGL2 は SwiftShader、WebGPU は Metal（`apple/metal-3`、実 GPU） |
+| esbuild | 0.28.2 |
+
+### 実行結果
+| コマンド | 結果 | 備考 |
+|---|---|---|
+| `npm test` | **554 / 554 成功、失敗 0** | 剛体 5 件 + 逆慣性 1 件を追加。 |
+| `npm run build` | 成功 | |
+| `node tests/browser/run-gpu-contact-solver.mjs`（Metal） | **5 / 5 成功** | 角 Impulse の前後比較を追加。 |
+| `node tests/browser/run-gpu-physics.mjs`（Metal） | **5 / 5 成功** | 回帰なし。 |
+| `node tests/browser/run-gpu-rigid-body.mjs`（Metal） | **9 / 9 成功** | 回帰なし。 |
+| `node tests/browser/run-rendering.mjs`（SwiftShader） | **4 / 4 成功** | `report-rendering.json` をフル実行で復元。 |
+
+### 数値結果
+| 検証 | 結果 |
+|---|---|
+| 10 段積み・300 ステップ（Warm Starting ON） | 最大変位 **0.0183 m**、最大速度 **0.0222 m/s** |
+| 同（Warm Starting OFF） | 最大変位 **5.3585 m**（崩壊） |
+| Capsule × 箱 | 箱上面 1.0 + 半長 0.5 + 半径 0.3 = 1.8 に ±0.06 で静止、貫通なし |
+| OBB × OBB（両方回転） | 深い貫通なし（y > 0.7）、接触点数 1〜4、クォータニオン正規化を確認 |
+| 箱 × 平面の接触点 | >= 3 |
+| 起床条件 | 衝突・`applyForce`・`applyTorque` のすべてで起床 |
+| GPU 角 Impulse（等方 vs ワールドテンソル、3 箱・60 ステップ） | 残留スピン **8.70 vs 1,830.70**。テンソル版は数理的に正しいが現行 Jacobi ソルバでは不安定 |
+
+### 未検証の範囲
+- 他 GPU・他 OS・他ブラウザでの GPU 物理。
+- GPU の箱 vs 地面平面（既存の半径不一致）、GPU テンソルモードの安定化。
+- CCD などの既存制限（`KNOWN_ISSUES.md`）。
+
+---
+
+## P4 アセット対応（前段階・履歴）
+
+### 環境
+| 項目 | 値 |
+|---|---|
+| OS / CPU | macOS 26.7.2（25G332）/ Apple M2（arm64） |
+| Node.js | v24.21.0 |
+| ブラウザ | Playwright 1.65.2 の Chromium（headless、WebGL2 は SwiftShader のソフトウェア描画） |
+| 画面 | ビューポート 900×600（デモ） |
+
+### 実行結果
+| コマンド | 結果 | 備考 |
+|---|---|---|
+| `npm test` | **548 / 548 成功、失敗 0** | glTF アセット 5 件を追加。 |
+| `npm run build` | 成功 | dist とルートバンドルを再生成。 |
+| `node tests/browser/run-assets.mjs` | **3 / 3 成功** | `report-assets.json`。 |
+| `node tests/browser/run-rendering.mjs --only "法線マップ"` | 成功 | 構図を直した `screenshots/02-normal-map.png` を再撮影（3 分割すべてに描画あり）。 |
+
+### 実描画の確認内容
+| スクリーンショット | 確認したこと |
+|---|---|
+| `screenshots/06-gltf-boxtextured.png` | BoxTextured がテクスチャ付きで描画される（ピクセル 540,000 中、662 色の多様性）。ページエラー 0。 |
+| `screenshots/07-gltf-boxanimated-a.png` | BoxAnimated を t=0.15 s で描画。ノード位置 y=0.302（キー 0→1.25 s の線形補間と一致）。 |
+| `screenshots/08-gltf-boxanimated-b.png` | 同じモデルを t=0.65 s で描画。位置 y=1.31。2 画像の差分は 3,716 px で、アニメーションが再生されている。 |
+| `screenshots/02-normal-map.png` | P3 の持ち越し。3 平面（TANGENT / 法線マップ無し / 微分）が画面の各 3 分の 1 に描画される。 |
+
+### 検証した glTF の機能
+- 埋め込み画像（bufferView）・data URI 画像のバイト列、MIME、sampler の wrap/filter マッピング。
+- マテリアルの baseColor / normal テクスチャ接続、metallic / roughness 係数、PBR 有効化。
+- ノード TRS アニメーション（LINEAR / STEP）の clip 化と `GLTFAnimationPlayer` による再生。
+- 公開サンプル（BoxTextured / BoxAnimated / Fox）の解析。Fox の skin と複数アニメーションも確認。
+- 未対応の明示: `extensionsRequired` はエラー、任意拡張は警告、モーフは警告スキップ、sparse / Draco はエラー。
+
+### 未検証の範囲
+- 実 GPU・Firefox・Safari・モバイルでの描画。
+- 外部 URI の画像・バッファの取得（呼び出し側の機能）。
+- metallicRoughness / emissive / occlusion テクスチャの描画（Material にスロットが無いため未接続）。
+- glTF の sRGB 色空間の正確な再現。
+- Fox のスキニング付きアニメーション描画（skin 解析はテスト済み、描画は未実施）。
+
+---
+
+## P3 描画品質向上（前段階・履歴）
+
+### 撮影・実行環境（スクリーンショット共通）
+| 項目 | 値 |
+|---|---|
+| OS / CPU | macOS 26.7.2（25G332）/ Apple M2（arm64） |
+| 描画 | Chromium（Playwright 1.65.2）+ **SwiftShader**（WebGL2 ソフトウェア描画）。実 GPU ではない |
+| 画面 | ビューポート 800×600、描画キャンバス 480×320（デモは 900×600） |
+| Node.js | v24.21.0 |
+
+### 実行結果
+| コマンド | 結果 | 備考 |
+|---|---|---|
+| `npm test` | **543 / 543 成功、失敗 0** | PBR/接線 8 件 + IBL 5 件を追加。 |
+| `npm run build` | 成功 | dist とルートバンドルを再生成。 |
+| `node tests/browser/run-rendering.mjs` | **4 / 4 成功** | `report-rendering.json`。PBR 比較、法線マップ、HDR+Bloom+Tone、IBL。 |
+| `examples/pbr-demo.html` の起動確認 | 成功 | ページエラー 0、canvas 900×600、`screenshots/05-pbr-demo-example.png`。 |
+| 相対リンク切れチェック | 全件解決 | 新しい `docs/PBR_AND_IBL.md` 等を含む。 |
+
+### 実描画の確認内容
+| スクリーンショット | 確認したこと |
+|---|---|
+| `screenshots/01-pbr-vs-blinn-phong.png` | 同じ色・同じ球で PBR（metallic 0.85 / roughness 0.25）と Blinn-Phong が描き分けられる。GL エラー 0。 |
+| `screenshots/02-normal-map.png` | 法線マップ有り/無しで画像が変わる（差分 90,655 px）。TANGENT 属性あり・微分フォールバックの両方が動く。中央は法線マップ無し。 |
+| `screenshots/03-hdr-tonemap-bloom.png` | `hdr:true` で `stats.hdr='on'`（RGBA16F が SwiftShader で renderable）。ACES トーンマップ + Bloom の ON/OFF で差分 23,841 px。GL エラー 0。 |
+| `screenshots/04-ibl.png` | 合成 HDR 環境を `setEnvironment` したとき PBR 球の描画が変わる（差分 23,014 px）。mip 7 段。GL エラー 0。 |
+| `screenshots/05-pbr-demo-example.png` | 比較デモページがエラー無く起動し描画される。 |
+
+### 未検証の範囲
+- **実 GPU** での PBR / 法線マップ / HDR / Bloom / IBL の見た目と性能（確認は SwiftShader のみ）。
+- HDR 拡張を持たないブラウザでの LDR フォールバック（コードパスはあるが、拡張を外した実環境では未確認）。
+- WebGPU バックエンドでの P3 描画機能（未実装）。
+- Firefox / Safari / モバイル。
+- IBL の見た目の正しさの数値的な基準（SH の数学は単体テストで確認、見た目は目視）。
+
+---
+
+## P2 P5 GPU Physics 統合（前段階・履歴）
+
+このセクションは P2 で実際に実行した結果。実行していないものは「未検証」と明記する。
+
+### 環境
+| 項目 | 値 |
+|---|---|
+| OS | macOS 26.7.2（Build 25G332） |
+| CPU / GPU | Apple M2（arm64）。WebGPU アダプタは `apple/metal-3`（Metal） |
+| Node.js / npm | v24.21.0 / 11.19.0 |
+| ブラウザ | Playwright 1.65.2 の Chromium（headless、`--enable-unsafe-webgpu --use-angle=metal`） |
+| esbuild | 0.28.2 |
+
+### 実行結果
+| コマンド | 結果 | 備考 |
+|---|---|---|
+| `npm test` | **530 / 530 成功、失敗 0** | `stepAsync` 接続テストを 1 件追加。 |
+| `npm run build` | 成功 | dist 4 ファイル + ルートバンドルを再生成。 |
+| `node tests/browser/run-fluid-gpu.mjs`（`MASSIVE_WEBGPU_ADAPTER=metal`） | **8 / 8 成功** | 各 Pass・resize・長時間・100K・CPU/GPU 比較を含む。 |
+| `node tests/browser/run-soft-body-gpu.mjs` | **2 / 2 成功** | 169 nodes、CPU との最大誤差 0.425。 |
+| ブラウザ WebGL2 フルスイート | **未実行（P2）** | `report.json` は 2026-12-10 の記録 57/58 を復元（P1 の部分実行 0/1 は別名保存）。 |
+| GitHub Actions | **未検証** | 実行していない。 |
+
+### GPU Fluid の計測値（Apple M2 / Metal、実 GPU）
+| 計測 | 粒子数 | 結果 |
+|---|---|---|
+| 100K GPU | 100,000 | **7.58 ms/step（131.9 fps）**、20 step、overflow セル 74,767、maxNeighbors 262 |
+| 100K CPU（比較） | 100,000 | **110.1 ms/step（9.1 fps）**、2 step |
+| 速度比（GPU/CPU） | 100,000 | **約 14.5 倍** |
+| readback（描画同期のコスト） | 100,000 | 7.63 MB / 4.9 ms |
+| GPU / CPU 比較 | 4,096 | GPU 0.91 ms/step、CPU 7.22 ms/step（約 7.9 倍）、10 step 後の最大位置誤差 0.099 |
+| 長時間安定性 | 1,024 | 600 step（10 秒）、0.298 ms/step、非有限値なし、最大 overflow 477 セル |
+
+計測方法: GPU 時間は `queue.onSubmittedWorkDone()` で完了を待って計測（timestamp query ではない）。CPU は同じ初期配置・同じ環境で `FluidWorld.step` を実行。100K の GPU は近傍バケット容量（64）を超えるため密度は過小評価で、**性能値は有効だが物理精度は保証しない**。
+
+### 発見・修正した不具合
+- GPU SPH が `FluidMaterial.restitution`（存在しないフィールド）を params に書き、NaN になっていた。1024 粒子が 40 step 以内に NaN → 修正後は 600 step で非有限値なし。詳細は `CHANGES.md`。
+- `enableGPU()` 後の粒子追加・削除が GPU バッファに反映されなかった → `upload` / `ensureUploaded` で同期。
+
+### 未検証の範囲
+- WebGL2 のフルスイート再実行、実 GPU の WebGL2、Firefox、Safari、モバイル。
+- 100K の物理精度（overflow により密度が過小評価）、100 万粒子。
+- ゼロコピー描画（未実装・readback 経由）、Fluid/Soft と Rigid の双方向連成（未実装）。
+- GitHub Actions の実 CI。
+
+---
+
+## P1 CI・テスト安定化（前段階・履歴）
+
+このセクションは P1 で実際に実行した結果。実行していないものは「未検証」と明記する。
+製品コードの挙動変更は無い（テストとドキュメントのみ）。
+
+### 環境
+| 項目 | 値 |
+|---|---|
+| OS | macOS 26.7.2（Build 25G332） |
+| CPU / GPU | Apple M2（arm64）。WebGPU アダプタは過去レポートで `apple/metal-3` |
+| Node.js / npm | v24.21.0 / 11.19.0 |
+| ブラウザ | Playwright 1.65.2 の Chromium（WebGL2 は SwiftShader、headless） |
+| esbuild | 0.28.2 |
+
+### 実行結果
+| コマンド | 結果 | 備考 |
+|---|---|---|
+| `npm ci` | 成功 | CI と同じ導入コマンド。esbuild の postinstall 警告は出るが `npx esbuild --version` = 0.28.2 で動作確認。 |
+| `npm test` × 3 連続 | **529/529 成功 × 3** | 失敗 0。P1 のテスト修正後。 |
+| `npm run build` | 成功 | dist 4 ファイルを再生成。 |
+| `node tests/browser/run.mjs --only "Game: 実ブラウザ"` | **16 回中 6 回失敗（GL 1282）** | GL 1282 を再現（下記）。 |
+| `.github/workflows/*.yml` の YAML 構文 | 成功 | Ruby Psych でパース。 |
+| GitHub Actions 上での CI | **未検証** | 実行していない。ローカル相当コマンドのみ確認。 |
+| ブラウザ E2E フルスイート | **未実行（P1）** | 保存レコード: `report.json` 57/58、`report15.json` 13/13、WebGPU Metal 合計 99/99。 |
+
+### テスト安定化の根拠
+- **100km テスト**: `budgetMs: 3`（1 フレーム 3ms 予算）は CPU 速度で処理量が変わり、`chunksLoaded > 1000` がフレークし得る。実測は 3ms で 3,747〜4,564、`Infinity` で 9,780〜9,877。`Infinity` にして作業を完結させ、**閾値は変えずに**決定化した（実行時間 約 6 s → 約 12 s）。
+- **[5] 150 m/s テスト**: 実測でウォームアップ（最初の 60 フレーム）だけ ready 0.90〜0.92 / near 0.88〜0.89、以降は全実行 1.00 / 1.00。既存閾値（0.95 / 0.9）のまま、評価区間を定常状態に限定した。全体平均もログに残す。
+
+### GL INVALID_OPERATION (1282) の再現調査
+- 再現環境: macOS 26.7.2 / Apple M2 / Playwright 1.65.2 Chromium + SwiftShader。
+- 再現率: 単独実行 16 回中 6 回（約 38%）。エラーは capture 直後にも pause/stop/start 後にも観測。
+- 切り分け: `beginQuery`/`endQuery` 回数は全実行で一致（タイマークエリのリークなし）。影 OFF で 6 回中 2 回失敗。GPU タイマー OFF で 6 回中 0 回（サンプル少・因果未確定）。KHR_debug は利用不可。`gl.getError()` を挿すと症状が消える Heisenbug のため、GL 呼び出し単位の特定は未達。
+- 未解決として `KNOWN_ISSUES.md` に記録。
+
+### 未検証の範囲
+- GitHub Actions の実 CI（ワークフローは追加したが未実行）。
+- ブラウザ E2E のフルスイート、実 GPU の WebGL2、Firefox、Safari、モバイル、音声出力。
+- GL 1282 の根本原因と修正。
+
+---
+
+## P0 ドキュメント整備（前段階・履歴）
+
+最終更新: 2026-12-23（P0 ドキュメント整備）
+このファイルには**実際に実行した**テストと結果だけを記録する。実行していないものは「未検証」と明記する。
+旧レポートは `TEST_REPORT_P5_J1_HISTORICAL.md`（歴史的記録）。
+
+## 1. 環境
+
+| 項目 | 値 |
+|---|---|
+| OS | macOS 26.7.2（Build 25G332） |
+| CPU / GPU | Apple M2（arm64）。WebGPU アダプタは過去レポートで `apple/metal-3` |
 | Node.js | v24.21.0 |
 | npm | 11.19.0 |
-| ブラウザ | Chromium（Playwright 1.65.2、ヘッドレス） |
-| GL | SwiftShader（ソフトウェア描画、`--use-angle=swiftshader --enable-unsafe-swiftshader`） |
-| 実 GPU / Firefox / Safari / モバイル | **未検証** |
+| esbuild | 0.28.2（devDependency） |
+| Playwright | 1.65.2（devDependency。P0 ではブラウザテストを実行していない） |
 
-## 2. 結果サマリ
+## 2. 実行したコマンドと結果
 
-| スイート | コマンド | 結果 |
+| コマンド | 結果 | 備考 |
 |---|---|---|
-| 単体（P1 最終） | `npm test` | **426/426 PASS**（P1 の最終実行）。以前の 418 件時代は 416〜417 PASS / 1〜2 FAIL と変動あり |
-| ブラウザ本体（P1） | `node tests/browser/run.mjs` | **58 件中 57 PASS / 1 FAIL**（失敗は既知の間欠的 GL エラー。当該 Game テストは単独実行で 10/10 成功）。それ以前に 57 PASS / 0 FAIL の実行もあり |
-| ブラウザ 1.5 用 | `node tests/browser/run15.mjs` | **13 PASS / 0 FAIL** |
-| ビルド | `npm run build` | **成功** |
+| `npm install` | 成功 | devDependencies（esbuild / playwright）を導入。 |
+| `npm test`（`node --test --test-concurrency=1 "tests/unit/*.test.js"`） | **529 / 529 成功、失敗 0** | 38 テストファイル。所要 約 37 秒（`duration_ms` 36957）。P0 の変更後に再実行した最終結果。 |
+| `npm run build`（`node tools/build.mjs`） | 成功 | `dist/massive-engine.js` 1593.5 KB / `.min.js` 979.8 KB / `.esm.js` 1517.7 KB / `.esm.min.js` 979.1 KB。 |
+| 相対リンク切れチェック（Node スクリプト） | **116 / 116 解決、切れ 0** | 全 Markdown 132 本が対象。外部 URL は未検査。 |
+| ブラウザ E2E（`tests/browser/run*.mjs`） | **P0 では未実行** | ドキュメントのみの変更のため。環境と過去記録は下記。 |
 
-単体テストの失敗はすべて既存のタイミング依存ストリーミングテストで、機能の失敗ではありません（7 節参照）。
+## 3. ブラウザ E2E の参照記録（P0 未再実行）
 
-## 3. ベースライン（受領直後）
-
-受領した 3.0.0 ソースをそのまま実行:
-
-- **370 件中 367 PASS / 3 FAIL**
-- 失敗:
-  1. `Fog, water, and sky expose serializable environment state...` — `ReferenceError: smoothstep is not defined`（`SkySystem`）
-  2. `J スリープ: Sleeping中も最後に確認した接触のStayを配送する` — Stay が途切れる
-  3. `Engine 統合: enableRigidBodyPhysics は既存 enablePhysics と共存できる` — `'3.0.0' !== '2.0.0'`（テストが旧バージョンを期待）
-- 対応: 1・2 は製品コードを修正、3 はテストの期待値を 3.0.0 へ更新。修正後 **370/370 PASS**。
-
-## 4. 単体テスト（P1 前の記録・418 件）
-
-追加したテストファイル:
-
-| ファイル | 内容 |
-|---|---|
-| `tests/unit/core.test.js` | ModuleManager（順序・依存失敗・循環・ライフサイクル・ファサード・プラグイン）、Config、Logger |
-| `tests/unit/formats.test.js` | STL（ASCII/バイナリ/往復/weld）、PLY（ASCII/バイナリ）、glTF（accessor/indices/法線/UV/ノード変換/非変換）、GLB コンテナ、HDR（フラット/RLE） |
-| `tests/unit/geometry-extra.test.js` | torus/capsule/cone/circle/ring の形状、`fromParams`、`applyMatrix`、`weldVertices`、`toNonIndexed`、`flipWinding`、全プリミティブの巻き順 |
-| `tests/unit/ik.test.js` | CCD の到達・ボーン長保持、weight/maxAngle、Two-Bone の pole、Skeleton 統合・リミット、quat オイラー往復 |
-| `tests/unit/occlusion.test.js` | 壁の後ろ/横/手前/はみ出し/巨大、カメラ内部、半透明の除外、InstancedMesh AABB、画面外、ランダムシーンでの誤除外なし検証 |
-| `tests/unit/api-surface.test.js` | 新規公開名の存在、named export と default 名前空間の完全一致、Geometry/IK の公開 |
-| `tests/unit/resource-formats.test.js` | ResourceManager の STL/HDR/glTF 読み込み・キャッシュ・参照カウント |
-
-既存テストへの追加:
-- `tests/unit/collision-world.test.js`: 広域探索の対象に **SAP** を追加（7 シーン × 移動/追加/削除/無効化、イベント、レイキャスト/クエリ、連続衝突）。
-- `tests/unit/rigid.test.js`: ブロードフェーズ一致テストに **SAP** を追加。バージョン期待値を更新。
-
-### 実行ごとの変動
-
-複数回の実行で **416〜417 PASS / 1〜2 FAIL**。失敗するのは次の 2 件のみ:
-
-- `長時間移動: 100km 走ってもメモリ見積り・チャンク数・キャッシュは上限内で増え続けない`
-- `[5] 高速移動（150 m/s）でもプレイヤーの足元と前方のチャンクが追いつく（Worker / 同期の比較）。先読みが働く`
-
-切り分け:
-- 単体で実行すると成功する場合がある（後者は 3 回連続成功、前者は 3 回中 1 回成功）。
-- 変更前のベースライン commit でも同じ失敗を再現（前者は 3 回中 1 回成功、後者は単体 3/3 成功）。
-- 固定閾値（フレーム率 0.95 に対し 0.9466、チャンク読込数 > 1000）が CPU 負荷に依存する。
-- **結論: 環境依存のフレーキー。テストの閾値は変更していない。**
-
-## 5. ブラウザテスト
-
-### 5.1 本体（`tests/browser/run.mjs`）
-
-| 実行 | 結果 | 備考 |
+| 記録 | 結果 | 出所 |
 |---|---|---|
-| ヒンジ修正前 | 52 PASS / 1 FAIL | ヒンジテストがボディ中心を支点と比較していた（テストの誤り）。エンジンは正常 |
-| ヒンジ修正後（アイドル） | **54 PASS / 0 FAIL** | 新規 3 件（Core / 新 Geometry / Occlusion）と新サンプルページを含む |
-| API 名前空間修正後の再実行 | 53 PASS / 1 FAIL | `Game: シーンを 12 回切り替えても GPU ジオメトリ/バイト・剛体・ Node が増えない` が「GPU オブジェクト数が増減: 0 vs 4」で失敗。単体で 3/3 成功（フレーキー） |
+| WebGL2 `run.mjs` | 57 / 58（1 件は既知の間欠的 `GL INVALID_OPERATION (1282)`） | `tests/browser/report.json`（2026-12-10、Chromium + SwiftShader） |
+| WebGL2 `run15.mjs` | 13 / 13 | `tests/browser/report15.json`（2026-12-07） |
+| WebGPU 各 E2E | 保存済み 16 レポート合計 **99 / 99** | `tests/browser/report-*.json`（P2〜P5-J1、Apple M2 / Metal） |
 
-新規ブラウザテスト:
-- `Core: modules・config・logger・プラグイン・setScene/setCamera・disposeAsync が公開APIで動く`
-- `Geometry: 新プリミティブ（torus/capsule/cone/circle/ring）が描画でき GL エラーなし`
-- `Occlusion: 壁の後ろのメッシュが visibilityFilter で除外され、無効化で戻る`
-- ページ起動スモーク: `examples/core-modules-demo.html` を追加
+これらは過去の記録であり、P0 で確認した現在の結果ではない。件数の変遷（426 / 496 / 523 / 529）は `FEATURE_MATRIX.md` 付録 B を参照。
 
-### 5.2 1.5 用（`tests/browser/run15.mjs`）
-- **13 PASS / 0 FAIL**（`tests/browser/report15.json`）
+## 4. 未検証の範囲
 
-## 6. ビルド
+- 実 GPU での WebGL2（Chrome / Edge）、Firefox、Safari / WebKit、スマートフォン実機。
+- 音声の実出力。
+- 実ブラウザでの Worker E2E、WebGPU の他 GPU / 他 OS。
+- Studio / BLOCKCRAFT 実ゲームとの統合。
+- 100 万規模の性能、数時間の連続稼働。
 
-`npm run build`（esbuild 0.28.2、ビルド時のみ）:
+これらは「実装済み」と混同しない。状態は `FEATURE_MATRIX.md`、問題は `KNOWN_ISSUES.md` に分類を明記している。
 
-| 出力 | サイズ | gzip |
-|---|---|---|
-| `dist/massive-engine.js`（IIFE） | 1,056.5 KB | 282.3 KB |
-| `dist/massive-engine.min.js` | 618.6 KB | 203.1 KB |
-| `dist/massive-engine.esm.js` | 1,004.2 KB | 278.1 KB |
-| `dist/massive-engine.esm.min.js` | 618.0 KB | 202.3 KB |
-| ルート `massive-engine.js` / `massive-engine.mjs` | 上記のコピー | |
+## 5. 補足
 
-ビルドは成功。`src/generated/worker-source.js` と `terrain-worker-source.js` も再生成された。
-
-## 7. 未検証（実行していない）
-
-- 実 GPU（Chrome/Edge の GPU 描画）、Firefox、Safari/WebKit、iOS/Android 実機
-- 実ブラウザでの音声再生（この環境に音声出力なし）
-- オクルージョンカリング/SAP の実シーンでの FPS・フレーム時間改善量
-- Studio との統合（Studio の実体が無い）
-- BLOCKCRAFT 実ゲームとの統合（ファイル未受領）
-- 数時間の連続稼働・メモリリークの長期検証
-- WebGPU（未実装）
-
-## 8. P1 Renderer Architecture（追加分）
-
-### 8.1 単体テスト（8 件）
-`tests/unit/renderer-architecture.test.js`:
-- Renderer Interface の必須メソッド・プロパティ検証
-- Node（WebGL2 なし）で auto / 明示 webgl2 が `E_BACKEND_UNAVAILABLE`
-- webgpu / native が未実装として明示エラー、偽装しない（`mm.backend === null` も確認）、不正名は `E_BACKEND_INVALID`
-- auto が WebGL2 を選択し、二重初期化しない。`dispose()` が冪等
-- `allowFallback:true` のときだけフォールバックし `fallback` イベント
-- Capability Detection の 3 段階分類・limits・extensions・WebGPU/Native の状態分離
-- ResourceRegistry の追跡・冪等解放・一括解放
-- `WebGL2Backend` が `WebGL2Renderer` を継承し共通インターフェースを満たす
-
-全 8 件 PASS。全体は **426 件**（418 + 8）で、既知のフレーキーを除き成功。
-
-### 8.2 ブラウザテスト（3 件）
-`tests/browser/run.mjs --only "Renderer:"`:
-- `Renderer: WebGL2 バックエンドの共通インターフェース・能力・リソース生成/解放` → **PASS**（maxTextureSize 8192、問い合わせた拡張 16、core 分類 7）
-- `Renderer: auto は WebGL2 を選び、WebGPU/Native を実装済みと表示しない` → **PASS**（この Chromium では `navigator.gpu` は存在するが、WebGPU バックエンドは未実装と正しく表示）
-- `Renderer: コンテキスト喪失でユーザー生成リソースは無効になり、復元後も自動再生成されない` → **PASS**
-- `Renderer: 未実装バックエンドは明示エラー、不正名は E_BACKEND_INVALID` → **PASS**
-
-P1 のフルブラウザスイート: 58 件中 **57 PASS / 1 FAIL**（最終実行）。失敗は `Game: 実ブラウザで起動…` の間欠的な `GL INVALID_OPERATION (1282)` で、当該テストは単独実行で 10/10 成功し、引き継ぎベースラインも同じ条件下で失敗したことがある。それ以前のフル実行では **57 PASS / 0 FAIL** も記録している。
-
-### 8.3 P1 で発見・修正した性能問題
-`auto` 判定のたびに一時 WebGL2 コンテキストを作っていたため、`create/dispose 50回` のブラウザテストが **954 秒でタイムアウト**。プローブを問い合わせ専用にして生成は実試行で判定するよう修正した結果、**3.3 秒で PASS**。
-
-### 8.4 外部負荷の影響（P1 回帰ではない）
-Roblox が CPU を約 90% 使用している状態では、`Profiler統合` と `Game: 実ブラウザで起動` が失敗。同じ負荷状態で引き継ぎ ZIP のベースラインをビルドして実行しても同じ 2 件が失敗したため、環境起因と判定。
-
-さらに、`Game: 実ブラウザで起動` が `GL INVALID_OPERATION (1282)` で間欠的に失敗する現象を観測した。`gl.getError()` を挟むと症状が消える Heisenbug で、GPU タイマークエリ無効化・能力検出無効化でも完全には消えなかった。負荷が下がった後は **P1 10/10・ベースライン 10/10 で成功**し再現しない。未解決事項として [KNOWN_ISSUES.md](KNOWN_ISSUES.md) の B-3 に記録した（実 GPU での再確認が必要）。
-
-### 8.5 性能比較（描画ベンチ、SwiftShader）
-`bench/render-bench.mjs` を引き継ぎZIPのベースラインと P1 で各 1 回実行（同一マシン、Roblox 等の外部負荷あり）。
-
-| シナリオ | ドローコール | 三角形 | 転送B/フレーム | CPU中央値 ms（base → P1） |
-|---|---|---|---|---|
-| 個別メッシュ 10,000 | 10000 → 10000 | 120000 → 120000 | 0 → 0 | 65.6 → 47.9 |
-| InstancedMesh 10,000 静止 | 3 → 3 | 120000 → 120000 | 0 → 0 | 0.1 → 0.1 |
-| InstancedMesh 10,000（1% 更新） | 3 → 3 | 120000 → 120000 | 8000 → 8000 | 0.4 → 0.4 |
-| InstancedMesh 10,000（全更新） | 3 → 3 | 120000 → 120000 | 800000 → 800000 | 1.0 → 1.9 |
-| 静的バッチング | 1 → 1 | 120000 → 120000 | 0 → 0 | 0.0 → 0.1 |
-| InstancedMesh 100,000 | 16 → 16 | 786432 → 786432 | 0 → 0 | 0.1 → 0.1 |
-| パーティクル 20,000 | 5 → 5 | 720000 → 720000 | 1600000 → 1600000 | 4.2 → 1.0 |
-
-**結論**: ドローコール・三角形・転送バイト数は全シナリオで完全一致（描画内容は不変）。CPU 時間はソフトウェア描画と外部負荷のノイズで両方向に変動し、P1 による系統的な悪化は認められない。実 GPU での比較は未実施。
-
-## 9. 再現コマンド
-
-```bash
-npm install                 # esbuild（ビルド用）
-npm run build
-npm test                    # 単体（ブラウザ不要）
-npm install --no-save playwright && npx playwright install chromium
-node tests/browser/run.mjs  # ブラウザ本体
-node tests/browser/run15.mjs
-node tools/serve.mjs 8080   # 手動確認
-```
-
-## 10. P2 WebGPU Backend（追加分）
-- WebGPU モック単体テスト（`tests/unit/webgpu-backend.test.js`）: 7 件 PASS。初期化・能力・リソース解放・WGSL エラー・RenderPass エンコード・デバイスロスト・未対応環境のエラー。**実 GPU の確認ではない**。
-- WebGPU 実ブラウザ E2E（`tests/browser/run-webgpu.mjs`、Chromium + `--enable-unsafe-webgpu`、SwiftShader アダプタ）: **8 PASS / 0 FAIL**。複数オブジェクト・深度・テクスチャ・ライティング・インスタンシング・WebGL2 併存・優先順位・dispose。
-- WebGPU デモのスモーク: PASS（`examples/webgpu-demo.html`、4 シーン + WebGL2 比較）。
-- 標準 WebGL2 ブラウザスイート（`run.mjs`）: 直近のフル実行は 53 PASS / 5 FAIL。内訳: WebGPU 追加による期待値の古い Renderer テスト 2 件（修正済み・個別 4/4 PASS）、外部 CPU 負荷依存の既存 Game/Profiler テスト 3 件（単独・低負荷時は成功、ベースラインでも再現）。
-- WebGPU E2E は SwiftShader アダプタであり、**実 GPU の性能・描画確認ではない**。
+- P0 の変更は Markdown と src コメントのみ。テストの閾値は変更していない。
+- 単体テストのフレーキー 2 件（ストリーミング）は今回の実行では失敗しなかったが、CPU 負荷依存の問題として `KNOWN_ISSUES.md` に残している。
+- `dist/` は `npm run build` の再生成物に更新済み。

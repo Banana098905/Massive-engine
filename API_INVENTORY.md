@@ -1,3 +1,5 @@
+> **歴史的記録。現在の状態は FEATURE_MATRIX.md を参照。**（この文書は作成時点の内容で、その後更新されていません）
+
 # MASSIVE ENGINE 3.0 — API インベントリ
 
 最終更新: 引き継ぎ時点（VERSION 3.0.0 / API_VERSION 3.0）
@@ -163,6 +165,24 @@
 | `render/backends/webgl2.js` | `WebGL2Backend` |
 | `render/capabilities.js` | `CAPABILITY_TIER`, `WEBGL2_EXTENSIONS`, `detectWebGL2Capabilities`, `detectEnvironmentCapabilities`, `summarizeCapabilities` |
 | `render/resources.js` | `ResourceRegistry`, `BackendResource`, `BufferResource`, `TextureResource`, `ShaderResource`, `RenderTargetResource` |
+| `render/compute.js` | `ComputePipeline`, `ComputeBindGroup`, `StorageBuffer`, `parseWorkgroupSize`, `normalizeWorkgroupSize`, `hashString`, `COMPUTE_DEFAULT_ENTRY_POINT`, `COMPUTE_DEFAULT_WORKGROUP_SIZE`（`ComputePipelineEntry` は内部） |
+| `gpu-particles.js` | `ParticleManager`, `GPUParticleSystem`, `GPUParticleEmitter`, `GPUParticleSimulation`, `GPUParticleBuffer`, `GPUParticleRenderer`, `GPUParticleMaterial`, `GPUParticleConfiguration`, `PARTICLE_SHAPES`, `PARTICLE_DEFAULTS`, `PARTICLE_STRIDE`, `normalizeParticleConfig`, `pcgHash`, `stepParticlesCPU`（後半 2 つは診断用） |
+| `gpu-particle-presets.js` | `PARTICLE_PRESETS`, `PARTICLE_PRESET_NAMES`, `getParticlePreset` |
+| `gpu-particle-shaders.js` | `simulationShader`, `clearShader`, `renderShader`, `PARTICLE_STRUCT_BYTES`, `PARTICLE_FLOATS`, `PARTICLE_ATTRIBUTES`（内部寄り） |
+| `gpu-culling.js` | `CULLING_MODES`, `FrustumPlane`, `BoundingSphere`, `BoundingBox`, `CullingBuffer`, `CullingPipeline`, `VisibilityResult`, `GPUCullingSystem`, `CullingManager`, `extractFrustumPlanes`, `cullInstancesCPU`, `cullObjectsCPU`, `AUTO_GPU_THRESHOLD`, `AUTO_CPU_THRESHOLD` |
+| `gpu-culling-shaders.js` | `cullingShader`, `instancedCullingShader`, `CULL_WORKGROUP_SIZE`（内部寄り） |
+| `gpu-skinning.js` | `SKINNING_MODES`, `GPUSkinningSystem`, `GPUSkinningPipeline`, `GPUSkinningBuffer`, `JointMatrixBuffer`, `SkinWeightBuffer`, `JointIndexBuffer`, `SourceVertexBuffer`, `SkinnedVertexBuffer`, `SkinningMaterialIntegration`, `SkinningManager`, `skinVertexCPU`, `SKIN_DEFAULT_AUTO_THRESHOLD` |
+| `gpu-skinning-shaders.js` | `skinningShader`, `SKIN_WORKGROUP_SIZE`（内部寄り） |
+| `hzb.js` | `HierarchicalZBuffer`, `OCCLUSION_MODES` |
+| `hzb-shaders.js` | `hzbBuildShader`, `HZB_WORKGROUP_SIZE`（内部寄り） |
+| `meshlet.js` | `Meshlet`, `MeshletCluster`, `MeshletHierarchy`, `MeshletBuilder`, `MeshletLODSelector`, `MeshletVisibilityBuffer`, `MeshletCullingPipeline`, `MeshletManager`, `cullMeshletsCPU`, `MESHLET_MODES`, `MESHLET_DEFAULT_MAX_VERTICES`, `MESHLET_DEFAULT_MAX_TRIANGLES`, `MESHLET_DESCRIPTOR_BYTES` |
+| `meshlet-shaders.js` | `meshletCullingShader`, `meshletRenderShader`, `MESHLET_CULL_WORKGROUP`（内部寄り） |
+| `gpu-driven.js` | `GPUDrivenManager`, `GPUSceneData`, `GPUObjectBuffer`, `GPUInstanceBuffer`, `GPUMeshletBuffer`, `GPUVisibilityBuffer`, `GPUDrawCommandBuffer`, `GPUDrivenPipeline`, `GPU_DRIVEN_MODES`, `GPU_OBJECT_BYTES`, `GPU_COMMAND_BYTES`, `GPU_DRIVEN_AUTO_THRESHOLD`, `generateDrawCommandsCPU` |
+| `gpu-driven-shaders.js` | `gpuDrivenComputeShader`, `gpuDrivenRenderShader`, `GPU_DRIVEN_WORKGROUP`（内部寄り） |
+| `advanced-rendering.js` | `AdvancedRenderingManager`, `ADVANCED_RENDERING_MODES`, `ADVANCED_RENDERING_FEATURES`, `ADVANCED_RENDERING_PIPELINE` |
+| `gpu-physics.js` | `PHYSICS_MODES`, `GPU_PHYSICS_STRIDE`, `GPU_PHYSICS_FLOATS`, `GPU_PHYSICS_PARAMS_BYTES`, `GPU_PHYSICS_LAYOUT`, `GPU_PHYSICS_PIPELINE_STAGES`, `GPUStateBuffer`, `GPUPhysicsBuffer`, `GPUPhysicsScheduler`, `GPUPhysicsPipeline`, `GPUPhysicsWorld`, `GPUPhysicsResourceManager`, `GPUPhysicsManager`, `integrateBodiesCPU` |
+| `gpu-physics-shaders.js` | `gpuPhysicsShader`（内部寄り） |
+| `gpu-collision.js` | `GPUCollisionSolver`, `GPUConstraintSystem`, `SHAPE_SPHERE`, `SHAPE_BOX`（後半 2 つは名前空間直下へ再エクスポートしない） |
 | `resources.js` | `parseOBJ`, `validateGeometry`, `mergeGeometries`, `ResourceManager` |
 | `rigid/constraints.js` | `DistanceConstraint`, `BallSocketConstraint`, `HingeConstraint`, `SpringConstraint`, `FixedConstraint`, `SliderConstraint`, `ConeConstraint`, `GenericConstraint` |
 | `rigid/index.js` | `RigidBodyWorld`, `RIGID_DEFAULTS`, `BODY_STATIC`, `BODY_DYNAMIC`, `BODY_KINEMATIC`, `generateManifold`, `ContactOut`, `isPairSupported`, `MAX_MANIFOLD_POINTS`, `computeLocalInertia`, `shapeVolume`, `worldInvInertia`, 各拘束 |
@@ -192,4 +212,142 @@
 ### 3.24 WebGPU Backend（P2）
 `WebGPUBackend`, `detectWebGPUCapabilities`, `DEFAULT_BACKEND_PREFERENCE`
 
-P2 完了時点の合計: **218 名**（named と default は一致）。`Engine` には `initializeAsync()`, `captureAsync()`, `isBackendReady`, オプション `backendPreference` / `gpu` が加わった。
+### 3.25 GPU Compute Core（P3-A）
+`ComputePipeline`, `ComputeBindGroup`, `StorageBuffer`, `parseWorkgroupSize`, `normalizeWorkgroupSize`, `hashString`, `COMPUTE_DEFAULT_ENTRY_POINT`, `COMPUTE_DEFAULT_WORKGROUP_SIZE`
+
+バックエンド API: `computeSupported`, `createComputePipeline()`, `createComputeBindGroup()`, `dispatchCompute()`, `createStorageBuffer()`, `writeStorageBuffer()`, `readStorageBuffer()`, `copyStorageBuffer()`, `resizeStorageBuffer()`。`Engine.isComputeSupported` も追加。WebGL2 は `E_BACKEND_UNSUPPORTED`。`ComputePipelineEntry` は内部 API（公開しない）。
+
+### 3.26 GPU Particle System（P3-B）
+`ParticleManager`, `GPUParticleSystem`, `GPUParticleEmitter`, `GPUParticleSimulation`,
+`GPUParticleBuffer`, `GPUParticleRenderer`, `GPUParticleMaterial`, `GPUParticleConfiguration`,
+`PARTICLE_SHAPES`, `PARTICLE_DEFAULTS`, `PARTICLE_STRIDE`, `PARTICLE_PRESETS`, `PARTICLE_PRESET_NAMES`,
+`getParticlePreset`
+
+`Engine.particles`（`ParticleManager`）と `Engine.isComputeSupported` を追加。
+`engine.particles.create(config)` は WebGPU のみ動作し、WebGL2 では `E_BACKEND_UNSUPPORTED`。
+既存 CPU `ParticleSystem` / `ParticleField` は別 API として維持。
+
+### 3.27 GPU Culling（P3-C）
+`CULLING_MODES`, `FrustumPlane`, `BoundingSphere`, `BoundingBox`, `CullingBuffer`, `CullingPipeline`,
+`VisibilityResult`, `GPUCullingSystem`, `CullingManager`, `extractFrustumPlanes`, `cullInstancesCPU`,
+`cullObjectsCPU`, `AUTO_GPU_THRESHOLD`, `AUTO_CPU_THRESHOLD`
+
+`Engine.culling`（`CullingManager`）を追加。`engine.culling.setMode('gpu'|'cpu'|'auto'|'disabled')` で
+`InstancedMesh` の描画方式が変わり、`await engine.culling.ready()` で GPU パイプラインを待つ。
+WebGL2 は `effectiveMode = 'cpu'`（GPU を偽装しない）。
+バックエンド: `cullingMode`, `cullingTiming`, `prepareInstancedCulling()`, `readInstancedCullingStats(mesh)`。
+
+### 3.28 GPU Skinning（P3-D）
+`SKINNING_MODES`, `GPUSkinningSystem`, `GPUSkinningPipeline`, `GPUSkinningBuffer`, `JointMatrixBuffer`,
+`SkinWeightBuffer`, `JointIndexBuffer`, `SourceVertexBuffer`, `SkinnedVertexBuffer`,
+`SkinningMaterialIntegration`, `SkinningManager`, `skinVertexCPU`, `SKIN_DEFAULT_AUTO_THRESHOLD`,
+`gltfSkinToSkeleton`
+
+`Engine.skinning`（`SkinningManager`）を追加。`engine.skinning.create({ mesh, skeleton, binding, mode })`。
+`Skeleton.computeJointMatrices(binding, out?)` を追加。WebGL2 は `effectiveMode = 'cpu'`。
+バックエンド: `skinningTiming`, `_registerSkinning()`, `_prepareSkinning()`、統計
+`skinnedMeshes` / `skinningDispatches`。
+
+P3-D 完了時点の合計: **268 名**（named と default は一致）。`Engine` には `initializeAsync()`, `captureAsync()`, `isBackendReady`, `isComputeSupported`, `particles`, `culling`, `skinning`, オプション `backendPreference` / `gpu` / `requiredFeatures` / `requiredLimits` が加わった。
+
+### 3.29 Occlusion Culling / HZB（P4-A）
+`HierarchicalZBuffer`, `OCCLUSION_MODES`
+
+`CullingManager` に `setOcclusionMode()` / `effectiveOcclusionMode` / `occlusionFallbackReason` /
+`setFrustumCulling()` を追加。`WebGPUBackend` に `occlusionMode`, `frustumCullingEnabled`,
+`occlusionTiming`, `prepareHZB()`, `readHZBTiming()`, `readHZBLevel0()` を追加。
+`readInstancedCullingStats()` は `occluded` を返す。
+
+### 3.30 Meshlet / Cluster Culling（P4-B）
+`Meshlet`, `MeshletCluster`, `MeshletHierarchy`, `MeshletBuilder`, `MeshletLODSelector`,
+`MeshletVisibilityBuffer`, `MeshletCullingPipeline`, `MeshletManager`, `cullMeshletsCPU`,
+`MESHLET_MODES`, `MESHLET_DEFAULT_MAX_VERTICES`, `MESHLET_DEFAULT_MAX_TRIANGLES`,
+`MESHLET_DESCRIPTOR_BYTES`
+
+`Engine.meshlets`（`MeshletManager`）を追加。`mesh.meshletHierarchy` / `mesh.meshletOptions` で
+Renderer が Meshlet 経路を選ぶ。バックエンド: `meshletMode`, `meshletOptions`, `meshletTiming`,
+`prepareMeshletSupport()`, `readMeshletCullingStats(mesh)`, `readMeshletVisibleList(mesh)`。
+
+### 3.31 GPU Driven Rendering（P4-C）
+`GPUDrivenManager`, `GPUSceneData`, `GPUObjectBuffer`, `GPUInstanceBuffer`, `GPUMeshletBuffer`,
+`GPUVisibilityBuffer`, `GPUDrawCommandBuffer`, `GPUDrivenPipeline`, `GPU_DRIVEN_MODES`,
+`GPU_OBJECT_BYTES`, `GPU_COMMAND_BYTES`, `GPU_DRIVEN_AUTO_THRESHOLD`, `generateDrawCommandsCPU`
+
+`Engine.gpuDriven`（`GPUDrivenManager`）を追加。`initialize()` → `addBlock()` / `addInstances()` →
+`commit()` → `setMode()` で使用。バックエンド: `prepareGPUDrivenSupport()`, `readGPUDrivenTiming()`,
+`gpuDrivenTiming`、統計 `gpuDrivenDraws`。
+
+### 3.32 Advanced Rendering Integration（P4-D）
+`AdvancedRenderingManager`, `ADVANCED_RENDERING_MODES`, `ADVANCED_RENDERING_FEATURES`,
+`ADVANCED_RENDERING_PIPELINE`
+
+`Engine.advanced` を追加。`setMode`, `setFeatures`, `capabilities`, `effectiveMode`,
+`pipelineOrder`, `ready`, `stats`, `dispose`。
+
+### 3.33 GPU Physics Architecture（P5-A）
+`PHYSICS_MODES`, `GPU_PHYSICS_STRIDE`, `GPU_PHYSICS_FLOATS`, `GPU_PHYSICS_PARAMS_BYTES`,
+`GPU_PHYSICS_LAYOUT`, `GPU_PHYSICS_PIPELINE_STAGES`, `GPUStateBuffer`, `GPUPhysicsBuffer`,
+`GPUPhysicsScheduler`, `GPUPhysicsPipeline`, `GPUPhysicsWorld`, `GPUPhysicsResourceManager`,
+`GPUPhysicsManager`, `integrateBodiesCPU`
+
+`Engine.gpuPhysics` を追加。`engine.gpuPhysics.create(config)` → `world.addBody()` → `world.step(dt)`。
+WebGL2 は CPU ミラーで `effectiveMode='cpu'`。
+
+### 3.34 GPU Rigid Body（P5-B）
+`GPURigidBody`, `GPUCollisionSolver`, `GPUConstraintSystem`
+
+`world.addRigidBody()`, `removeBody()`, `applyForce()`, `applyTorque()`, `stepAsync()` を追加。
+Collision / Constraint は CPU で実行し、GPU 積分との Hybrid にする。
+
+### 3.35 GPU Collision Detection（P5-C）
+`GPUComputeBroadphase`, `broadphasePairs`, `pairKey`, `canCollide`, `BROADPHASE_MODES`, `PAIR_ID_BASE`
+
+`GPUPhysicsWorld` に `gpuCollision` / `broadphase` / `maxPairs` オプション、`setCollisionFilter()`、
+`collisionEvents` / `onCollisionEvent` を追加。`GPUCollisionSolver.solve()` は `broadphase` / `pairs` を受ける。
+
+### 3.36 Soft Body（P5-D）
+`SoftBody`, `SoftBodyWorld`, `SoftBodyNode`, `SoftBodyConstraint`, `SoftBodyMaterial`,
+`SoftBodySolver`, `SoftBodyBuffer`, `SoftBodyManager`, `SOFT_NODE_STRIDE`, `SOFT_NODE_FLOATS`,
+`SOFT_CONSTRAINT_BYTES`, `SOFT_BODY_MODES`
+
+`Engine.softBodies`（`SoftBodyManager`）を追加。CPU XPBD のみで、`effectiveMode` は常に `'cpu'`。
+
+### 3.37 Fluid Simulation（P5-F）
+`FluidWorld`, `FluidSolver`, `FluidParticle`, `FluidMaterial`, `FluidField`, `FluidGrid`,
+`FluidBoundary`, `FluidEmitter`, `FluidCollider`, `FluidRendererBridge`, `FluidSimulationManager`,
+`FluidBuffer`, `FLUID_MODES`, `FLUID_DEFAULTS`
+
+`Engine.fluids`（`FluidSimulationManager`）を追加。SPH は CPU 実装のみで、`effectiveMode` は常に `'cpu'`。
+
+### 3.38 Physics Simulation Integration（P5-G）
+`PhysicsSimulation`, `PhysicsBackendManager`, `PhysicsScheduler`, `PhysicsPipeline`,
+`PhysicsResourceManager`, `PhysicsDebugRenderer`, `PHYSICS_SYSTEMS`, `PHYSICS_PIPELINE_STAGES`,
+`SIMULATION_MODES`
+
+`Engine.physicsSimulation` を追加。`attach(kind, object)`, `detach`, `setMode`, `setEnabled`,
+`step`, `stepAsync`, `stats`, `dispose`。既存の `PHYSICS_MODES`（GPU Physics）とは別名。
+
+P5-G 完了時点の合計: **358 名**（named と default は一致）。
+
+P5-F 完了時点の合計: **349 名**（named と default は一致）。
+
+P5-D 完了時点の合計: **335 名**（named と default は一致）。
+
+P5-C 完了時点の合計: **323 名**（named と default は一致）。
+
+P5-B 完了時点の合計: **317 名**（named と default は一致）。
+
+P5-A 完了時点の合計: **314 名**（named と default は一致）。
+
+P4-D 完了時点の合計: **300 名**（named と default は一致）。
+
+P4-C 完了時点の合計: **296 名**（named と default は一致）。
+
+P4-B 完了時点の合計: **283 名**（named と default は一致）。
+
+P4-A 完了時点の合計: **270 名**（named と default は一致）。
+
+P3-E では新規の公開名は追加せず（268 名のまま）、既存 API を拡張した:
+`Skeleton.computeSkinnedBounds(binding, matrices?)`、`parseGLTF()` の `animationClips`、
+`Mesh.skinnedBounds`（GPU Skinning の保守的境界）、`skinVertexCPU()` の逆転置法線、
+`SkeletalAnimator` の STEP key。API の詳細は `COMPUTE_API_REFERENCE.md` と各機能のリファレンスを参照。

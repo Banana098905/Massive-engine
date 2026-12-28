@@ -1,3 +1,5 @@
+> **歴史的記録。現在の状態は FEATURE_MATRIX.md を参照。**（この文書は作成時点の内容で、その後更新されていません）
+
 # MASSIVE ENGINE 3.0 — 開発引き継ぎレポート
 
 引き継ぎ時点のバージョン: **3.0.0**（`API_VERSION` 3.0）
@@ -173,5 +175,5 @@ node tools/serve.mjs 8080   # http://localhost:8080/
 - 統合: `BackendManager` に WebGPU を登録（`backendPreference`・`createAsync`）、`Engine.initializeAsync()` / `captureAsync()` / `backendPreference` / `gpu` オプションを追加。既存の同期 WebGL2 API は維持。
 - 公開API: `WebGPUBackend`, `detectWebGPUCapabilities`, `DEFAULT_BACKEND_PREFERENCE` を追加（215 → 218 名）。
 - 修正: `background: 0x000000` が無視される既存バグ（falsy 判定）。
-- 検証: WebGPU 実ブラウザ E2E 8/8 PASS（Chromium + `--enable-unsafe-webgpu`、SwiftShader アダプタ）+ デモ 1 PASS。WebGPU モックテスト 7 件 PASS。��準 WebGL2 ブラウザスイートは外部CPU負荷によりタイミング依存の既存テストが変動（下記 TEST_REPORT）。
+- 検証: WebGPU 実ブラウザ E2E 8/8 PASS（Chromium + `--enable-unsafe-webgpu`、SwiftShader アダプタ）+ デモ 1 PASS。WebGPU モックテスト 7 件 PASS。標準 WebGL2 ブラウザスイートは外部CPU負荷によりタイミング依存の既存テストが変動（下記 TEST_REPORT）。
 - 未検証: 実 GPU の WebGPU、影/ポストプロセス/GPUスキニング等（未実装）、Native バックエンド。

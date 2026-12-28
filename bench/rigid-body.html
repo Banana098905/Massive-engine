@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="ja"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>MASSIVE ENGINE 3.0 — GPU Rigid Body Benchmark</title>
+<style>
+  body{margin:0;background:#0b111c;color:#dbe6f3;font:14px/1.5 system-ui,sans-serif}
+  header{padding:12px 16px;border-bottom:1px solid #1d2b3f;display:flex;gap:12px;align-items:center;flex-wrap:wrap}
+  h1{font-size:16px;margin:0}
+  .wrap{padding:12px;display:flex;gap:12px;flex-wrap:wrap}
+  canvas{width:460px;height:300px;background:#0e1522;border-radius:8px;display:block}
+  .panel{flex:1;min-width:440px;background:#101a29;border:1px solid #1d2b3f;border-radius:8px;padding:12px}
+  button{background:#2e6ea6;border:1px solid #5aa6e8;color:#fff;border-radius:6px;padding:7px 14px;cursor:pointer}
+  table{border-collapse:collapse;width:100%;font-family:ui-monospace,monospace;font-size:11px}
+  th,td{padding:3px 5px;border-bottom:1px solid #1a2940;text-align:right} th{color:#7f9ab5;font-weight:normal} th:first-child,td:first-child{text-align:left}
+  pre{background:#0a1320;border:1px solid #1d2b3f;border-radius:6px;padding:8px;font-size:11px;overflow:auto;max-height:240px}
+  .ok{color:#66dd88}.bad{color:#ff8a8a}#status{color:#9fb6cc}
+</style></head>
+<body>
+<header><h1>MASSIVE ENGINE 3.0 — GPU Rigid Body Benchmark</h1><button id="run">Run benchmark</button><span id="status">idle</span></header>
+<div class="wrap">
+  <canvas id="view"></canvas>
+  <div class="panel">
+    <table id="table"><thead><tr><th>Bodies</th><th>GPU frame ms</th><th>GPU timestamp ms</th><th>GPU solve ms</th><th>GPU readback ms</th><th>CPU frame ms</th><th>CPU solve ms</th><th>Contacts</th><th>minY</th><th>CPU/GPU</th></tr></thead><tbody></tbody></table>
+    <p style="color:#7f9ab5;font-size:12px">GPU frame は積分 + CPU Solver + readback/upload を含む Hybrid の CPU 壁時計。GPU timestamp は積分 Compute のみで別物。CPU は積分 + Solver。</p>
+    <pre id="json">（結果 JSON）</pre>
+  </div>
+</div>
+<script type="module">
+import * as ME from '../dist/massive-engine.esm.js';
+import { runRigidBodyBenchmark } from './rigid-body-benchmark.mjs';
+const $ = id => document.getElementById(id);
+const err = m => { $('status').textContent = String(m && m.message ? m.message : m); console.error(m); };
+let engine = null;
+try {
+  const adapter = navigator.gpu ? await navigator.gpu.requestAdapter() : null;
+  const timestamp = !!(adapter && adapter.features && adapter.features.has('timestamp-query'));
+  engine = new ME.Engine({ canvas: $('view'), backend: 'webgpu', controls: false, requiredFeatures: timestamp ? ['timestamp-query'] : [] });
+  await engine.initializeAsync();
+  $('status').textContent = 'ready（' + (timestamp ? 'timestamp-query available' : 'timestamp-query unavailable') + '）';
+} catch (e) { err('WebGPU を初期化できません: ' + e.message); }
+const tbody = $('table').querySelector('tbody');
+function row(r) {
+  const tr = document.createElement('tr');
+  const cells = [r.count, r.gpu.frameMs, r.gpu.gpuTimestampMs === null ? 'n/a' : r.gpu.gpuTimestampMs, r.gpu.cpuSolveMs, r.gpu.readbackMs, r.cpu.frameMs, r.cpu.cpuSolveMs, r.gpu.contacts, r.gpu.minY, r.speedupCpuOverGpu];
+  for (const v of cells) { const td = document.createElement('td'); td.textContent = v; tr.append(td); }
+  tbody.append(tr);
+}
+async function run(opts = {}) {
+  if (!engine) throw new Error('WebGPU が利用できません。');
+  $('status').textContent = '実行中…'; tbody.textContent = '';
+  const report = await runRigidBodyBenchmark(ME, { engine, ...opts });
+  for (const r of report.results) row(r);
+  $('json').textContent = JSON.stringify(report, null, 2);
+  $('status').textContent = '完了';
+  window.__rigidBodyBench.results = report;
+  return report;
+}
+window.__rigidBodyBench = { engine, run, results: null };
+</script>
+</body></html>

@@ -1,0 +1,167 @@
+{
+  "when": "2026-12-10T11:08:09.017Z",
+  "kind": "gpu-collision-detection-benchmark",
+  "backend": "webgpu",
+  "adapter": {
+    "vendor": "apple",
+    "architecture": "metal-3",
+    "device": "",
+    "description": ""
+  },
+  "note": "GPU の totalMs は encode + submit + pair readback の CPU 壁時計（timestamp ではない）。SAP/Hash/BVH は CPU 時間。Narrow Phase / Solver は全方式で CPU 共通。 adapter=metal（Apple Silicon 実 GPU）",
+  "results": [
+    {
+      "count": 100,
+      "memoryBytes": 19296,
+      "sap": {
+        "totalMs": 1.8,
+        "broadMs": 0.5,
+        "narrowMs": 0.2,
+        "pairMs": 0.7,
+        "pairs": 100,
+        "contacts": 56
+      },
+      "hash": {
+        "totalMs": 0.9,
+        "broadMs": 0.7,
+        "narrowMs": 0,
+        "pairMs": 0.7,
+        "pairs": 100,
+        "contacts": 56
+      },
+      "bvh": {
+        "totalMs": 1.2,
+        "broadMs": 1.1,
+        "narrowMs": 0.1,
+        "pairMs": 1.2,
+        "pairs": 100,
+        "contacts": 56
+      },
+      "gpu": {
+        "totalMs": 3.2,
+        "pairs": 100,
+        "rawPairs": 100,
+        "overflowCells": 0,
+        "overflowPairs": 0,
+        "inserts": 273,
+        "memoryBytes": 8929332
+      },
+      "matchSapHash": true
+    },
+    {
+      "count": 1000,
+      "memoryBytes": 192096,
+      "sap": {
+        "totalMs": 3.2,
+        "broadMs": 2.1,
+        "narrowMs": 0.4,
+        "pairMs": 2.5,
+        "pairs": 1335,
+        "contacts": 699
+      },
+      "hash": {
+        "totalMs": 2.9,
+        "broadMs": 2.2,
+        "narrowMs": 0.2,
+        "pairMs": 2.4,
+        "pairs": 1335,
+        "contacts": 699
+      },
+      "bvh": {
+        "totalMs": 3.7,
+        "broadMs": 3.4,
+        "narrowMs": 0.2,
+        "pairMs": 3.6,
+        "pairs": 1335,
+        "contacts": 699
+      },
+      "gpu": {
+        "totalMs": 1.9,
+        "pairs": 1334,
+        "rawPairs": 1334,
+        "overflowCells": 26,
+        "overflowPairs": 0,
+        "inserts": 3297,
+        "memoryBytes": 8929332
+      },
+      "matchSapHash": true
+    },
+    {
+      "count": 10000,
+      "memoryBytes": 1920096,
+      "sap": {
+        "totalMs": 33.1,
+        "broadMs": 30.5,
+        "narrowMs": 0.7,
+        "pairMs": 31.2,
+        "pairs": 13008,
+        "contacts": 6870
+      },
+      "hash": {
+        "totalMs": 14.5,
+        "broadMs": 12.3,
+        "narrowMs": 0.7,
+        "pairMs": 13,
+        "pairs": 13008,
+        "contacts": 6870
+      },
+      "bvh": {
+        "totalMs": 36.5,
+        "broadMs": 35,
+        "narrowMs": 0.6,
+        "pairMs": 35.6,
+        "pairs": 13008,
+        "contacts": 6870
+      },
+      "gpu": {
+        "totalMs": 2.9,
+        "pairs": 12666,
+        "rawPairs": 12666,
+        "overflowCells": 2090,
+        "overflowPairs": 0,
+        "inserts": 30762,
+        "memoryBytes": 8929332
+      },
+      "matchSapHash": true
+    },
+    {
+      "count": 50000,
+      "memoryBytes": 9600096,
+      "sap": {
+        "totalMs": 568,
+        "broadMs": 539.3,
+        "narrowMs": 10.2,
+        "pairMs": 549.5,
+        "pairs": 70049,
+        "contacts": 36981
+      },
+      "hash": {
+        "totalMs": 98.4,
+        "broadMs": 76.4,
+        "narrowMs": 12.3,
+        "pairMs": 88.7,
+        "pairs": 70049,
+        "contacts": 36981
+      },
+      "bvh": {
+        "totalMs": 284.4,
+        "broadMs": 269.8,
+        "narrowMs": 5.2,
+        "pairMs": 275,
+        "pairs": 70049,
+        "contacts": 36981
+      },
+      "gpu": {
+        "totalMs": 9.1,
+        "pairs": 34360,
+        "rawPairs": 34360,
+        "overflowCells": 61966,
+        "overflowPairs": 0,
+        "inserts": 105671,
+        "memoryBytes": 8929332
+      },
+      "matchSapHash": true
+    }
+  ],
+  "adapterMode": "metal"
+}

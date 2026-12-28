@@ -1,0 +1,79 @@
+{
+  "when": "2026-12-10T08:28:58.185Z",
+  "kind": "gpu-driven-rendering-benchmark",
+  "backend": "webgpu",
+  "adapter": {
+    "vendor": "apple",
+    "architecture": "metal-3",
+    "device": "",
+    "description": ""
+  },
+  "note": "gpuTimestampMs は実 GPU 時間。Render は CPU 壁時計（GPU 完了待ち込み）で別物。通常 InstancedMesh は同じ Geometry を全インスタンス描画。 adapter=metal（Apple Silicon 実 GPU）",
+  "results": [
+    {
+      "objects": 1000,
+      "meshletsPerObject": 18,
+      "totalMeshletSlots": 18000,
+      "gpuDrivenRenderMs": 8.58,
+      "normalInstancedRenderMs": 10.36,
+      "occlusionOffRenderMs": 5.16,
+      "gpuTimestampMs": 0.1977,
+      "visibleMeshletsOcclusion": 7748,
+      "visibleMeshletsNoOcclusion": 8167,
+      "cpuGenerateMs": 33.1,
+      "cpuVisibleMeshlets": 8167,
+      "matchCpuGpu": true,
+      "readbackBytes": 4048,
+      "memoryBytes": 346844
+    },
+    {
+      "objects": 10000,
+      "meshletsPerObject": 18,
+      "totalMeshletSlots": 180000,
+      "gpuDrivenRenderMs": 25.96,
+      "normalInstancedRenderMs": 30.48,
+      "occlusionOffRenderMs": 22.62,
+      "gpuTimestampMs": 0.5368,
+      "visibleMeshletsOcclusion": 42745,
+      "visibleMeshletsNoOcclusion": 82022,
+      "cpuGenerateMs": 157.3,
+      "cpuVisibleMeshlets": 82022,
+      "matchCpuGpu": true,
+      "readbackBytes": 40048,
+      "memoryBytes": 3262716
+    },
+    {
+      "objects": 50000,
+      "meshletsPerObject": 18,
+      "totalMeshletSlots": 900000,
+      "gpuDrivenRenderMs": 31.28,
+      "normalInstancedRenderMs": 104.2,
+      "occlusionOffRenderMs": 87.62,
+      "gpuTimestampMs": 1.5638,
+      "visibleMeshletsOcclusion": 90328,
+      "visibleMeshletsNoOcclusion": 409535,
+      "cpuGenerateMs": 658.1,
+      "cpuVisibleMeshlets": 409535,
+      "matchCpuGpu": true,
+      "readbackBytes": 200048,
+      "memoryBytes": 16222716
+    },
+    {
+      "objects": 100000,
+      "meshletsPerObject": 18,
+      "totalMeshletSlots": 1800000,
+      "gpuDrivenRenderMs": 31.64,
+      "normalInstancedRenderMs": 180.08,
+      "occlusionOffRenderMs": 158.62,
+      "gpuTimestampMs": 2.0062,
+      "visibleMeshletsOcclusion": 101938,
+      "visibleMeshletsNoOcclusion": 814341,
+      "cpuGenerateMs": 1039.4,
+      "cpuVisibleMeshlets": 814341,
+      "matchCpuGpu": true,
+      "readbackBytes": 400048,
+      "memoryBytes": 32422716
+    }
+  ],
+  "adapterMode": "metal"
+}

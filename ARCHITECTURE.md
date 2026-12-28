@@ -1,3 +1,5 @@
+> **歴史的記録。現在の状態は FEATURE_MATRIX.md を参照。**（この文書は作成時点の内容で、その後更新されていません）
+
 # MASSIVE ENGINE 3.0 — アーキテクチャ
 
 最終更新: 引き継ぎ時点（VERSION 3.0.0 / API_VERSION 3.0）
