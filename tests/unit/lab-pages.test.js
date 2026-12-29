@@ -1,0 +1,41 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync, readdirSync } from 'node:fs';
+import { fragmentSource } from '../../src/shaders.js';
+
+// 2026-12-29: lab ページが真っ黒だった件の回帰防止。
+// SSR は WebGL2 に無い gl.disablei/colorMaski を呼んで例外停止、
+// rain は消し残しの未定義変数、probe はサンプラー配列の非定数索引だった。
+const labDir = new URL('../../lab/', import.meta.url);
+const pages = readdirSync(labDir).filter(f => f.endsWith('.html')).sort();
+
+test('lab pages: 全ページにエラー表示があり、モジュール読み込みがある', () => {
+  assert.deepEqual(pages, ['color.html', 'glass.html', 'light.html', 'metal.html', 'mirror.html', 'probe.html', 'rain.html', 'ssr.html', 'water.html']);
+  for (const p of pages) {
+    const html = readFileSync(new URL(p, labDir), 'utf8');
+    assert.ok(html.includes('lab-error'), p + ': error overlay');
+    assert.ok(html.includes("from '../src/index.js'"), p + ': imports engine src');
+    assert.ok(!/gl\.(disablei|enablei|colorMaski|blendFunci)\(/.test(html), p + ': no non-WebGL2 calls');
+  }
+});
+
+test('lab rain: 消し残しの未定義変数がない', () => {
+  const html = readFileSync(new URL('rain.html', labDir), 'utf8');
+  assert.ok(!html.includes('box(2.6,h'), 'leftover building fragment removed');
+});
+
+test('probe shader: サンプラー配列は定数索引だけ', () => {
+  for (const f of [{ PBR: true, IBL: true, PROBE: true }, { SURFACE: true, PROBE: true }, { PBR: true, PROBE: true }]) {
+    const src = fragmentSource(f);
+    assert.ok(!src.includes('u_probeMap[i]'), JSON.stringify(f));
+    assert.ok(src.includes('u_probeMap[0]') && src.includes('u_probeMap[1]'), JSON.stringify(f));
+  }
+});
+
+test('glass+probe / IBLなしPBR+probe: envUV が定義され、未宣言の u_envMap を参照しない', () => {
+  for (const f of [{ SURFACE: true, PROBE: true }, { PBR: true, PROBE: true }]) {
+    const src = fragmentSource(f);
+    assert.ok(src.includes('vec2 envUV'), JSON.stringify(f));
+    assert.ok(!src.includes('u_envMap'), JSON.stringify(f) + ': no env map without IBL');
+  }
+});

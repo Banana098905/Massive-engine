@@ -26,6 +26,22 @@ a{color:#8fc3ff;font-size:12px}</style></head><body>
 <div class="meter"><i id="wetBar"></i></div>
 <p style="color:#7f9ab5;font-size:11px;margin:8px 0">筋はカメラ向きの細い四角形で、太さと濃さが距離で変わる。近くに寄っても1本だけ太くならないか、跳ね・波紋・水たまり・濡れと乾きを見る枠。ドラッグで回転、ホイールで寄る。</p>
 <a href="../index.html">実験場トップへ戻る</a></div>
+<script>
+// 実験場: エラーを画面に出す（真っ黒で原因不明、を防ぐ）
+(function(){
+  function show(msg){
+    var d=document.getElementById('lab-error');
+    if(!d){ d=document.createElement('div'); d.id='lab-error';
+      d.style.cssText='position:fixed;left:12px;right:12px;bottom:12px;z-index:99;background:#3a1020;color:#ffd7e0;border:1px solid #a33;border-radius:10px;padding:12px;font:12px ui-monospace,monospace;white-space:pre-wrap;max-height:40vh;overflow:auto';
+      (document.body||document.documentElement).appendChild(d); }
+    d.textContent='エラーが出ています（この文をそのまま伝えてください）:\n'+msg;
+  }
+  window.addEventListener('error',function(e){ show((e.message||'error')+(e.filename?'\n'+e.filename+':'+e.lineno:'')); });
+  window.addEventListener('unhandledrejection',function(e){ var r=e.reason; show(r&&r.stack?r.stack:String(r)); });
+  var ce=console.error.bind(console);
+  console.error=function(){ try{ show(Array.prototype.map.call(arguments,function(a){return a&&a.stack?a.stack:String(a)}).join(' ')); }catch(_){} ce.apply(null,arguments); };
+})();
+</script>
 <script type="module">
 import * as ME from '../src/index.js';
 // defaultLights:false にしないと既定ライトと二重になる（明るすぎ・影が二重）
@@ -38,7 +54,6 @@ new ME.FogSystem({ color: [0.55,0.62,0.7], near: 30, far: 160, density: 0.005 })
 // 地面は無地1枚だけ（水たまりと濡れを見るため）
 const ground = new ME.Mesh(ME.Geometry.box(70,0.4,70), new ME.Material({ color:'#454f57', pbr:true, roughness:0.95 }));
 ground.setPosition(0,-0.2,0); ground.receiveShadow = true; scene.add(ground);
-  const b=new ME.Mesh(ME.Geometry.box(2.6,h,2.6), new ME.Material({ color:['#b9c2ca','#93a7b8','#c9b896'][i%3] }));
 const rain = new ME.RainSystem(scene, { enabled:true, rate:0.6, speed:16, streakLength:0.6, windDirection:20, windStrength:2.5, splash:0.7, puddleCoverage:0.45, wetnessTarget:0.85, dryTime:45, quality:'medium' });
 engine.camera.setPosition(9,3.4,15); engine.camera.lookAt(0,1.8,-5);
 const $=id=>document.getElementById(id);

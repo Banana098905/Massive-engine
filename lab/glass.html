@@ -14,6 +14,22 @@ a{color:#8fc3ff;font-size:12px}.note{color:#7f9ab5;font-size:11px;margin:8px 0}<
 <div class="row"><label>反射プローブ（この場所の周囲）</label><input id="probeOn" type="checkbox"></div>
 <p class="note">主役はこれ1つだけ。飾りは置かない。ドラッグで回転、ホイールで寄る。</p>
 <a href="../index.html">実験場トップへ戻る</a></div>
+<script>
+// 実験場: エラーを画面に出す（真っ黒で原因不明、を防ぐ）
+(function(){
+  function show(msg){
+    var d=document.getElementById('lab-error');
+    if(!d){ d=document.createElement('div'); d.id='lab-error';
+      d.style.cssText='position:fixed;left:12px;right:12px;bottom:12px;z-index:99;background:#3a1020;color:#ffd7e0;border:1px solid #a33;border-radius:10px;padding:12px;font:12px ui-monospace,monospace;white-space:pre-wrap;max-height:40vh;overflow:auto';
+      (document.body||document.documentElement).appendChild(d); }
+    d.textContent='エラーが出ています（この文をそのまま伝えてください）:\n'+msg;
+  }
+  window.addEventListener('error',function(e){ show((e.message||'error')+(e.filename?'\n'+e.filename+':'+e.lineno:'')); });
+  window.addEventListener('unhandledrejection',function(e){ var r=e.reason; show(r&&r.stack?r.stack:String(r)); });
+  var ce=console.error.bind(console);
+  console.error=function(){ try{ show(Array.prototype.map.call(arguments,function(a){return a&&a.stack?a.stack:String(a)}).join(' ')); }catch(_){} ce.apply(null,arguments); };
+})();
+</script>
 <script type="module">
 import * as ME from '../src/index.js';
 

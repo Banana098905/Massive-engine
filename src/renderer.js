@@ -882,7 +882,7 @@ void main(){
     if (st.depthTest !== dt) { dt ? gl.enable(gl.DEPTH_TEST) : gl.disable(gl.DEPTH_TEST); st.depthTest = dt; }
     if (st.depthWrite !== dw) { gl.depthMask(dw); st.depthWrite = dw; }
     if (st.blend !== bl) { bl ? gl.enable(gl.BLEND) : gl.disable(gl.BLEND); st.blend = bl; }
-    if (this._ssrActive) gl.disablei(gl.BLEND, 1); // R5: Gバッファはブレンドしない
+    // R5: WebGL2 に disablei/colorMaski は無い。透明パスでは drawBuffers を色だけに絞る（drawLists 側）
     if (bl) { const add = mat.blending === 'additive'; if (st.additive !== add) { add ? gl.blendFunc(gl.SRC_ALPHA, gl.ONE) : gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA); st.additive = add; } }
     if (st.cull !== cu) { cu ? gl.enable(gl.CULL_FACE) : gl.disable(gl.CULL_FACE); st.cull = cu; }
   }
@@ -895,7 +895,7 @@ void main(){
       : [];
     const hasProbe = this._curProbes.length > 0;
     const lut = (this._env && this._env.brdfLut) || (hasProbe && this._curProbes[0].probe.environment.brdfLut);
-    return { INSTANCED: instanced, MAP: !!(mat.map), VCOLOR: !!(mat.vertexColors && geo.colors), UNLIT: mat.unlit || geo.mode === 'lines', ALPHATEST: mat.alphaTest > 0, SHADOW_RECV: !!(shadowRecv && mesh.receiveShadow && !mat.unlit), CSM: !!(shadowRecv && mesh.receiveShadow && !mat.unlit && this._csmN > 1), MORPH: !!(geo.morph && mesh.morphRange), FADE: mesh.fade !== undefined && mesh.fade !== null && !mat.transparent, FOG: !!(this._fog && !mesh.skipFog), PBR: !!(mat.pbr && !mat.unlit), NORMALMAP: normalMap, TANGENT: !!(normalMap && geo.tangents), IBL: !!((this._env || hasProbe) && probeTarget), BRDFLUT: !!(lut && mat.pbr && !mat.unlit), PROBE: hasProbe, PBRMAPS: !!(mat.pbr && !mat.unlit && (mat.roughnessMap || mat.metallicMap || mat.aoMap || mat.emissiveMap)), SURFACE: !!(mat.surface && !mat.unlit), GERSTNER: !!(mat.surface && mat.surface.type === 'water' && !mat.unlit && (mat.surface.settings.gerstnerStrength ?? 1) > 0 && (mat.surface.settings.waveAmplitude ?? 0.08) > 0), SPOT: !!(this._nSpot && !mat.unlit && geo.mode !== 'lines'), LSHADOW: !!(this._localOn && mesh.receiveShadow && !mat.unlit && geo.mode !== 'lines'), SUNDISC: !!(mat.sunDisc && mat.sunDisc.enabled),
+    return { INSTANCED: instanced, MAP: !!(mat.map), VCOLOR: !!(mat.vertexColors && geo.colors), UNLIT: mat.unlit || geo.mode === 'lines', ALPHATEST: mat.alphaTest > 0, SHADOW_RECV: !!(shadowRecv && mesh.receiveShadow && !mat.unlit), CSM: !!(shadowRecv && mesh.receiveShadow && !mat.unlit && this._csmN > 1), MORPH: !!(geo.morph && mesh.morphRange), FADE: mesh.fade !== undefined && mesh.fade !== null && !mat.transparent, FOG: !!(this._fog && !mesh.skipFog), PBR: !!(mat.pbr && !mat.unlit), NORMALMAP: normalMap, TANGENT: !!(normalMap && geo.tangents), IBL: !!((this._env || hasProbe) && mat.pbr && !mat.unlit && geo.mode !== 'lines'), BRDFLUT: !!(lut && mat.pbr && !mat.unlit), PROBE: hasProbe, PBRMAPS: !!(mat.pbr && !mat.unlit && (mat.roughnessMap || mat.metallicMap || mat.aoMap || mat.emissiveMap)), SURFACE: !!(mat.surface && !mat.unlit), GERSTNER: !!(mat.surface && mat.surface.type === 'water' && !mat.unlit && (mat.surface.settings.gerstnerStrength ?? 1) > 0 && (mat.surface.settings.waveAmplitude ?? 0.08) > 0), SPOT: !!(this._nSpot && !mat.unlit && geo.mode !== 'lines'), LSHADOW: !!(this._localOn && mesh.receiveShadow && !mat.unlit && geo.mode !== 'lines'), SUNDISC: !!(mat.sunDisc && mat.sunDisc.enabled),
       SSR_GBUFFER: !!this._ssrActive,
       LINEAR: !!this._linear,
       MAP_SRGB: !!(this._linear && mat.map && mat.map.colorSpace !== 'linear'),
@@ -1367,10 +1367,11 @@ void main(){
     sortTransparent(transp, cam); // 段階3: 境界中心距離で遠い順（水・ガラスの重なり破綻を減らす）
     const drawLists = (excludeSurface) => {
       for (const o of opaque) { if (excludeSurface && o.material.surface) continue; this._renderState(o.material, false); o.type === 'Mesh' ? this._drawMesh(o, base, false) : this._drawInstanced(o, base, false); }
-      // R5: 透明物は Gバッファを上書きしない（不透明の反射マスクを守る）
-      if (this._ssrActive) gl.colorMaski(1, false, false, false, false);
+      // R5: 透明物は Gバッファを上書き・ブレンドしない（不透明の反射マスクを守る）。
+      // WebGL2 には colorMaski/disablei が無いので、描画先を COLOR_ATTACHMENT0 だけに絞る。
+      if (this._ssrActive) gl.drawBuffers([gl.COLOR_ATTACHMENT0]);
       for (const o of transp) { if (excludeSurface && o.material.surface) continue; this._renderState(o.material, true); o.type === 'Mesh' ? this._drawMesh(o, base, false) : this._drawInstanced(o, base, false); }
-      if (this._ssrActive) gl.colorMaski(1, true, true, true, true);
+      if (this._ssrActive) gl.drawBuffers([gl.COLOR_ATTACHMENT0, gl.COLOR_ATTACHMENT1]);
     };
     // R2: 反射プローブの捕捉（必要なプローブだけ。本パスの描画先は後で戻す）
     if (this._probes.length && !ctx.disableProbes && this._probes.some(pr => pr.shouldCapture(base.time))) {

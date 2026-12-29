@@ -213,17 +213,17 @@ vec3 pbrLight(vec3 N, vec3 V, vec3 L, vec3 radiance, vec3 f0, vec3 diffCol, floa
 ${'  if (u_clearcoat > 0.0) { float ca = max(0.04, u_clearcoatRoughness * u_clearcoatRoughness); vec3 Fc = F_Schlick(vec3(0.04), VoH); vec3 cc = D_GGX(NoH, ca) * V_SmithGGXCorrelated(NoV, NoL, ca) * Fc; base = base * (1.0 - u_clearcoat * Fc) + cc * u_clearcoat * radiance * NoL; }'}
   return base;
 }` : ''}
-${f.IBL ? `
-uniform sampler2D u_envMap; uniform vec3 u_envSh[9]; uniform float u_envIntensity; uniform float u_envMipCount;
+${f.IBL || f.PROBE ? `
+${f.IBL ? 'uniform sampler2D u_envMap;' : ''} uniform vec3 u_envSh[9]; uniform float u_envIntensity; uniform float u_envMipCount;
 ${f.BRDFLUT ? 'uniform sampler2D u_brdfLut;' : ''}
-vec3 shEval(vec3 n) {
+vec2 envUV(vec3 d) { return vec2(atan(d.z, d.x) / 6.2831853 + 0.5, 1.0 - acos(clamp(d.y, -1.0, 1.0)) / 3.1415927); }
+${f.IBL ? `vec3 shEval(vec3 n) {
   return u_envSh[0] * 0.282095
     + u_envSh[1] * (0.488603 * n.y) + u_envSh[2] * (0.488603 * n.z) + u_envSh[3] * (0.488603 * n.x)
     + u_envSh[4] * (1.092548 * n.x * n.y) + u_envSh[5] * (1.092548 * n.y * n.z) + u_envSh[6] * (0.315392 * (3.0 * n.z * n.z - 1.0))
     + u_envSh[7] * (1.092548 * n.x * n.z) + u_envSh[8] * (0.546274 * (n.x * n.x - n.y * n.y));
 }
-vec2 envUV(vec3 d) { return vec2(atan(d.z, d.x) / 6.2831853 + 0.5, 1.0 - acos(clamp(d.y, -1.0, 1.0)) / 3.1415927); }
-vec3 envSample(vec3 d, float lod) { vec4 t = textureLod(u_envMap, envUV(d), lod); return t.rgb * (255.0 / 256.0) * exp2(t.a * 255.0 - 128.0); }
+vec3 envSample(vec3 d, float lod) { vec4 t = textureLod(u_envMap, envUV(d), lod); return t.rgb * (255.0 / 256.0) * exp2(t.a * 255.0 - 128.0); }` : ''}
 ${f.PROBE ? `
 uniform sampler2D u_probeMap[2]; uniform vec3 u_probeSh[18];
 uniform vec3 u_probePos[2]; uniform vec3 u_probeHalf[2]; uniform vec4 u_probeParam[2];
@@ -250,7 +250,8 @@ vec3 probeDir(int i, vec3 R) {
   return l > 1e-6 ? hit / l : R;
 }
 vec3 probeSample(int i, vec3 d, float lod) {
-  vec4 t = textureLod(u_probeMap[i], envUV(d), lod);
+  // サンプラー配列の非定数索引は WebGL2/ANGLE でコンパイル失敗するため定数で分岐
+  vec4 t = i == 0 ? textureLod(u_probeMap[0], envUV(d), lod) : textureLod(u_probeMap[1], envUV(d), lod);
   return t.rgb * (255.0 / 256.0) * exp2(t.a * 255.0 - 128.0);
 }
 vec3 probeShEval(int i, vec3 n) {
@@ -260,14 +261,14 @@ vec3 probeShEval(int i, vec3 n) {
     + u_probeSh[b+4] * (1.092548 * n.x * n.y) + u_probeSh[b+5] * (1.092548 * n.y * n.z) + u_probeSh[b+6] * (0.315392 * (3.0 * n.z * n.z - 1.0))
     + u_probeSh[b+7] * (1.092548 * n.x * n.z) + u_probeSh[b+8] * (0.546274 * (n.x * n.x - n.y * n.y));
 }` : ''}
-vec3 envBRDF(vec3 f0, float rough, float NoV) {
+${f.IBL ? `vec3 envBRDF(vec3 f0, float rough, float NoV) {
 ${f.BRDFLUT ? '  vec2 AB = texture(u_brdfLut, vec2(clamp(NoV, 0.0, 1.0), clamp(rough, 0.0, 1.0))).rg; return f0 * AB.x + AB.y;' : `  const vec4 c0 = vec4(-1.0, -0.0275, -0.572, 0.022);
   const vec4 c1 = vec4(1.0, 0.0425, 1.04, -0.04);
   vec4 r = rough * c0 + c1;
   float a004 = min(r.x * r.x, exp2(-9.28 * NoV)) * r.x + r.y;
   vec2 AB = vec2(-1.04, 1.04) * a004 + r.zw;
   return f0 * AB.x + AB.y;`}
-}` : ''}
+}` : ''}` : ''}
 void main(){
   vec4 base = vec4(u_color * ${f.LINEAR ? 'meSrgbToLinear(v_color)' : 'v_color'}, 1.0);
 ${f.MAP ? (f.MAP_SRGB ? '  { vec4 mt = texture(u_map, v_uv); base *= vec4(meSrgbToLinear(mt.rgb), mt.a); }' : '  base *= texture(u_map, v_uv);') : ''}
@@ -316,7 +317,7 @@ ${f.LSHADOW ? `    if (u_spotParam[i].y >= 0.0 && att > 0.0) att *= localShadow(
 ${f.PBR ? '    Lo += pbrLight(N, V, L, u_spotColor[i].rgb * att, F0, diffCol, a);' : `    light += u_spotColor[i].rgb * nl * att;
     if (nl > 0.0) spec += u_spotColor[i].rgb * att * pow(max(dot(N, normalize(L + V)), 0.0), u_shininess);`}
   }` : ''}
-${f.IBL ? `  { float envI = u_envIntensity * u_envIntensityMat; vec3 irr = max(shEval(N), vec3(0.0)) * envI; vec3 R = reflect(-V, N); float NoV2 = max(dot(N, V), 1e-4); vec3 pre = envSample(R, roughnessF * (u_envMipCount - 1.0)) * envI; vec3 preCc = u_clearcoat > 0.0 ? envSample(R, u_clearcoatRoughness * (u_envMipCount - 1.0)) * envI : vec3(0.0);
+${f.IBL && f.PBR ? `  { float envI = u_envIntensity * u_envIntensityMat; vec3 irr = max(shEval(N), vec3(0.0)) * envI; vec3 R = reflect(-V, N); float NoV2 = max(dot(N, V), 1e-4); vec3 pre = envSample(R, roughnessF * (u_envMipCount - 1.0)) * envI; vec3 preCc = u_clearcoat > 0.0 ? envSample(R, u_clearcoatRoughness * (u_envMipCount - 1.0)) * envI : vec3(0.0);
 ${f.PROBE ? `    for (int pi = 0; pi < 2; pi++) { if (pi >= u_probeCount) break; float pw = probeWeight(pi); if (pw <= 0.001) continue; float pI = u_probeParam[pi].x * u_envIntensityMat; vec3 pDir = probeDir(pi, R); irr = mix(irr, max(probeShEval(pi, N), vec3(0.0)) * pI, pw); pre = mix(pre, probeSample(pi, pDir, roughnessF * (u_probeParam[pi].y - 1.0)) * pI, pw); if (u_clearcoat > 0.0) preCc = mix(preCc, probeSample(pi, pDir, u_clearcoatRoughness * (u_probeParam[pi].y - 1.0)) * pI, pw); }
 ` : ''}    Lo += diffCol / PI * irr * aoF; vec3 iblSpec = pre * envBRDF(F0, roughnessF, NoV2); if (u_clearcoat > 0.0) { vec3 ccF = envBRDF(vec3(0.04), u_clearcoatRoughness, NoV2); iblSpec = iblSpec * (1.0 - u_clearcoat * ccF) + preCc * ccF * u_clearcoat; } Lo += iblSpec * aoF; }` : ''}
 ${f.PBR ? (f.IBL ? '  outColor = vec4(Lo + base.rgb * u_ambient * (1.0 - metallicF) * aoF + emissiveF, alpha);' : `  { vec3 R = reflect(-V, N);

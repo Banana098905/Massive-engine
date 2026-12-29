@@ -125,7 +125,11 @@ test('R5 renderer wiring: MRT, raymarch, composite, stats (source check)', () =>
   assert.ok(src.includes('textureLod(uSSR'), 'roughness mip blur composite');
   assert.ok(src.includes("stats.ssr"), 'stats published, no faking');
   assert.ok(src.includes('clearBufferfv'), 'G-buffer cleared each frame');
-  assert.ok(src.includes('disablei(gl.BLEND, 1)'), 'G-buffer not blended');
+  // WebGL2 には disablei/colorMaski が無い（呼ぶと TypeError で真っ黒になる）。
+  // 透明パスでは drawBuffers を色だけに絞って Gバッファを守る。
+  assert.ok(!/gl\.(disablei|enablei|colorMaski|blendFunci)\(/.test(src), 'no non-WebGL2 indexed state calls');
+  assert.ok(src.includes('gl.drawBuffers([gl.COLOR_ATTACHMENT0])'), 'transparent pass writes color only');
+  assert.ok(src.includes('gl.drawBuffers([gl.COLOR_ATTACHMENT0, gl.COLOR_ATTACHMENT1])'), 'MRT restored after transparent pass');
 });
 
 test('R5 public API exported from index', async () => {
