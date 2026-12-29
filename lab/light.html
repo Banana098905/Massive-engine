@@ -32,14 +32,8 @@ scene.add(sun);
 const sky = new ME.AtmosphereSky(scene, { enabled: true, scattering: 1, haze: 0.25, stars: true, starCount: 400 });
 const ground = new ME.Mesh(ME.Geometry.box(40,0.4,40), new ME.Material({ color:'#7a9a5b' }));
 ground.setPosition(0,-0.2,0); ground.receiveShadow = true; scene.add(ground);
-for (let i=0;i<6;i++){ const c=new ME.Mesh(ME.Geometry.box(0.7,4.5,0.7), new ME.Material({ color:'#e8e3d5' }));
-  c.setPosition(-10+i*4,2.25,-4); c.castShadow = true; c.receiveShadow = true; scene.add(c); }
-const beam=new ME.Mesh(ME.Geometry.box(23,0.7,1.4), new ME.Material({ color:'#8a5a3b' }));
-beam.setPosition(0,4.8,-4); beam.castShadow = true; scene.add(beam);
-const ball=new ME.Mesh(ME.Geometry.sphere(1.1,40,28), new ME.Material({ color:'#f2c14e', pbr:true, metallic:0.9, roughness:0.2 }));
-ball.setPosition(2.5,1.1,2.5); ball.castShadow = true; scene.add(ball);
-const lamp=new ME.Mesh(ME.Geometry.sphere(0.4,24,16), new ME.Material({ color:'#fff3c4', emissive:'#ffca55', emissiveIntensity:2.2 }));
-lamp.setPosition(-3,2.6,2); scene.add(lamp);
+const ball=new ME.Mesh(ME.Geometry.sphere(1.6,40,28), new ME.Material({ color:'#e8e3d5', roughness:0.85 }));
+ball.setPosition(0,1.6,0); ball.castShadow = true; scene.add(ball);
 engine.camera.setPosition(9,5.5,14); engine.camera.lookAt(0,1.8,-2);
 const pp = engine.postProcessing;
 pp.setEffect('toneMapping', { enabled:true, mode:'aces', exposure:1.1 });

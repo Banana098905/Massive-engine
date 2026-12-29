@@ -20,9 +20,8 @@ a{color:#8fc3ff;font-size:12px}</style></head><body>
 <div class="row"><label>映り込みの強さ</label><input id="envI" type="range" min="0" max="2.5" step="0.05" value="1.15"><span class="val" id="envIV">1.15</span></div>
 <div class="row"><label>解析環境（空・地面・太陽）</label><input id="envOn" type="checkbox" checked></div>
 <div class="row"><label>トーンマッピング＋ブルーム</label><input id="postOn" type="checkbox" checked></div>
-<p style="color:#7f9ab5;font-size:11px;margin:8px 0">手前の大きい球がスライダー対象。解析環境を切ると従来のシェーダ近似（灰色のグラデーション）と比較できる。太陽を下げると夕方の映り込みになる。ドラッグで回転。</p>
+<p style="color:#7f9ab5;font-size:11px;margin:8px 0">この球がスライダー対象。解析環境を切ると従来のシェーダ近似（灰色のグラデーション）と比較できる。太陽を下げると夕方の映り込みになる。ドラッグで回転。</p>
 <a href="../index.html">実験場トップへ戻る</a></div>
-<div class="legend">列: 鉄 / クローム / 金 / 銅　・　奥へ: 粗さ 0.05 → 0.2 → 0.45 → 0.8</div>
 <script type="module">
 import * as ME from '../src/index.js';
 const engine = new ME.Engine({ canvas: document.getElementById('view'), controls: true, background: '#9fc3e0', antialias: true });
@@ -39,24 +38,8 @@ const floor = new ME.Mesh(ME.Geometry.box(34, 0.4, 24),
   new ME.Material({ color: '#4a5058', pbr: true, metallic: 0, roughness: 0.9 }),
   { receiveShadow: true });
 floor.setPosition(0, -0.2, -2); scene.add(floor);
-// 比較列: 鉄 / クローム / 金 / 銅 × 粗さ 4 段
-const metals = ['iron', 'chrome', 'gold', 'copper'];
-const roughs = [0.05, 0.2, 0.45, 0.8];
-metals.forEach((name, ci) => {
-  roughs.forEach((r, ri) => {
-    const m = new ME.Mesh(ME.Geometry.sphere(0.8, 48, 32),
-      ME.Material.metal(name, { roughness: r }), { castShadow: true, receiveShadow: true });
-    m.setPosition(-4.8 + ci * 3.2, 0.8, -1.4 - ri * 2.3);
-    scene.add(m);
-  });
-  // 列の手前に同じ金属の箱（平面での映り込みの形も見る）
-  const b = new ME.Mesh(ME.Geometry.box(1.25, 1.25, 1.25),
-    ME.Material.metal(name), { castShadow: true, receiveShadow: true });
-  b.setPosition(-4.8 + ci * 3.2, 0.625, 1.1);
-  b.setRotationEuler(0, 0.5, 0);
-  scene.add(b);
-});
-// 手前の大きい球（スライダー対象）。プリセットごとにマテリアルを持ち替える
+// 金属の球1個だけ（プリセットとスライダーで比べる）
+// 大きい球（スライダー対象）。プリセットごとにマテリアルを持ち替える
 const heroMats = {};
 for (const name of metals) heroMats[name] = ME.Material.metal(name);
 const hero = new ME.Mesh(ME.Geometry.sphere(1.35, 64, 44), heroMats.iron,

@@ -1,0 +1,43 @@
+<!doctype html><html lang="ja"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>水だけ — MASSIVE ENGINE 実験場</title><style>html,body{margin:0;height:100%;background:#0b1220;color:#e8f0f8;font:14px system-ui}canvas{width:100vw;height:100vh;display:block}
+.panel{position:fixed;top:12px;left:12px;background:rgba(14,21,34,.92);border:1px solid #1d2b3f;border-radius:10px;padding:12px;width:280px}
+.panel h1{font-size:15px;margin:0 0 8px}.row{display:flex;gap:8px;align-items:center;margin:6px 0}
+.row label{flex:1;color:#9fb6cc;font-size:12px}input[type=range]{flex:1.2;accent-color:#5aa6e8}
+.val{width:44px;text-align:right;font-family:ui-monospace,monospace;font-size:12px}
+a{color:#8fc3ff;font-size:12px}.note{color:#7f9ab5;font-size:11px;margin:8px 0}</style></head><body>
+<canvas id="view"></canvas>
+<div class="panel"><h1>水だけ</h1>
+
+<div class="row"><label>反射の強さ</label><input id="refl" type="range" min="0" max="1" step="0.01" value="0.95"><span class="val" id="reflV">0.95</span></div>
+<div class="row"><label>屈折の強さ</label><input id="refr" type="range" min="0" max="1" step="0.01" value="0.85"><span class="val" id="refrV">0.85</span></div>
+<div class="row"><label>波紋</label><button id="ripple">1つ打つ</button></div>
+<p class="note">主役はこれ1つだけ。飾りは置かない。ドラッグで回転、ホイールで寄る。</p>
+<a href="../index.html">実験場トップへ戻る</a></div>
+<script type="module">
+import * as ME from '../src/index.js';
+
+const engine = new ME.Engine({ canvas: document.getElementById('view'), controls: true, defaultLights: false, background: '#a8c8e0', antialias: true, shadows: true });
+const scene = engine.scene;
+const sky = new ME.SkySystem(scene, { topColor: [0.20,0.42,0.72], horizonColor: [0.96,0.78,0.58], size: 600 });
+sky.setSunDirection(0.15, 0.32, -0.93);
+sky.setSunDisc({ enabled: true, sizeDeg: 2.2, glow: 1.2, intensity: 5 });
+scene.add(new ME.AmbientLight(0xdfeaf5, 0.55));
+scene.add(new ME.DirectionalLight(0xffd9a0, 1.7, { direction: [-0.15,-0.32,0.93], castShadow: true }));
+const floor = new ME.Mesh(ME.Geometry.box(60,0.4,60), new ME.Material({ color:'#8a9a8f', roughness:0.95 }));
+floor.setPosition(0,-0.2,0); floor.receiveShadow = true; scene.add(floor);
+engine.postProcessing.setEffect('toneMapping', { enabled:true, mode:'aces', exposure:1.12 });
+const $ = id => document.getElementById(id);
+
+// 水だけ。水底は無地の床1枚（屈折でゆがむのを見るため）
+const water = new ME.RealisticWater(scene, { size: 40, height: 0.02, opacity: 0.88, waveAmplitude: 0.04, waveFrequency: 0.7, waveLength: 7, segments: 96,
+  water: { reflectionStrength: 0.95, reflectionResolution: 1024, refractionStrength: 0.85, depthDistance: 7,
+    foamWidth: 1.6, foamStrength: 0.9, causticsStrength: 0.5, sunGlitter: 1.2,
+    skyColor: '#e8b98a', deepColor: '#0a4a63', shallowColor: '#7fd4e8' } });
+engine.camera.setPosition(0, 3.2, 17); engine.camera.lookAt(0, 0, -12);
+$('refl').oninput = e => { water.setSettings({ reflectionStrength: +e.target.value }); $('reflV').textContent = e.target.value; };
+$('refr').oninput = e => { water.setSettings({ refractionStrength: +e.target.value }); $('refrV').textContent = e.target.value; };
+$('ripple').onclick = () => water.addRipple(0, -2);
+engine.addUpdate(dt => { sky.update(engine.camera); water.update(dt); });
+engine.start();
+
+</script></body></html>

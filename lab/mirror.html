@@ -1,0 +1,39 @@
+<!doctype html><html lang="ja"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>鏡だけ — MASSIVE ENGINE 実験場</title><style>html,body{margin:0;height:100%;background:#0b1220;color:#e8f0f8;font:14px system-ui}canvas{width:100vw;height:100vh;display:block}
+.panel{position:fixed;top:12px;left:12px;background:rgba(14,21,34,.92);border:1px solid #1d2b3f;border-radius:10px;padding:12px;width:280px}
+.panel h1{font-size:15px;margin:0 0 8px}.row{display:flex;gap:8px;align-items:center;margin:6px 0}
+.row label{flex:1;color:#9fb6cc;font-size:12px}input[type=range]{flex:1.2;accent-color:#5aa6e8}
+.val{width:44px;text-align:right;font-family:ui-monospace,monospace;font-size:12px}
+a{color:#8fc3ff;font-size:12px}.note{color:#7f9ab5;font-size:11px;margin:8px 0}</style></head><body>
+<canvas id="view"></canvas>
+<div class="panel"><h1>鏡だけ</h1>
+
+<div class="row"><label>反射の強さ</label><input id="str" type="range" min="0" max="1" step="0.01" value="1"><span class="val" id="strV">1</span></div>
+<p class="note">主役はこれ1つだけ。飾りは置かない。ドラッグで回転、ホイールで寄る。</p>
+<a href="../index.html">実験場トップへ戻る</a></div>
+<script type="module">
+import * as ME from '../src/index.js';
+
+const engine = new ME.Engine({ canvas: document.getElementById('view'), controls: true, defaultLights: false, background: '#a8c8e0', antialias: true, shadows: true });
+const scene = engine.scene;
+const sky = new ME.SkySystem(scene, { topColor: [0.20,0.42,0.72], horizonColor: [0.96,0.78,0.58], size: 600 });
+sky.setSunDirection(0.15, 0.32, -0.93);
+sky.setSunDisc({ enabled: true, sizeDeg: 2.2, glow: 1.2, intensity: 5 });
+scene.add(new ME.AmbientLight(0xdfeaf5, 0.55));
+scene.add(new ME.DirectionalLight(0xffd9a0, 1.7, { direction: [-0.15,-0.32,0.93], castShadow: true }));
+const floor = new ME.Mesh(ME.Geometry.box(60,0.4,60), new ME.Material({ color:'#8a9a8f', roughness:0.95 }));
+floor.setPosition(0,-0.2,0); floor.receiveShadow = true; scene.add(floor);
+engine.postProcessing.setEffect('toneMapping', { enabled:true, mode:'aces', exposure:1.12 });
+const $ = id => document.getElementById(id);
+
+// 鏡1枚だけ。手前の球1個は映るのを見るための最小限
+const ball = new ME.Mesh(ME.Geometry.sphere(1.0, 40, 28), new ME.Material({ color:'#3a86ff', roughness:0.35 }));
+ball.setPosition(0.8, 1.0, 3.4); ball.castShadow = true; ball.receiveShadow = true; scene.add(ball);
+const mirror = ME.createMirrorMesh(5.6, 4.4, { resolution: 1024, strength: 1 });
+mirror.setPosition(0, 2.2, 0); mirror.setRotationEuler(Math.PI/2, 0, 0); scene.add(mirror);
+engine.camera.setPosition(2.2, 2.6, 9); engine.camera.lookAt(0, 2.0, 0);
+$('str').oninput = e => { mirror.material.surface.settings.strength = +e.target.value; $('strV').textContent = e.target.value; };
+engine.addUpdate(() => { sky.update(engine.camera); });
+engine.start();
+
+</script></body></html>

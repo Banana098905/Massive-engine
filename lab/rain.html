@@ -35,19 +35,10 @@ scene.add(new ME.AmbientLight(0xdfe8f2, 0.62));
 const sun = new ME.DirectionalLight(0xe8eef4, 0.85, { direction: [-0.4,-1,-0.3], castShadow: true });
 scene.add(sun);
 new ME.FogSystem({ color: [0.55,0.62,0.7], near: 30, far: 160, density: 0.005 }).apply(scene);
-// 地面（アスファルト風）と明るい舗装帯で、水たまりと濡れの差が見えるように
+// 地面は無地1枚だけ（水たまりと濡れを見るため）
 const ground = new ME.Mesh(ME.Geometry.box(70,0.4,70), new ME.Material({ color:'#454f57', pbr:true, roughness:0.95 }));
 ground.setPosition(0,-0.2,0); ground.receiveShadow = true; scene.add(ground);
-const walk = new ME.Mesh(ME.Geometry.box(70,0.06,7), new ME.Material({ color:'#8b949c', pbr:true, roughness:0.9 }));
-walk.setPosition(0,0.03,-2); walk.receiveShadow = true; scene.add(walk);
-for (let i=0;i<8;i++){ const h=2+(i%3)*1.4;
   const b=new ME.Mesh(ME.Geometry.box(2.6,h,2.6), new ME.Material({ color:['#b9c2ca','#93a7b8','#c9b896'][i%3] }));
-  b.setPosition(-14+i*4, h/2, -11-(i%2)*4); b.castShadow = true; b.receiveShadow = true; scene.add(b); }
-const lamp = new ME.Mesh(ME.Geometry.sphere(0.32,24,16), new ME.Material({ color:'#ffe9a8', emissive:'#ffca55', emissiveIntensity:1.6 }));
-lamp.setPosition(3,3.2,2); scene.add(lamp);
-const lampLight = new ME.PointLight(0xffd9a0, 1.1, 16); lampLight.setPosition(3,3.2,2); scene.add(lampLight);
-const pole = new ME.Mesh(ME.Geometry.cylinder(0.06,0.06,3.2,10), new ME.Material({ color:'#3a444e' }));
-pole.setPosition(3,1.6,2); pole.castShadow = true; scene.add(pole);
 const rain = new ME.RainSystem(scene, { enabled:true, rate:0.6, speed:16, streakLength:0.6, windDirection:20, windStrength:2.5, splash:0.7, puddleCoverage:0.45, wetnessTarget:0.85, dryTime:45, quality:'medium' });
 engine.camera.setPosition(9,3.4,15); engine.camera.lookAt(0,1.8,-5);
 const $=id=>document.getElementById(id);
