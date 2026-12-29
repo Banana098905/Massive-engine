@@ -213,7 +213,8 @@ export class Engine extends Emitter {
   setCamera(camera) { this._assertAlive(); if (!(camera instanceof Camera)) throw new TypeError('setCamera: Camera が必要です。'); this.camera = camera; this.emit('camera', { camera }); return this; }
   _reportError(e, source) {
     const err = e instanceof Error ? e : new Error(String(e)); if (source && !err.source) err.source = source;
-    if (!this.emit('error', err) && typeof console !== 'undefined') console.error('MassiveEngine error' + (source ? ' [' + source + ']' : '') + ':', err);
+    // Safari の err.stack はメッセージを含まないため、本体を文字列側にも出す
+    if (!this.emit('error', err) && typeof console !== 'undefined') console.error('MassiveEngine error' + (source ? ' [' + source + ']' : '') + ': ' + err.name + ': ' + err.message, err);
   }
   _assertAlive() { if (this.disposed) throw new MassiveEngineError('MassiveEngine インスタンスは破棄済みです。', 'E_DISPOSED'); }
 

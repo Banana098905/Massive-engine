@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync, readdirSync } from 'node:fs';
+import { join } from 'node:path';
 import { fragmentSource } from '../../src/shaders.js';
 
 // 2026-12-29: lab ページが真っ黒だった件の回帰防止。
@@ -14,7 +15,9 @@ test('lab pages: 全ページにエラー表示があり、モジュール読み
   for (const p of pages) {
     const html = readFileSync(new URL(p, labDir), 'utf8');
     assert.ok(html.includes('lab-error'), p + ': error overlay');
-    assert.ok(html.includes("from '../src/index.js'"), p + ': imports engine src');
+    assert.ok(/from '..\/src\/index\.js\?v=\d+[a-z]'/.test(html), p + ': imports engine src with version query');
+    // Safari の stack はメッセージを含まない。エラー表示に本体が入ること
+    assert.ok(html.includes("a.name+': '+a.message"), p + ': error overlay includes message');
     assert.ok(!/gl\.(disablei|enablei|colorMaski|blendFunci)\(/.test(html), p + ': no non-WebGL2 calls');
   }
 });
@@ -37,5 +40,30 @@ test('glass+probe / IBLなしPBR+probe: envUV が定義され、未宣言の u_e
     const src = fragmentSource(f);
     assert.ok(src.includes('vec2 envUV'), JSON.stringify(f));
     assert.ok(!src.includes('u_envMap'), JSON.stringify(f) + ': no env map without IBL');
+  }
+});
+
+test('lab pages: import map が全 src モジュールを版クエリ付きへ振り替える（古いキャッシュ混在防止）', () => {
+  const srcDir = new URL('../../src/', import.meta.url);
+  const walk = (dir, prefix) => readdirSync(dir, { withFileTypes: true })
+    .flatMap(e => e.isDirectory() ? walk(join(dir, e.name), prefix + e.name + '/')
+      : (e.name.endsWith('.js') ? [prefix + e.name] : []));
+  const modules = walk(srcDir.pathname, '').sort();
+  assert.ok(modules.length > 100);
+  for (const p of pages) {
+    const html = readFileSync(new URL(p, labDir), 'utf8');
+    const m = html.match(/<script type="importmap">([\s\S]*?)<\/script>/);
+    assert.ok(m, p + ': importmap present');
+    const imports = JSON.parse(m[1]).imports;
+    const versions = new Set();
+    for (const mod of modules) {
+      const v = imports['../src/' + mod];
+      assert.ok(v, p + ': importmap missing ' + mod);
+      const q = v.match(/^\.\.\/src\/.+\?v=(\d+[a-z])$/);
+      assert.ok(q, p + ': bad versioned url ' + v);
+      versions.add(q[1]);
+    }
+    assert.equal(versions.size, 1, p + ': single version');
+    assert.ok(html.includes("from '../src/index.js?v=" + [...versions][0] + "'"), p + ': entry version matches');
   }
 });
