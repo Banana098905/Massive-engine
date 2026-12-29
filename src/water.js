@@ -1,13 +1,13 @@
 import { Material } from './material.js';
 import { WaterSystem } from './environment.js';
-import { clamp01, clampRange, fresnelSchlick } from './transparent.js';
+import { clamp01, clampRange, fresnelSchlick, fresnelFromIOR } from './transparent.js';
 import { parseColor } from './util.js';
 
 /** 段階3: リアル水面の設定。数値はすべて直接入力可能（SPEC の範囲でクランプ）。 */
 export const DEFAULT_WATER_SETTINGS = Object.freeze({
   normalStrength: 1, normalScale: 1, flowSpeed: 0.35, flowDirectionDeg: 35,
   reflectionStrength: 0.85, reflectionResolution: 512,
-  refractionStrength: 0.55, depthDistance: 6,
+  refractionStrength: 0.7, depthDistance: 6,
   shallowColor: '#7fd4e8', deepColor: '#0b4a63', skyColor: '#bfe3f2',
   foamWidth: 0.6, foamStrength: 0.7, causticsStrength: 0.35,
   rippleSize: 1.2, rippleLife: 2.2, sunGlitter: 1
@@ -44,6 +44,30 @@ export function foamFactor(shoreDistanceM, settings = {}) {
   const s = normalizeWaterSettings(settings);
   if (s.foamWidth <= 0) return 0;
   return clamp01(1 - Math.max(0, shoreDistanceM) / s.foamWidth) * s.foamStrength;
+}
+/**
+ * 反射と屈折（水底・深さ色）の混ぜ具合 0..1（シェーダと同式）。
+ * 物理フレネルそのままだと中間の角度で反射が消えすぎるため、
+ * 正面 0.05 → 斜め 1 へ (1-cos)^3 で持ち上げる。夕方の空色が
+ * 水面全体を平らに塗らないよう、正面〜中角度では水の色が残る。
+ */
+export function waterReflectionWeight(cosTheta, reflectionStrength = 0.85) {
+  const c = clamp01(cosTheta);
+  return clamp01(reflectionStrength) * Math.min(1, 0.05 + 0.95 * Math.pow(1 - c, 3));
+}
+/**
+ * 浅瀬の色。設定 shallowColor そのもの（renderer が u_waterShallow で
+ * シェーダへ渡す値と一致）。空色は反射と光の道だけに効き、体の色には
+ * 混ざらない。
+ */
+export function waterShallowColor(settings = {}) {
+  const s = normalizeWaterSettings(settings);
+  return parseColor(s.shallowColor, [0.5, 0.83, 0.91]);
+}
+/** 太陽の光の道の強さ（反射ベクトルと太陽方向の内積から。シェーダと同式）。 */
+export function sunGlitterFactor(dotReflectSun, sunGlitter = 1) {
+  const r = clamp01(dotReflectSun);
+  return (Math.pow(r, 720) * 5 + Math.pow(r, 140) * 0.85 + Math.pow(r, 18) * 0.10) * clampRange(sunGlitter, 0, 4, 1);
 }
 /**
  * コースティクス代替パターン（代替: 本物の光輸送計算ではなく、
@@ -102,6 +126,8 @@ export class RealisticWater extends WaterSystem {
     this.mesh.material = createWaterMaterial(this.settings, { opacity: options.opacity === undefined ? 0.82 : options.opacity });
     this.mesh.material.surface.size = this.size;
     this.mesh.renderOrder = 10;
+    // 反射平面判定は reflectionPlaneForMesh（geometry 寸法×基底長）なので
+    // Y スケールの細工は不要。波高は設定どおり（旧 0.8 倍から戻る）。
   }
   setSettings(patch = {}) { this.settings = normalizeWaterSettings({ ...this.settings, ...patch }); this.mesh.material.surface.settings = this.settings; this.reflection = this.settings.reflectionStrength > 0 && this.settings.reflectionResolution > 0; this.refraction = this.settings.refractionStrength > 0; return this; }
   addRipple(x, z, opts = {}) { return this.rippleField.addRipple(x, z, { size: this.settings.rippleSize, life: this.settings.rippleLife, ...opts }); }
@@ -118,6 +144,8 @@ export class RealisticWater extends WaterSystem {
 export const WATER_STATUS = Object.freeze({
   normalWaves: 'IMPLEMENTED', planarReflection: 'IMPLEMENTED', screenRefraction: 'PARTIAL',
   depthColor: 'PARTIAL (shore-distance proxy, no scene depth texture)', shoreFoam: 'PARTIAL (uv-edge shore proxy)',
-  sunGlitterPath: 'IMPLEMENTED', ripples: 'IMPLEMENTED', caustics: 'EXPERIMENTAL (alternative pattern, not light transport)'
+  sunGlitterPath: 'IMPLEMENTED', ripples: 'IMPLEMENTED', reflectionPlane: 'IMPLEMENTED (reflectionPlaneForMesh: geometry extents x basis length; oblique near-plane clipping)', caustics: 'EXPERIMENTAL (alternative pattern, not light transport)'
 });
 export { fresnelSchlick as waterFresnel };
+/** 水の物理フレネル（ior=1.33）。反射の混ぜ具合は waterReflectionWeight。 */
+export const waterPhysicalFresnel = cosTheta => fresnelFromIOR(cosTheta, 1.33);

@@ -1,49 +1,125 @@
 <!doctype html><html lang="ja"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>MASSIVE ENGINE — 水とガラスと鏡</title>
-<style>html,body{margin:0;height:100%;background:#f7b267;font-family:system-ui}canvas{width:100vw;height:100vh;display:block}
-#label{position:fixed;left:14px;top:12px;background:rgba(255,255,255,.82);padding:8px 12px;border-radius:10px;font-size:14px}</style></head>
-<body><canvas id="view"></canvas><div id="label">水とガラスと鏡</div>
+<style>html,body{margin:0;height:100%;background:#8fb8d8;font-family:system-ui}canvas{width:100vw;height:100vh;display:block}
+#label{position:fixed;left:14px;top:12px;background:rgba(255,255,255,.86);padding:8px 12px;border-radius:10px;font-size:14px}
+#label nav{margin-top:4px;font-size:12px}#label a{color:#14557a;margin-right:8px}</style></head>
+<body><canvas id="view"></canvas>
+<div id="label"><span id="title">水とガラスと鏡</span>
+<nav><a href="?scene=water">水面</a><a href="?scene=refraction">屈折</a><a href="?scene=glass">ガラス</a><a href="?scene=mirror">鏡</a><a href="?scene=all">全部</a></nav></div>
 <script type="module">
 import * as ME from '../src/index.js';
 const q = new URLSearchParams(location.search), mode = q.get('scene') || 'water';
-const engine = new ME.Engine({ canvas: document.getElementById('view'), controls: false, defaultLights: false, autoStart: false, background: mode === 'water' ? '#f2a65a' : '#a8d8ea', antialias: true, preserveDrawingBuffer: true });
+const engine = new ME.Engine({ canvas: document.getElementById('view'), controls: false, defaultLights: false, autoStart: false, background: '#a8c8e0', antialias: true, shadows: true, preserveDrawingBuffer: true });
 const scene = engine.scene;
-scene.add(new ME.AmbientLight(0xffffff, 0.55));
-const sun = new ME.DirectionalLight(0xffd9a0, 1.6, { direction: mode === 'water' ? [0.25, -0.28, -0.92] : [-0.4, -0.8, -0.4] });
+
+// 空ドーム（水・鏡の反射にも映る）。夕方寄りだが水の体は青緑に残す配色。
+const sky = new ME.SkySystem(scene, { topColor: [0.20, 0.42, 0.72], horizonColor: [0.96, 0.78, 0.58], size: 600 });
+sky.setSunDirection(0.15, 0.32, -0.93);
+sky.setSunDisc({ enabled: true, sizeDeg: 2.2, glow: 1.2, intensity: 5 });
+new ME.FogSystem({ color: [0.78, 0.83, 0.89], near: 38, far: 160, density: 0.003 }).apply(scene);
+
+// 太陽は水の向こう側・低め（光の道がカメラへ伸びる）。direction は光の進む向き。
+scene.add(new ME.AmbientLight(0xdfeaf5, 0.55));
+const sun = new ME.DirectionalLight(0xffd9a0, 1.7, { direction: [-0.15, -0.32, 0.93], castShadow: true });
 scene.add(sun);
-const box = (x,y,z,sx,sy,sz,color) => { const m = new ME.Mesh(ME.Geometry.box(sx,sy,sz), new ME.Material({ color })); m.setPosition(x,y,z); scene.add(m); return m; };
-// 岸と建物（反射に映る物）
-box(0,-0.55,-14,44,1,10,'#7a9a5b');
-for (let i=0;i<7;i++) box(-15+i*5, 2.2+(i%3), -17-(i%2)*3, 3.2, 4.5+(i%3)*2, 3, ['#e8e3d5','#cfe3ea','#f2d5b8'][i%3]);
-for (let i=0;i<9;i++) box(-16+i*4, 1.1, -11.5, 0.5, 2.2, 0.5, '#4a7c59');
-// 水底チェッカー（屈折でゆがむ）
-for (let ix=0;ix<10;ix++) for (let iz=0;iz<6;iz++) box(-13.5+ix*3,-0.65,2-iz*3,2.9,0.25,2.9,(ix+iz)%2?'#e8f4f8':'#2e7ea6');
-const water = new ME.RealisticWater(scene, { size: 34, height: 0, opacity: 0.86, waveAmplitude: 0.05, waveFrequency: 0.7, waveLength: 7, segments: 96,
-  water: { reflectionStrength: 0.95, reflectionResolution: 1024, refractionStrength: 0.85, depthDistance: 7, foamWidth: 1.6, foamStrength: 0.9, causticsStrength: 0.5, skyColor: mode==='water'?'#f7c489':'#bfe3f2', deepColor:'#0d5a73', shallowColor:'#9fe0ef' } });
-water.mesh.setPosition(0,0,-2);
-// ガラス板（色・すり・水滴）
-const glass = new ME.Mesh(ME.Geometry.box(5,4.2,0.12), ME.createGlassMaterial({ ior:1.5, thickness:0.55, tintColor:'#8fd8e8', tintStrength:0.75, frost: mode==='glass'?0.45:0.12, droplet:0.85, opacity:0.42 }));
-glass.setPosition(mode==='glass'?0:8.5, 2.1, mode==='glass'?2:-4); glass.renderOrder=20; scene.add(glass);
-box(mode==='glass'?-1.6:6.9,1.1,mode==='glass'?0.5:-6.5,1.4,2.2,1.4,'#e4572e');
-const ball = new ME.Mesh(ME.Geometry.sphere(0.9,32,20), new ME.Material({ color:'#f2c14e' }));
-ball.setPosition(mode==='glass'?1.7:10.2,1.0,mode==='glass'?0.2:-6.2); scene.add(ball);
-// 鏡（立てた板。法線は回転で決まる）
-const mirror = ME.createMirrorMesh(4.6,4.6,{ resolution:1024, strength:1 });
-mirror.setPosition(mode==='mirror'?0:-9,2.3,mode==='mirror'?-3:-5);
-mirror.setRotationEuler(Math.PI/2,0,0); scene.add(mirror);
-// 鏡・水に映るロボット風の物
-box(mode==='mirror'?-1.2:-6.5,1.0,mode==='mirror'?2.5:-1,1.1,2.0,0.8,'#f4f6f8');
-box(mode==='mirror'?-1.2:-6.5,2.45,mode==='mirror'?2.5:-1,0.95,0.8,0.8,'#ffe066');
-box(mode==='mirror'?1.4:-4.6,0.8,mode==='mirror'?2.2:0.5,0.9,1.6,0.9,'#3a86ff');
+scene.add(new ME.DirectionalLight(0xbcd6ea, 0.35, { direction: [0.3, -0.7, -0.6] })); // 建物の正面を潰さない補助光
+
+const add = (geo, mat, x, y, z) => { const m = new ME.Mesh(geo, mat); m.setPosition(x, y, z); m.castShadow = true; m.receiveShadow = true; scene.add(m); return m; };
+const box = (x, y, z, sx, sy, sz, color, extra = {}) => add(ME.Geometry.box(sx, sy, sz), new ME.Material({ color, ...extra }), x, y, z);
+
+// 対岸と建物・木（反射に映る物）
+box(0, -0.55, -15, 52, 1.1, 11, '#6f9455');
+box(0, -0.18, -10.2, 52, 0.35, 1.6, '#c9b18a'); // 砂の岸辺
+const wallColors = ['#e8e3d5', '#cfe3ea', '#f2d5b8', '#e5d8ec', '#d9ecd2'];
+for (let i = 0; i < 7; i++) {
+  const bx = -16.5 + i * 5.5, bh = 4.5 + (i % 3) * 2, bz = -18 - (i % 2) * 3;
+  box(bx, bh / 2, bz, 3.4, bh, 3, wallColors[i % wallColors.length]);
+  box(bx, bh + 0.25, bz, 3.8, 0.5, 3.4, '#8a5a44'); // 屋根
+  for (let wy = 0; wy < 3; wy++) for (let wx = -1; wx <= 1; wx++)
+    box(bx + wx, 1.3 + wy * 1.5, bz + 1.53, 0.55, 0.8, 0.06, '#3a4a5a', { emissive: (i + wy + wx) % 3 === 0 ? '#8a5a20' : '#10161c' });
+}
+for (let i = 0; i < 9; i++) {
+  const tx = -17 + i * 4.2;
+  add(ME.Geometry.cylinder(0.14, 0.18, 1.4, 8), new ME.Material({ color: '#6b4a33' }), tx, 0.7, -11.8);
+  add(ME.Geometry.cone(1.05, 2.6, 10), new ME.Material({ color: i % 2 ? '#3f7d4e' : '#4c8a58' }), tx, 2.7, -11.8);
+}
+// 手前の岸（画面下を締める）
+box(0, -0.5, 15.5, 52, 1, 5, '#7a9a5b');
+box(0, -0.15, 13.2, 52, 0.3, 1.4, '#c9b18a');
+// 水底（屈折でゆがむ。色は柔らかめ）
+for (let ix = 0; ix < 11; ix++) for (let iz = 0; iz < 7; iz++)
+  box(-15 + ix * 3, -0.85, 9 - iz * 3, 2.9, 0.25, 2.9, (ix + iz) % 2 ? '#d8e6dd' : '#3d8aa8');
+// 岩（岸泡の近く）
+for (const [rx, rz, rs] of [[-6, 8.5, 0.9], [5.5, 9.5, 0.7], [12, -8, 1.1], [-13, -7.5, 0.8]]) {
+  const rock = add(ME.Geometry.sphere(rs, 14, 10), new ME.Material({ color: '#7d868d', roughness: 0.9 }), rx, -0.25, rz);
+  rock.setScale(1.3, 0.62, 1);
+}
+// 桟橋
+for (let i = 0; i < 6; i++) box(6.5, 0.32, 10.5 - i * 1.15, 2.2, 0.14, 1.05, i % 2 ? '#9a7350' : '#8a6544');
+for (const px of [5.6, 7.4]) for (let i = 0; i < 3; i++)
+  add(ME.Geometry.cylinder(0.11, 0.11, 1.5, 8), new ME.Material({ color: '#6b4a33' }), px, -0.3, 10 - i * 2.6);
+// 小舟
+const boat = box(-4.5, 0.12, -3.5, 2.6, 0.55, 1.1, '#b5533c'); boat.setRotationEuler(0, 0.5, 0);
+add(ME.Geometry.cylinder(0.05, 0.05, 2.4, 8), new ME.Material({ color: '#6b4a33' }), -4.5, 1.4, -3.5);
+const sail = box(-4.15, 1.55, -3.5, 0.06, 1.7, 1.05, '#f4efe2'); sail.setRotationEuler(0, 0.5, 0);
+
+// 水面。skyColor は夕焼け寄りでも、体の色は deep/shallow の青緑が残る。
+const water = new ME.RealisticWater(scene, { size: 36, height: 0, opacity: 0.88, waveAmplitude: 0.04, waveFrequency: 0.7, waveLength: 7, segments: 96,
+  water: { reflectionStrength: 0.95, reflectionResolution: 1024, refractionStrength: 0.85, depthDistance: 7,
+    foamWidth: 1.6, foamStrength: 0.9, causticsStrength: 0.5, sunGlitter: 1.2,
+    skyColor: '#e8b98a', deepColor: '#0a4a63', shallowColor: '#7fd4e8' } });
+water.mesh.setPosition(0, 0, -2);
+
+// ガラス板（枠付き）＋色ガラス＋後ろの物
+const addFrame = (cx, cy, cz, w, h, color) => {
+  box(cx, cy + h / 2 + 0.09, cz, w + 0.36, 0.18, 0.2, color);
+  box(cx, cy - h / 2 - 0.09, cz, w + 0.36, 0.18, 0.2, color);
+  box(cx - w / 2 - 0.09, cy, cz, 0.18, h, 0.2, color);
+  box(cx + w / 2 + 0.09, cy, cz, 0.18, h, 0.2, color);
+};
+const glass = new ME.Mesh(ME.Geometry.box(4.6, 3.8, 0.12),
+  ME.createGlassMaterial({ ior: 1.5, thickness: 0.4, tintColor: '#8fd8e8', tintStrength: 0.55, frost: mode === 'glass' ? 0.3 : 0.1, droplet: 0.8, opacity: 0.42 }));
+glass.setPosition(9, 2.2, -4); glass.renderOrder = 20; scene.add(glass);
+addFrame(9, 2.2, -4, 4.6, 3.8, '#4a5560');
+const amber = new ME.Mesh(ME.Geometry.box(1.7, 2.6, 0.1),
+  ME.createGlassMaterial({ ior: 1.5, thickness: 0.7, tintColor: '#e8a33d', tintStrength: 0.85, frost: 0.05, droplet: 0.3, opacity: 0.5 }));
+amber.setPosition(12.6, 1.7, -5.2); amber.setRotationEuler(0, -0.45, 0); amber.renderOrder = 21; scene.add(amber);
+box(7.6, 1.1, -6.6, 1.4, 2.2, 1.4, '#e4572e');
+add(ME.Geometry.sphere(0.9, 32, 20), new ME.Material({ color: '#f2c14e', pbr: true, metallic: 0.85, roughness: 0.28 }), 10.4, 1.0, -6.4);
+add(ME.Geometry.sphere(0.55, 24, 16), new ME.Material({ color: '#3a86ff' }), 8.8, 0.55, -6.9);
+
+// 鏡（枠付きの立てた板。法線は回転で決まる）
+const mirror = ME.createMirrorMesh(4.2, 4.2, { resolution: 1024, strength: 1 });
+mirror.setPosition(-9.5, 2.4, -5); mirror.setRotationEuler(Math.PI / 2, 0, 0); scene.add(mirror);
+addFrame(-9.5, 2.4, -5, 4.2, 4.2, '#5a4632');
+box(-9.5, 0.15, -5, 3.4, 0.3, 0.7, '#5a4632'); // 台
+// 鏡に映るロボット風の物
+box(-7.2, 1.0, 0.5, 1.1, 2.0, 0.8, '#f4f6f8');
+box(-7.2, 2.45, 0.5, 0.95, 0.8, 0.8, '#ffe066');
+box(-10.6, 0.8, 1.2, 0.9, 1.6, 0.9, '#3a86ff');
+add(ME.Geometry.sphere(0.5, 24, 16), new ME.Material({ color: '#e4572e', pbr: true, metallic: 0.7, roughness: 0.35 }), -8.6, 0.5, 2.2);
+
+// 仕上げ（露出とにじみは控えめに）
+engine.postProcessing.setEffect('toneMapping', { enabled: true, mode: 'aces', exposure: 1.12 });
+engine.postProcessing.setEffect('bloom', { enabled: true, threshold: 0.82, intensity: 0.35, iterations: 3, softKnee: 0.6, radius: 1.4 });
+
 const cam = engine.camera;
-if (mode==='water') { cam.setPosition(0,2.6,15); cam.lookAt(0,0.4,-10); }
-else if (mode==='refraction') { cam.setPosition(0,7.5,12); cam.lookAt(0,-0.4,-4); }
-else if (mode==='glass') { cam.setPosition(0,2.4,10.5); cam.lookAt(0,1.8,0); }
-else if (mode==='mirror') { cam.setPosition(0.8,2.5,9); cam.lookAt(0,2.0,-3); }
-else { cam.setPosition(10,6,16); cam.lookAt(0,1,-4); }
-document.getElementById('label').textContent = {water:'水面の夕日と反射',refraction:'水底の屈折・深さの色・岸の泡',glass:'ガラス近景（屈折・色・すり・水滴）',mirror:'鏡に映る物'}[mode] || '水とガラスと鏡';
-let t=0; window.__frames=0;
-function frame(){ t+=1/60; water.update(1/60); if(window.__frames%90===30) water.addRipple((Math.random()*2-1)*6, -2+(Math.random()*2-1)*4);
-  engine.stepFrame(1/60); engine.renderOnce(); window.__frames++; window.__stats=engine.renderer.stats; requestAnimationFrame(frame); }
-frame(); window.__ready=true; window.__engine=engine; window.__water=water;
+if (mode === 'water') { cam.setPosition(0, 2.8, 16); cam.lookAt(0, 0.2, -12); }
+else if (mode === 'refraction') { cam.setPosition(0, 8.5, 12); cam.lookAt(0, -0.4, -4); }
+else if (mode === 'glass') { cam.setPosition(9, 2.5, 4.5); cam.lookAt(9.2, 1.9, -4.5); }
+else if (mode === 'mirror') { cam.setPosition(-8.4, 2.6, 4.5); cam.lookAt(-9.3, 2.1, -5); }
+else { cam.setPosition(11, 6.5, 17); cam.lookAt(-1, 0.8, -5); }
+document.getElementById('title').textContent = { water: '水面の夕日・反射・光の道', refraction: '水底の屈折・深さの色・岸の泡', glass: 'ガラス近景（屈折・色・すり・水滴・縁）', mirror: '鏡に映る物', all: '水とガラスと鏡' }[mode] || '水とガラスと鏡';
+
+let t = 0; window.__frames = 0;
+function frame() {
+  t += 1 / 60;
+  sky.update(cam);
+  water.update(1 / 60);
+  if (window.__frames % 90 === 30) water.addRipple((Math.random() * 2 - 1) * 6, -2 + (Math.random() * 2 - 1) * 4);
+  engine.stepFrame(1 / 60); engine.renderOnce();
+  window.__frames++; window.__stats = engine.renderer.stats;
+  requestAnimationFrame(frame);
+}
+frame(); window.__ready = true; window.__engine = engine; window.__water = water;
 </script></body></html>

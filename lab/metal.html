@@ -1,41 +1,105 @@
 <!doctype html><html lang="ja"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>金属の実験 — MASSIVE ENGINE 実験場</title><style>html,body{margin:0;height:100%;background:#0b1220;color:#e8f0f8;font:14px system-ui}canvas{width:100vw;height:100vh;display:block}
-.panel{position:fixed;top:12px;left:12px;background:rgba(14,21,34,.92);border:1px solid #1d2b3f;border-radius:10px;padding:12px;width:270px}
+.panel{position:fixed;top:12px;left:12px;background:rgba(14,21,34,.92);border:1px solid #1d2b3f;border-radius:10px;padding:12px;width:290px}
 .panel h1{font-size:15px;margin:0 0 8px}.row{display:flex;gap:8px;align-items:center;margin:6px 0}
 .row label{flex:1;color:#9fb6cc;font-size:12px}input[type=range]{flex:1.2;accent-color:#5aa6e8}
 .val{width:44px;text-align:right;font-family:ui-monospace,monospace;font-size:12px}
+.btns{display:flex;gap:6px;margin:8px 0}.btns button{flex:1;background:#16233a;color:#cfe2f5;border:1px solid #2a405f;border-radius:7px;padding:6px 0;cursor:pointer;font-size:12px}
+.btns button.on{background:#2b5f9e;border-color:#5aa6e8;color:#fff}
+.legend{position:fixed;left:50%;transform:translateX(-50%);bottom:12px;background:rgba(14,21,34,.85);border:1px solid #1d2b3f;border-radius:8px;padding:6px 14px;font-size:12px;color:#9fb6cc;white-space:nowrap}
 a{color:#8fc3ff;font-size:12px}</style></head><body>
 <canvas id="view"></canvas>
-<div class="panel"><h1>金属の光沢（実験中）</h1>
-<div class="row"><label>粗さ roughness</label><input id="rough" type="range" min="0.02" max="1" step="0.01" value="0.15"><span class="val" id="roughV">0.15</span></div>
+<div class="panel"><h1>金属の光沢（解析環境）</h1>
+<div class="btns" id="presets">
+<button data-metal="iron" class="on">鉄</button><button data-metal="chrome">クローム</button><button data-metal="gold">金</button><button data-metal="copper">銅</button>
+</div>
+<div class="row"><label>粗さ roughness</label><input id="rough" type="range" min="0.02" max="1" step="0.01" value="0.35"><span class="val" id="roughV">0.35</span></div>
 <div class="row"><label>金属度 metallic</label><input id="metal" type="range" min="0" max="1" step="0.01" value="1"><span class="val" id="metalV">1</span></div>
-<div class="row"><label>太陽の高さ</label><input id="sun" type="range" min="0.05" max="1" step="0.01" value="0.45"><span class="val" id="sunV">0.45</span></div>
-<p style="color:#7f9ab5;font-size:11px;margin:8px 0">手前: スライダーで変わる鉄の球。奥: 粗さ 0.05 / 0.2 / 0.45 / 0.8 の比較列（鉄・クローム・金・銅）。ドラッグで回転。</p>
+<div class="row"><label>太陽の高度</label><input id="elev" type="range" min="2" max="80" step="1" value="32"><span class="val" id="elevV">32°</span></div>
+<div class="row"><label>太陽の方位</label><input id="azim" type="range" min="-150" max="150" step="1" value="-55"><span class="val" id="azimV">-55°</span></div>
+<div class="row"><label>映り込みの強さ</label><input id="envI" type="range" min="0" max="2.5" step="0.05" value="1.15"><span class="val" id="envIV">1.15</span></div>
+<div class="row"><label>解析環境（空・地面・太陽）</label><input id="envOn" type="checkbox" checked></div>
+<div class="row"><label>トーンマッピング＋ブルーム</label><input id="postOn" type="checkbox" checked></div>
+<p style="color:#7f9ab5;font-size:11px;margin:8px 0">手前の大きい球がスライダー対象。解析環境を切ると従来のシェーダ近似（灰色のグラデーション）と比較できる。太陽を下げると夕方の映り込みになる。ドラッグで回転。</p>
 <a href="../index.html">実験場トップへ戻る</a></div>
+<div class="legend">列: 鉄 / クローム / 金 / 銅　・　奥へ: 粗さ 0.05 → 0.2 → 0.45 → 0.8</div>
 <script type="module">
 import * as ME from '../src/index.js';
-const engine = new ME.Engine({ canvas: document.getElementById('view'), controls: true, background: '#87b5d6', antialias: true });
+const engine = new ME.Engine({ canvas: document.getElementById('view'), controls: true, background: '#9fc3e0', antialias: true });
 const scene = engine.scene;
-scene.add(new ME.AmbientLight(0xffffff, 0.5));
-const sun = new ME.DirectionalLight(0xffe2bd, 1.8, { direction: [-0.4,-0.45,-0.6], castShadow: true });
+// 本格 IBL（scene.environment）が無い間、空・地面・地平線・太陽を焼いた解析環境を自動生成する
+const envAuto = { intensity: 1.15 };
+scene.environmentAuto = envAuto;
+// 環境光は弱めに（強いと金属が灰色に洗われる。映り込みは解析環境が担う）
+const ambient = new ME.AmbientLight(0xdfeaf5, 0.12);
+scene.add(ambient);
+const sun = new ME.DirectionalLight(0xffe2bd, 1.9, { direction: [-0.5, -0.6, -0.4], castShadow: true });
 scene.add(sun);
-const floor = new ME.Mesh(ME.Geometry.box(30,0.4,18), new ME.Material({ color:'#5b6672', pbr:true, metallic:0.1, roughness:0.85 }));
-floor.setPosition(0,-0.2,0); scene.add(floor);
-const cols = [['#c9ccd1','鉄'],['#eef2f5','クローム'],['#e8b64c','金'],['#c47b4a','銅']];
-const roughs = [0.05,0.2,0.45,0.8];
-cols.forEach(([color],ci)=>{ roughs.forEach((r,ri)=>{
-  const m = new ME.Mesh(ME.Geometry.sphere(0.85,40,28), new ME.Material({ color, pbr:true, metallic:1, roughness:r }));
-  m.setPosition(-4.5+ci*3, 0.9, -2.2-ri*2.1); scene.add(m);
-  const b = new ME.Mesh(ME.Geometry.box(1.3,1.3,1.3), new ME.Material({ color, pbr:true, metallic:1, roughness:r }));
-  b.setPosition(-4.5+ci*3, 0.65, 2.6+ri*0.0); if(ri===0) scene.add(b);
-}); });
-const heroMat = new ME.Material({ color:'#c9ccd1', pbr:true, metallic:1, roughness:0.15 });
-const hero = new ME.Mesh(ME.Geometry.sphere(1.4,48,32), heroMat);
-hero.setPosition(0,1.5,5.2); scene.add(hero);
-engine.camera.setPosition(0,4.2,13); engine.camera.lookAt(0,1,-1);
-const $=id=>document.getElementById(id);
-$('rough').oninput=e=>{heroMat.roughness=+e.target.value;$('roughV').textContent=e.target.value;};
-$('metal').oninput=e=>{heroMat.metallic=+e.target.value;$('metalV').textContent=e.target.value;};
-$('sun').oninput=e=>{const v=+e.target.value;sun.direction=[-0.4,-v,-0.6];$('sunV').textContent=e.target.value;};
+const floor = new ME.Mesh(ME.Geometry.box(34, 0.4, 24),
+  new ME.Material({ color: '#4a5058', pbr: true, metallic: 0, roughness: 0.9 }),
+  { receiveShadow: true });
+floor.setPosition(0, -0.2, -2); scene.add(floor);
+// 比較列: 鉄 / クローム / 金 / 銅 × 粗さ 4 段
+const metals = ['iron', 'chrome', 'gold', 'copper'];
+const roughs = [0.05, 0.2, 0.45, 0.8];
+metals.forEach((name, ci) => {
+  roughs.forEach((r, ri) => {
+    const m = new ME.Mesh(ME.Geometry.sphere(0.8, 48, 32),
+      ME.Material.metal(name, { roughness: r }), { castShadow: true, receiveShadow: true });
+    m.setPosition(-4.8 + ci * 3.2, 0.8, -1.4 - ri * 2.3);
+    scene.add(m);
+  });
+  // 列の手前に同じ金属の箱（平面での映り込みの形も見る）
+  const b = new ME.Mesh(ME.Geometry.box(1.25, 1.25, 1.25),
+    ME.Material.metal(name), { castShadow: true, receiveShadow: true });
+  b.setPosition(-4.8 + ci * 3.2, 0.625, 1.1);
+  b.setRotationEuler(0, 0.5, 0);
+  scene.add(b);
+});
+// 手前の大きい球（スライダー対象）。プリセットごとにマテリアルを持ち替える
+const heroMats = {};
+for (const name of metals) heroMats[name] = ME.Material.metal(name);
+const hero = new ME.Mesh(ME.Geometry.sphere(1.35, 64, 44), heroMats.iron,
+  { castShadow: true, receiveShadow: true });
+hero.setPosition(0, 1.35, 3.6); scene.add(hero);
+engine.camera.setPosition(0, 3.8, 12.5);
+engine.camera.lookAt(0, 1.0, -2.2);
+const pp = engine.postProcessing;
+function applyPost(on) {
+  pp.setEffect('toneMapping', { enabled: on, mode: 'aces', exposure: 1.15 });
+  pp.setEffect('bloom', { enabled: on, threshold: 0.85, intensity: 0.35, iterations: 3, softKnee: 0.6, radius: 1.6 });
+}
+applyPost(true);
+const $ = id => document.getElementById(id);
+function applySun() {
+  const elev = +$('elev').value, azim = +$('azim').value;
+  const v = ME.sunVector(azim, elev); // 太陽へ向かう向き
+  sun.direction = [-v[0], -v[1], -v[2]]; // direction は光が進む向き
+  const L = ME.sunLighting(elev, azim);
+  sun.color = L.sunColor.slice();
+  sun.intensity = Math.max(0.05, L.sunIntensity * 1.9);
+  ambient.color = L.ambientColor.slice();
+  ambient.intensity = 0.05 + L.ambientIntensity * 0.18;
+  $('elevV').textContent = elev + '°';
+  $('azimV').textContent = azim + '°';
+}
+applySun();
+$('elev').oninput = applySun;
+$('azim').oninput = applySun;
+$('rough').oninput = e => { hero.material.roughness = +e.target.value; $('roughV').textContent = e.target.value; };
+$('metal').oninput = e => { hero.material.metallic = +e.target.value; $('metalV').textContent = e.target.value; };
+$('envI').oninput = e => { envAuto.intensity = +e.target.value; $('envIV').textContent = e.target.value; };
+$('envOn').onchange = e => { scene.environmentAuto = e.target.checked ? envAuto : false; };
+$('postOn').onchange = e => applyPost(e.target.checked);
+$('presets').addEventListener('click', e => {
+  const name = e.target.dataset && e.target.dataset.metal;
+  if (!name || !heroMats[name]) return;
+  hero.material = heroMats[name];
+  for (const btn of $('presets').children) btn.classList.toggle('on', btn.dataset.metal === name);
+  $('rough').value = hero.material.roughness;
+  $('roughV').textContent = hero.material.roughness;
+  $('metal').value = hero.material.metallic;
+  $('metalV').textContent = hero.material.metallic;
+});
 engine.start();
 </script></body></html>

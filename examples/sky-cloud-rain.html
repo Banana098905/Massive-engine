@@ -13,10 +13,11 @@ const conf = {
   fog:    { label:'霧の光の筋', time:8,  cloud:{coverage:.3,high:.3,low:.4,storm:0}, rain:false, fog:true },
 }[sceneName] || {};
 document.getElementById('label').textContent = conf.label || sceneName;
-const e = E.create({ canvas: document.querySelector('#c'), background: 0x9ac8e8, shadows: true });
+const e = E.create({ canvas: document.querySelector('#c'), background: 0x9ac8e8, shadows: true, defaultLights: false });
 const scene = e.scene;
-const ambient = e.addAmbientLight({ color: 0xffffff, intensity: .5 });
-const sun = e.addDirectionalLight({ color: 0xffe2bd, intensity: 1, direction: [-.4,-1,-.2], castShadow: true });
+// ライトは new して scene.add する（Engine の add 系にライト用は無い）
+const ambient = new E.AmbientLight(0xffffff, .5); scene.add(ambient);
+const sun = new E.DirectionalLight(0xffe2bd, 1, { direction: [-.4,-1,-.2], castShadow: true }); scene.add(sun);
 e.addPlane({ width: 160, depth: 160, color: 0x55794c });
 for (let i = 0; i < 14; i++) {
   const x = -45 + (i * 37 % 90), z = -40 + (i * 53 % 70);
@@ -29,7 +30,7 @@ sky.setTime(conf.time || 12);
 const cloud = new E.CloudSystem(scene, { enabled: true, ...(conf.cloud || {}), windDirection: 45, windSpeed: 5, seed: 7, baseHeight: 55, thickness: 14, shadowStrength: .4, quality: 'medium' });
 let rain = null, fogSys = null;
 if (conf.rain) {
-  rain = new E.RainSystem(scene, { enabled: true, rate: 900, speed: 16, streakLength: .8, windDirection: 20, windStrength: 2.5, splash: .7, puddleCoverage: .45, wetness: .85, dryTime: 45, seed: 11 });
+  rain = new E.RainSystem(scene, { enabled: true, rate: .9, speed: 16, streakLength: .65, windDirection: 20, windStrength: 2.5, splash: .7, puddleCoverage: .45, wetness: .85, dryTime: 45, seed: 11 });
   new E.FogSystem({ color: [.55,.62,.7], near: 25, far: 220, density: .006 }).apply(scene);
 }
 if (conf.fog) {

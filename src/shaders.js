@@ -77,12 +77,17 @@ out vec4 outColor;
 uniform vec3 u_color; uniform float u_opacity; uniform vec3 u_emissive;
 uniform float u_specular; uniform float u_shininess; uniform float u_alphaTest;
 ${f.SURFACE ? `uniform float u_timeF; uniform int u_surfType; uniform vec4 u_surfA; uniform vec4 u_surfB; uniform vec4 u_surfC;
-uniform vec3 u_surfColor; uniform vec3 u_surfColor2; uniform vec2 u_screenSize;
+uniform vec3 u_surfColor; uniform vec3 u_surfColor2; uniform vec3 u_waterShallow; uniform vec2 u_screenSize;
 uniform sampler2D u_sceneColor; uniform sampler2D u_reflectTex; uniform int u_hasSceneColor; uniform int u_hasReflect;
 uniform vec4 u_ripples[8];
 float surfHash(vec2 p){ return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
 float surfNoise(vec2 p){ vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
-  return mix(mix(surfHash(i), surfHash(i + vec2(1,0)), f.x), mix(surfHash(i + vec2(0,1)), surfHash(i + vec2(1,1)), f.x), f.y); }` : ''}
+  return mix(mix(surfHash(i), surfHash(i + vec2(1.0, 0.0)), f.x), mix(surfHash(i + vec2(0.0, 1.0)), surfHash(i + vec2(1.0, 1.0)), f.x), f.y); }
+/* ノイズの勾配（法線の傾き用）。中心差分でなく前進差分でタップ数を抑える。 */
+vec2 surfGrad(vec2 p){ float e = 0.22; float c = surfNoise(p);
+  return vec2(surfNoise(p + vec2(e, 0.0)) - c, surfNoise(p + vec2(0.0, e)) - c) / e; }
+vec3 surfDesaturate(vec3 c, float amt){ float l = dot(c, vec3(0.299, 0.587, 0.114)); return mix(c, vec3(l), amt); }
+float surfFresnel(float cosT, float f0){ return f0 + (1.0 - f0) * pow(1.0 - clamp(cosT, 0.0, 1.0), 5.0); }` : ''}
 uniform vec3 u_ambient; uniform vec3 u_cam;
 ${f.FOG ? 'uniform vec3 u_fogColor; uniform vec2 u_fogRange; uniform float u_fogDensity; uniform float u_fogHeightFalloff; uniform float u_fogBaseHeight;' : ''}
 ${f.FADE ? `uniform float u_fade; uniform float u_fadeOut;
@@ -228,7 +233,7 @@ ${f.PBR ? '    Lo += pbrLight(N, V, L, u_spotColor[i].rgb * att, F0, diffCol, a)
     if (nl > 0.0) spec += u_spotColor[i].rgb * att * pow(max(dot(N, normalize(L + V)), 0.0), u_shininess);`}
   }` : ''}
 ${f.IBL ? '  { vec3 irr = max(shEval(N), vec3(0.0)) * u_envIntensity; Lo += diffCol / PI * irr; vec3 R = reflect(-V, N); vec3 pre = envSample(R, u_roughness * (u_envMipCount - 1.0)) * u_envIntensity; Lo += pre * envBRDF(F0, u_roughness, max(dot(N, V), 1e-4)); }' : ''}
-${f.PBR ? (f.IBL ? '  outColor = vec4(Lo + base.rgb * u_ambient + u_emissive, alpha);' : `  { vec3 R = reflect(-V, N);
+${f.PBR ? (f.IBL ? '  outColor = vec4(Lo + base.rgb * u_ambient * (1.0 - u_metallic) + u_emissive, alpha);' : `  { vec3 R = reflect(-V, N);
     vec3 sunD = u_numDir > 0 ? normalize(u_dirDir[0]) : normalize(vec3(0.4, 0.8, 0.3));
     vec3 sunC = u_numDir > 0 ? u_dirColor[0] : vec3(0.0);
     float horizon = clamp(R.y * 0.5 + 0.5, 0.0, 1.0);
@@ -244,56 +249,106 @@ ${f.SURFACE ? `  {
     vec2 suv = gl_FragCoord.xy / max(u_screenSize, vec2(1.0));
     vec3 sunDir = u_numDir > 0 ? normalize(u_dirDir[0]) : normalize(vec3(0.4, 0.8, 0.3));
     vec3 sunCol = u_numDir > 0 ? u_dirColor[0] : vec3(1.0, 0.9, 0.75);
+    float viewDist = length(u_cam - v_world);
     if (u_surfType == 1) {
       // 水: u_surfA=(反射,屈折,法線強さ,法線細かさ) B=(流れ速さ,向きrad,深さ距離,泡幅) C=(泡強さ,コースティクス代替,太陽きらめき,サイズ)
-      vec2 flow = vec2(cos(u_surfB.y), sin(u_surfB.y)) * u_timeF * u_surfB.x;
-      vec2 p1 = v_world.xz * (0.55 * u_surfA.w) + flow;
-      vec2 p2 = v_world.xz * (1.7 * u_surfA.w) - flow * 1.6;
-      float e = 0.35;
-      float h0 = surfNoise(p1) + 0.55 * surfNoise(p2);
-      float hx = surfNoise(p1 + vec2(e,0)) + 0.55 * surfNoise(p2 + vec2(e,0));
-      float hz = surfNoise(p1 + vec2(0,e)) + 0.55 * surfNoise(p2 + vec2(0,e));
-      vec2 grad = vec2(hx - h0, hz - h0) / e;
+      // 法線は4階層（うねり→波→さざ波→細波）。階層ごとに回転と流れ方向を
+      // 変え、細かい階層ほど遠くで弱める（遠景のまだら・ちらつき防止）。
+      vec2 flowDir = vec2(cos(u_surfB.y), sin(u_surfB.y));
+      vec2 flowPerp = vec2(-flowDir.y, flowDir.x);
+      float t = u_timeF;
+      vec2 base = v_world.xz * u_surfA.w;
+      float fadeDetail = exp(-viewDist * 0.045);
+      float fadeFine = exp(-viewDist * 0.11);
+      mat2 rotA = mat2(0.80, 0.60, -0.60, 0.80);
+      mat2 rotB = mat2(0.28, -0.96, 0.96, 0.28);
+      vec2 grad = vec2(0.0);
+      grad += surfGrad(base * 0.16 + flowDir * t * u_surfB.x * 0.10) * 0.55;
+      grad += surfGrad(rotA * base * 0.42 - flowDir * t * u_surfB.x * 0.16 + flowPerp * t * 0.02) * 0.42;
+      grad += surfGrad(rotB * base * 1.05 + flowDir * t * u_surfB.x * 0.28) * 0.30 * (0.35 + 0.65 * fadeDetail);
+      grad += surfGrad(base * 2.6 - flowPerp * t * u_surfB.x * 0.45) * 0.18 * fadeFine;
       for (int i = 0; i < 8; i++) {
         vec4 rp = u_ripples[i]; if (rp.w <= 0.0) continue;
         vec2 dv = v_world.xz - rp.xy; float d = length(dv); float radius = rp.w * (0.25 + rp.z);
         float ring = exp(-pow((d - radius) * 3.0, 2.0)) * (1.0 - rp.z);
-        grad += (d > 0.001 ? dv / d : vec2(0.0)) * ring * sin((d - radius) * 18.0 - rp.z * 12.0) * 0.6;
+        grad += (d > 0.001 ? dv / d : vec2(0.0)) * ring * sin((d - radius) * 18.0 - rp.z * 12.0) * 0.5 * (0.4 + 0.6 * fadeDetail);
       }
-      { vec2 p3 = v_world.xz * (4.6 * u_surfA.w) + flow * 2.7; float e3 = 0.18;
-        grad += vec2(surfNoise(p3 + vec2(e3,0)) - surfNoise(p3), surfNoise(p3 + vec2(0,e3)) - surfNoise(p3)) / e3 * 0.45; }
-      vec3 Nw = normalize(vec3(-grad.x * u_surfA.z * 0.85, 1.0, -grad.y * u_surfA.z * 0.85));
-      float fres = 0.02 + 0.98 * pow(1.0 - max(dot(Nw, Vv), 0.0), 5.0);
+      float crest = clamp(length(grad) * 0.9 - 0.55, 0.0, 1.0);
+      vec2 slope = grad * u_surfA.z * 0.38;
+      vec3 Nw = normalize(vec3(-slope.x, 1.0, -slope.y));
+      float cosT = max(dot(Nw, Vv), 0.0);
+      float fres = surfFresnel(cosT, 0.0201);
+      // 反射の混ぜ具合（waterReflectionWeight と同式）。正面〜中角度では
+      // 水の色と水底を残し、夕焼け色が全面を平らに塗らないようにする。
+      float reflW = u_surfA.x * clamp(0.05 + 0.95 * pow(1.0 - cosT, 3.0), 0.0, 1.0);
       vec3 R = reflect(-Vv, Nw);
-      vec3 skyRef = mix(u_surfColor2 * 0.45, u_surfColor2 * 1.25, clamp(R.y * 0.5 + 0.5, 0.0, 1.0));
+      R.y = abs(R.y) * 0.92 + 0.04; R = normalize(R);
+      // 空の反射は彩度を落として上限を付ける（ピンクまだら対策）。
+      vec3 skyWarm = surfDesaturate(u_surfColor2, 0.38);
+      vec3 skyRef = mix(skyWarm * 0.42, skyWarm * 1.08, pow(clamp(R.y, 0.0, 1.0), 0.65));
+      skyRef += sunCol * pow(max(dot(R, sunDir), 0.0), 5.0) * 0.30;
       vec3 refl = skyRef;
-      if (u_hasReflect == 1) refl = texture(u_reflectTex, clamp(suv + grad * 0.02 * u_surfA.z, 0.001, 0.999)).rgb * 1.12;
-      float shore = min(min(v_uv.x, 1.0 - v_uv.x), min(v_uv.y, 1.0 - v_uv.y)) * u_surfC.w;
-      float depthT = 1.0 - exp(-shore / max(u_surfB.z, 0.05));
-      vec3 body = mix(mix(u_surfColor2, u_surfColor, 0.55), u_surfColor * 0.72, depthT);
-      vec3 refr = body;
-      if (u_hasSceneColor == 1) {
-        vec3 sceneCol = texture(u_sceneColor, clamp(suv + grad * 0.03 * u_surfA.y, 0.001, 0.999)).rgb;
-        float ca = pow(clamp(0.5 + (sin(v_world.x * 2.1 + u_timeF * 1.3) + sin(v_world.z * 1.7 - u_timeF * 1.1) + sin((v_world.x + v_world.z) * 1.3 + u_timeF * 0.7)) / 6.0, 0.0, 1.0), 3.0);
-        refr = mix(sceneCol, body, 0.35 + 0.45 * depthT) + ca * u_surfC.y * 0.35;
+      if (u_hasReflect == 1) {
+        vec3 tex = texture(u_reflectTex, clamp(suv + Nw.xz * 0.055 * (0.4 + 0.6 * fadeDetail), 0.001, 0.999)).rgb;
+        refl = mix(skyRef, tex * 0.96, 0.88);
       }
-      float spec = pow(max(dot(R, sunDir), 0.0), 180.0) * 3.2 + pow(max(dot(R, sunDir), 0.0), 24.0) * 0.55;
-      vec3 col = mix(refr, refl, clamp(0.18 + fres * 1.7, 0.0, 1.0) * u_surfA.x);
-      col += sunCol * spec * u_surfC.z * u_surfA.x;
-      float foamBand = u_surfB.w > 0.001 ? clamp(1.0 - shore / u_surfB.w, 0.0, 1.0) : 0.0;
-      float foamTex = smoothstep(0.35, 0.85, surfNoise(v_world.xz * 3.0 + u_timeF * 0.35) + foamBand * 0.55);
-      col = mix(col, vec3(0.97), foamBand * foamTex * u_surfC.x);
-      outColor = vec4(col, clamp(alpha + fres * 0.25, 0.0, 1.0));
+      // 深さ色: 岸距離プロキシ（PARTIAL）。岸線はノイズで崩して直線にしない。
+      float shoreRaw = min(min(v_uv.x, 1.0 - v_uv.x), min(v_uv.y, 1.0 - v_uv.y)) * u_surfC.w;
+      float shore = max(shoreRaw + (surfNoise(v_world.xz * 0.30 + 7.3) - 0.5) * max(u_surfB.w, 0.4) * 1.4, 0.0);
+      float depthT = 1.0 - exp(-shore / max(u_surfB.z, 0.05));
+      // 浅瀬色は設定 shallowColor そのもの（u_waterShallow）。
+      // 空色（夕焼け）は体の色に混ぜない。
+      vec3 shallow = u_waterShallow;
+      vec3 body = mix(shallow, u_surfColor * 0.80, depthT);
+      vec3 refr = body;
+      if (u_hasSceneColor == 1 && u_surfA.y > 0.001) {
+        vec3 sceneCol = texture(u_sceneColor, clamp(suv + Nw.xz * 0.07 * u_surfA.y, 0.001, 0.999)).rgb;
+        float bodyMix = clamp((0.75 - 0.45 * u_surfA.y) + 0.45 * depthT, 0.15, 0.95);
+        refr = mix(sceneCol, body, bodyMix);
+        // コースティクス代替: 稜線ノイズの干渉。浅い所だけ。
+        float ca1 = 1.0 - abs(surfNoise(v_world.xz * 1.35 + flowDir * t * 0.22) * 2.0 - 1.0);
+        float ca2 = 1.0 - abs(surfNoise(rotA * v_world.xz * 1.9 - flowPerp * t * 0.18) * 2.0 - 1.0);
+        refr += vec3(0.80, 0.95, 1.0) * pow(ca1 * ca2, 3.0) * u_surfC.y * (1.0 - depthT) * 0.55;
+      }
+      // 太陽を背に見る波の透け（浅瀬の散乱の近似）。
+      float backlit = pow(max(dot(normalize(v_world - u_cam), sunDir), 0.0), 3.0);
+      refr += shallow * backlit * (1.0 - depthT * 0.6) * (0.10 + 0.18 * crest);
+      vec3 col = mix(refr, refl, reflW);
+      // 太陽の光の道: 鋭いきらめき＋中間の光沢＋広いにじみ（sunGlitterFactor と同式）。
+      float rs = max(dot(R, sunDir), 0.0);
+      float sparkle = 0.55 + 0.45 * surfNoise(v_world.xz * 5.0 + flowDir * t * 1.7);
+      float glitter = (pow(rs, 720.0) * 5.0 + pow(rs, 140.0) * 0.85 + pow(rs, 18.0) * 0.10) * sparkle;
+      col += sunCol * glitter * u_surfC.z;
+      // 岸泡: 帯×レース模様＋波頭の白波。
+      float foamBand = u_surfB.w > 0.001 ? pow(clamp(1.0 - shore / u_surfB.w, 0.0, 1.0), 1.6) : 0.0;
+      float lace = surfNoise(v_world.xz * 2.2 - flowDir * t * 0.25) * 0.6
+                 + surfNoise(v_world.xz * 5.5 + flowPerp * t * 0.4) * 0.4;
+      float foam = foamBand * smoothstep(0.38, 0.78, lace + foamBand * 0.45);
+      foam += crest * 0.18 * smoothstep(0.55, 0.85, lace) * fadeDetail;
+      foam = clamp(foam, 0.0, 1.0) * u_surfC.x;
+      col = mix(col, vec3(0.93, 0.97, 0.99), foam * 0.9);
+      outColor = vec4(col, clamp(alpha * (0.88 + 0.12 * fres) + foam * 0.25, 0.0, 1.0));
     } else if (u_surfType == 2) {
       // ガラス: A=(屈折率,厚み,すり,水滴) B=(反射,屈折,色濃さ,0)
-      vec2 dp = v_world.xy * 14.0 + v_world.zx * 9.0;
-      float drop = smoothstep(0.72, 0.95, surfNoise(dp)) * u_surfA.w;
-      vec2 grad = vec2(surfNoise(dp + vec2(0.4,0)) - surfNoise(dp), surfNoise(dp + vec2(0,0.4)) - surfNoise(dp)) * (0.25 + drop * 2.2);
-      vec2 off = (grad * 2.6 + vec2(0.35, 0.12)) * (u_surfA.x - 1.0) * max(u_surfA.y, 0.06) * u_surfB.y * 0.55;
+      // 見え方は不透明度ではなく、映り込み・切り口の縁・太陽の反射で作る。
+      float ior = max(u_surfA.x, 1.0);
+      float f0 = pow((ior - 1.0) / (ior + 1.0), 2.0);
+      float cosT = max(dot(Nn, Vv), 0.0);
+      float fres = surfFresnel(cosT, f0);
+      // 水滴（代替）: uv 空間の粒。粒の中だけ屈折を強め、レンズらしくする。
+      vec2 uvp = v_uv * vec2(20.0, 15.0);
+      float drop = smoothstep(0.68, 0.92, surfNoise(uvp)) * u_surfA.w;
+      vec2 grad = surfGrad(uvp) * drop * 0.9
+                + surfGrad(v_uv * vec2(60.0, 45.0)) * u_surfA.z * 0.35;
+      // 屈折のずれ: 平らな面の正面ではほぼ 0、水滴・すり・斜めの縁で曲がる。
+      float refrAmt = (ior - 1.0) * max(u_surfA.y, 0.02) * u_surfB.y;
+      vec2 off = grad * 0.05 * refrAmt * 2.0 + Nn.xy * refrAmt * 0.03 * pow(1.0 - cosT, 2.0);
+      float offLen = length(off);
+      if (offLen > 0.045) off *= 0.045 / offLen;
       vec3 refr = u_surfColor;
       if (u_hasSceneColor == 1) {
         vec2 buv = clamp(suv + off, 0.001, 0.999);
-        float br = u_surfA.z * 0.012;
+        float br = u_surfA.z * 0.02;
         vec3 acc = texture(u_sceneColor, buv).rgb * 0.25;
         acc += texture(u_sceneColor, buv + vec2(br, 0.0)).rgb * 0.125;
         acc += texture(u_sceneColor, buv - vec2(br, 0.0)).rgb * 0.125;
@@ -304,27 +359,55 @@ ${f.SURFACE ? `  {
         acc += texture(u_sceneColor, buv + vec2(br, -br)).rgb * 0.0625;
         acc += texture(u_sceneColor, buv - vec2(br, -br)).rgb * 0.0625;
         refr = acc;
+        // 色収差（すりが弱いときだけ縁に色のずれを出す）。
+        float caAmt = (1.0 - u_surfA.z) * 0.35;
+        refr.r = mix(refr.r, texture(u_sceneColor, clamp(buv + off * 0.25, 0.001, 0.999)).r, caAmt);
+        refr.b = mix(refr.b, texture(u_sceneColor, clamp(buv - off * 0.25, 0.001, 0.999)).b, caAmt);
+        refr = mix(refr, vec3(0.90, 0.95, 0.97), u_surfA.z * 0.32);
       }
-      float k = u_surfB.z * min(4.0, u_surfA.y * 8.0);
+      // Beer-Lambert 風の色吸収（glassTintFactor と同式）。厚いほど色ガラス。
+      float k = u_surfB.z * min(2.4, u_surfA.y * 3.0);
       vec3 tintF = exp(-(vec3(1.0) - u_surfColor) * k);
-      float fres = 0.04 + 0.96 * pow(1.0 - max(dot(Nn, Vv), 0.0), 5.0);
-      vec3 R = reflect(-Vv, normalize(Nn + vec3(grad.x, grad.y, 0.0) * 0.35));
-      vec3 refl = mix(u_surfColor2 * 0.7, u_surfColor2, clamp(R.y * 0.5 + 0.5, 0.0, 1.0));
-      if (u_hasReflect == 1) refl = texture(u_reflectTex, clamp(suv + grad * 0.01, 0.001, 0.999)).rgb;
-      float spec = pow(max(dot(R, sunDir), 0.0), 300.0) * 1.8;
-      float edge = pow(1.0 - abs(dot(Nn, Vv)), 2.0);
-      float sheen = smoothstep(0.75, 1.0, sin((v_world.x + v_world.y) * 1.4)) * 0.10;
-      vec3 col = mix(refr * tintF, refl, clamp(0.10 + fres * 1.6, 0.0, 1.0) * u_surfB.x) + sunCol * spec * u_surfB.x + edge * vec3(0.55, 0.75, 0.85) * 0.55 + sheen;
-      col += drop * 0.18;
-      outColor = vec4(col, clamp(alpha + 0.18 + fres * 0.5 + drop * 0.2, 0.0, 1.0));
+      // 映り込みは解析的な空環境＋太陽。平面反射テクスチャは水面/鏡の平面用
+      // なのでガラスでは使わない（平面が違うと映り込みが嘘になる）。
+      vec3 Ng = normalize(Nn + vec3(grad.x, grad.y, 0.0) * 0.55);
+      vec3 R = reflect(-Vv, Ng);
+      vec3 env = mix(vec3(0.32, 0.42, 0.48), u_surfColor2 * 1.15, pow(clamp(R.y * 0.5 + 0.5, 0.0, 1.0), 1.4));
+      float rs = max(dot(R, sunDir), 0.0);
+      env += sunCol * pow(rs, mix(340.0, 36.0, u_surfA.z)) * mix(2.2, 0.5, u_surfA.z);
+      env += vec3(1.0) * pow(rs, 8.0) * 0.10;
+      // 反射の混ぜ具合（glassReflectionWeight と同式）。
+      float reflW = u_surfB.x * clamp(fres * 3.2, 0.04, 1.0);
+      vec3 col = mix(refr * tintF, env, reflW);
+      // 切り口の縁（panelEdgeFactor と同式、幅0.04）。板ガラス前提。
+      float edgeD = min(min(v_uv.x, 1.0 - v_uv.x), min(v_uv.y, 1.0 - v_uv.y));
+      float rimT = clamp(1.0 - edgeD / 0.04, 0.0, 1.0);
+      float rim = rimT * rimT;
+      col += rim * mix(u_surfColor, vec3(0.85, 0.97, 1.0), 0.55) * 0.45;
+      col += drop * (0.10 + 0.25 * pow(rs, 24.0));
+      outColor = vec4(col, clamp(alpha * 0.62 + fres * 0.55 + rim * 0.42 + drop * 0.28 + u_surfA.z * 0.22, 0.06, 0.97));
     } else if (u_surfType == 3) {
-      // 鏡: A=(強さ,0,0,0)
-      vec3 refl = u_surfColor2;
-      if (u_hasReflect == 1) refl = texture(u_reflectTex, clamp(suv, 0.001, 0.999)).rgb;
-      else { vec3 R = reflect(-Vv, Nn); refl = mix(u_surfColor2 * 0.65, u_surfColor2, clamp(R.y * 0.5 + 0.5, 0.0, 1.0)); }
-      float mfres = 0.03 + 0.97 * pow(1.0 - max(dot(Nn, Vv), 0.0), 5.0);
-      vec3 mcol = refl * u_surfColor * 1.18 + mfres * vec3(0.10, 0.13, 0.16);
-      outColor = vec4(mix(u_surfColor, mcol, u_surfA.x), alpha);
+      // 鏡: A=(強さ,0,0,0)。金属鏡の反射率は角度によらず高いので、
+      // フレネルで暗くしない。反射テクスチャが無い/暗い場合も解析環境で
+      // 黒い板にならないようにする。
+      vec3 R = reflect(-Vv, Nn);
+      vec3 env = mix(vec3(0.30, 0.38, 0.44), u_surfColor2 * 1.2, pow(clamp(R.y * 0.5 + 0.5, 0.0, 1.0), 1.3));
+      env += sunCol * pow(max(dot(R, sunDir), 0.0), 260.0) * 1.6;
+      vec3 refl = env;
+      if (u_hasReflect == 1) {
+        vec3 tex = texture(u_reflectTex, clamp(suv, 0.001, 0.999)).rgb;
+        refl = mix(env, tex, 0.94) * 1.04 + vec3(0.012, 0.016, 0.020);
+      }
+      float fres = surfFresnel(max(dot(Nn, Vv), 0.0), 0.04);
+      vec3 mcol = refl * u_surfColor * (0.92 + 0.16 * fres);
+      // 面取りの縁（mirrorEdgeFactor と同式、幅0.025）＋内側の影線。
+      float edgeD = min(min(v_uv.x, 1.0 - v_uv.x), min(v_uv.y, 1.0 - v_uv.y));
+      float rimT = clamp(1.0 - edgeD / 0.025, 0.0, 1.0);
+      float rim = rimT * rimT;
+      float innerLine = (1.0 - smoothstep(0.028, 0.045, edgeD)) * smoothstep(0.012, 0.028, edgeD);
+      mcol = mix(mcol, vec3(0.78, 0.86, 0.92), rim * 0.55);
+      mcol *= 1.0 - innerLine * 0.18;
+      outColor = vec4(mix(u_surfColor * 0.30, mcol, clamp(u_surfA.x, 0.0, 1.0)), alpha);
     }
   }` : ''}
 ${f.FOG ? '  { float dist=length(v_world-u_cam); float linearFog=clamp((u_fogRange.y-dist)/max(0.001,u_fogRange.y-u_fogRange.x),0.0,1.0); float avgHeight=(v_world.y+u_cam.y)*0.5; float heightDensity=u_fogDensity*exp(clamp(-u_fogHeightFalloff*(avgHeight-u_fogBaseHeight),-20.0,20.0)); float expFog=exp(-heightDensity*dist); float fog=min(linearFog,expFog); outColor.rgb=mix(u_fogColor,outColor.rgb,fog); }' : ''}

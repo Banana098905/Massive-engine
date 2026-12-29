@@ -29,19 +29,19 @@ import { Game, GameLoop, World as GameWorld, SparseSet, GameInput, normalizeSour
 import * as WORLD from './world/index.js';
 import { RigidBodyWorld, BODY_STATIC, BODY_DYNAMIC, BODY_KINEMATIC, generateManifold, DistanceConstraint, BallSocketConstraint, HingeConstraint, SpringConstraint, FixedConstraint, SliderConstraint, ConeConstraint, GenericConstraint, computeLocalInertia } from './rigid/index.js';
 import { PostProcessPipeline, toneMapRGB, TONEMAP_MODES } from './postprocessing.js';
-import { EnvironmentMap, shBasis, shIrradiance, shConvolveIrradiance, encodeRGBE, decodeRGBE } from './ibl.js';
+import { EnvironmentMap, shBasis, shIrradiance, shConvolveIrradiance, encodeRGBE, decodeRGBE, ANALYTIC_ENV_DEFAULTS, normalizeAnalyticEnvironmentOptions, analyticSkyColor, analyticEnvironmentData, deriveAnalyticEnvironment, analyticEnvironmentKey } from './ibl.js';
 import { NavigationGrid } from './navigation.js';
 import { CharacterController } from './character-controller.js';
 import { sunVector, sunAnglesFromVector, sunAnglesFromTime, sunLighting, SUN_AZIMUTH_RANGE, SUN_ELEVATION_RANGE } from './sun.js';
 import { DayNightCycle, SkySystem, FogSystem, WaterSystem } from './environment.js';
-import { RealisticWater, RippleField, createWaterMaterial, normalizeWaterSettings, waterDepthColor, foamFactor, causticsPattern, DEFAULT_WATER_SETTINGS, WATER_STATUS } from './water.js';
-import { createGlassMaterial, normalizeGlassSettings, glassTintFactor, refractionOffset, frostBlurRadius, DEFAULT_GLASS_SETTINGS, GLASS_STATUS } from './glass.js';
-import { createMirrorMesh, createMirrorMaterial, normalizeMirrorSettings, MIRROR_RESOLUTIONS, DEFAULT_MIRROR_SETTINGS, MIRROR_STATUS } from './mirror.js';
-import { sortTransparent, fresnelSchlick, reflectionMatrix, reflectPoint, reflectDirection, TRANSPARENT_MODES } from './transparent.js';
+import { RealisticWater, RippleField, createWaterMaterial, normalizeWaterSettings, waterDepthColor, foamFactor, causticsPattern, DEFAULT_WATER_SETTINGS, WATER_STATUS, waterReflectionWeight, waterShallowColor, sunGlitterFactor, waterFresnel, waterPhysicalFresnel } from './water.js';
+import { createGlassMaterial, normalizeGlassSettings, glassTintFactor, refractionOffset, frostBlurRadius, DEFAULT_GLASS_SETTINGS, GLASS_STATUS, glassFresnel, glassReflectionWeight, glassEdgeFactor } from './glass.js';
+import { createMirrorMesh, createMirrorMaterial, normalizeMirrorSettings, MIRROR_RESOLUTIONS, DEFAULT_MIRROR_SETTINGS, MIRROR_STATUS, mirrorEdgeFactor } from './mirror.js';
+import { sortTransparent, fresnelSchlick, reflectionMatrix, reflectPoint, reflectDirection, TRANSPARENT_MODES, clamp01, clampRange, fresnelF0FromIOR, fresnelFromIOR, surfacePlaneNormal, reflectionPlaneForMesh, obliqueClipProjection, panelEdgeFactor } from './transparent.js';
 import { AtmosphereSky, ATMOSPHERE_DEFAULTS, normalizeAtmosphereOptions, atmosphereColors, aerialPerspectiveFactor } from './sky-atmosphere.js';
 import { CloudSystem, CLOUD_DEFAULTS, CLOUD_QUALITIES, normalizeCloudOptions, cloudNoise, generateCloudTextureData, cloudColor } from './cloud.js';
 import { LocalFogVolume, FogVolumeSystem, LOCAL_FOG_MAX, FOG_QUALITIES, LOCAL_FOG_DEFAULTS, FOG_VOLUME_SYSTEM_DEFAULTS, normalizeLocalFogOptions, fogVolumeDensityAt } from './fog-volume.js';
-import { RainSystem, SnowAccumulation, RAIN_DEFAULTS, SNOW_ACCUMULATION_DEFAULTS, RAIN_HAZE_MAX, RAIN_ROOF_OCCLUSION, normalizeRainOptions, wetnessStep, rainHazeAmount, snowAccumulationColor } from './rain.js';
+import { RainSystem, SnowAccumulation, RAIN_DEFAULTS, SNOW_ACCUMULATION_DEFAULTS, RAIN_HAZE_MAX, RAIN_ROOF_OCCLUSION, normalizeRainOptions, wetnessStep, rainHazeAmount, snowAccumulationColor, rainNearFade, rainStreakFade, rainStreakWidth, RAIN_FADE_BANDS, rainFadeBand, rainWindGust, rainSplashStyle, rainRippleStyle } from './rain.js';
 import { Bone, Skeleton, SkeletalAnimator } from './skeleton.js';
 import { CCDSolver, TwoBoneIK } from './ik.js';
 import { SoftwareOcclusionCuller } from './occlusion.js';
@@ -85,6 +85,10 @@ export { AtmosphereSky, ATMOSPHERE_DEFAULTS, normalizeAtmosphereOptions, atmosph
 const CAMERA_FINISH = { ANTIALIAS_MODES, COLOR_GRADE_PRESET_NAMES, COLOR_GRADE_PRESETS, DEFAULT_ANTIALIAS_SETTINGS, DEFAULT_DEPTH_OF_FIELD_SETTINGS, DEFAULT_MOTION_BLUR_SETTINGS, DEFAULT_VIGNETTE_SETTINGS, DEFAULT_COLOR_GRADE_SETTINGS, DEFAULT_BLOOM_FINISH_SETTINGS, CAMERA_FINISH_DEFAULTS, normalizeAntialiasSettings, normalizeDepthOfFieldSettings, normalizeMotionBlurSettings, normalizeVignetteSettings, normalizeColorGradeSettings, normalizeBloomFinishSettings, normalizeCameraFinishSettings, resolveColorGrade, circleOfConfusionPx, colorGradeRGB, vignetteFactor, motionBlurVelocity, CAMERA_FINISH_STATUS };
 Object.assign(EXTRA, CAMERA_FINISH);
 export { ANTIALIAS_MODES, COLOR_GRADE_PRESET_NAMES, COLOR_GRADE_PRESETS, DEFAULT_ANTIALIAS_SETTINGS, DEFAULT_DEPTH_OF_FIELD_SETTINGS, DEFAULT_MOTION_BLUR_SETTINGS, DEFAULT_VIGNETTE_SETTINGS, DEFAULT_COLOR_GRADE_SETTINGS, DEFAULT_BLOOM_FINISH_SETTINGS, CAMERA_FINISH_DEFAULTS, normalizeAntialiasSettings, normalizeDepthOfFieldSettings, normalizeMotionBlurSettings, normalizeVignetteSettings, normalizeColorGradeSettings, normalizeBloomFinishSettings, normalizeCameraFinishSettings, resolveColorGrade, circleOfConfusionPx, colorGradeRGB, vignetteFactor, motionBlurVelocity, CAMERA_FINISH_STATUS };
+// 統合: 3班改良の純粋関数を公開（ibl analytic / rain / transparent / water・glass・mirror）
+const IMPROVE_2026_12_28 = { ANALYTIC_ENV_DEFAULTS, normalizeAnalyticEnvironmentOptions, analyticSkyColor, analyticEnvironmentData, deriveAnalyticEnvironment, analyticEnvironmentKey, rainNearFade, rainStreakFade, rainStreakWidth, RAIN_FADE_BANDS, rainFadeBand, rainWindGust, rainSplashStyle, rainRippleStyle, clamp01, clampRange, fresnelF0FromIOR, fresnelFromIOR, surfacePlaneNormal, reflectionPlaneForMesh, obliqueClipProjection, panelEdgeFactor, waterReflectionWeight, waterShallowColor, sunGlitterFactor, waterFresnel, waterPhysicalFresnel, glassFresnel, glassReflectionWeight, glassEdgeFactor, mirrorEdgeFactor };
+Object.assign(EXTRA, IMPROVE_2026_12_28);
+export { ANALYTIC_ENV_DEFAULTS, normalizeAnalyticEnvironmentOptions, analyticSkyColor, analyticEnvironmentData, deriveAnalyticEnvironment, analyticEnvironmentKey, rainNearFade, rainStreakFade, rainStreakWidth, RAIN_FADE_BANDS, rainFadeBand, rainWindGust, rainSplashStyle, rainRippleStyle, clamp01, clampRange, fresnelF0FromIOR, fresnelFromIOR, surfacePlaneNormal, reflectionPlaneForMesh, obliqueClipProjection, panelEdgeFactor, waterReflectionWeight, waterShallowColor, sunGlitterFactor, waterFresnel, waterPhysicalFresnel, glassFresnel, glassReflectionWeight, glassEdgeFactor, mirrorEdgeFactor };
 const API = Object.freeze({
   create, Engine, isSupported, version: VERSION, ENGINE_VERSION, API_VERSION, isApiCompatible, parseVersion, formatVersion, ModuleManager, MODULE_STATE, Config, Logger, LOG_LEVELS, MassiveEngineError, Pool, JobQueue, Emitter, RingStat, mat4, quat, vec3, Frustum, Geometry, Texture, Material,
   Node, Group, Scene, Mesh, InstancedMesh, Light, AmbientLight, DirectionalLight, PointLight, SpotLight, Camera, PerspectiveCamera, OrthographicCamera, createGridHelper,

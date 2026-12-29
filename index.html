@@ -23,7 +23,18 @@ footer{max-width:1080px;margin:auto;padding:0 20px 36px;color:#7f9ab5;font-size:
 <h1>MASSIVE ENGINE 実験場</h1>
 <p class="sub">今まで作ったものが、どんなものなのかを個別の枠で見る場所。ここで試して、良くなってから Studio へ入れる。</p>
 </header>
-<div class="note"><div>運用ルール: 実験はこの実験場（Massive-engine）だけ。Studio 本体とホームページのある 3D リポジトリは凍結し、実験の途中経過は push しない。ここで本人が「良し」と言ったものだけを、まとめて Studio へ昇格させる。直接 Studio に入れると壊れやすいため。</div></div>
+<div class="note"><div>運用: 新しい表現はまずこの実験場で個別に良くする。Studio 本体（3D リポジトリ）には、ここで確認できてから入れる。直接 Studio に入れると壊れやすいため。</div></div>
+<div class="note"><div>
+<strong>今回の改良（2026-12-28）</strong> — 水・ガラス・鏡・金属・雨を個別に良くしている枠:
+<div class="links">
+<a class="btn" href="examples/water-glass-mirror.html?scene=water">水</a>
+<a class="btn" href="examples/water-glass-mirror.html?scene=glass">ガラス</a>
+<a class="btn" href="examples/water-glass-mirror.html?scene=mirror">鏡</a>
+<a class="btn" href="lab/metal.html">金属</a>
+<a class="btn" href="lab/rain.html">雨</a>
+</div>
+<div style="color:#9fb6cc;font-size:12.5px;margin-top:6px">雨は筋をカメラ向きの細い四角形にして、太さと濃さが距離で変わる形に作り替えた（近くで1本だけ太くならない）。各枠の詳しい説明は下のカードに。</div>
+</div></div>
 <main>
 <section class="card"><h2>金属の光沢</h2><span class="badge exp">実験中</span>
 <p>鉄・クローム・金の球と箱を、粗さ違いで並べて比べる。空の映り込み近似が既定で効く。本格的な環境マップ（段階2）は待ち。</p>
@@ -38,7 +49,7 @@ footer{max-width:1080px;margin:auto;padding:0 20px 36px;color:#7f9ab5;font-size:
 <p>段階3。平面反射（解像度 256〜2048）。立てた板でも景色が映るか、明るさは足りるかを見る枠。</p>
 <div class="links"><a class="btn" href="examples/water-glass-mirror.html?scene=mirror">鏡</a></div></section>
 <section class="card"><h2>雨</h2><span class="badge exp">実験中</span>
-<p>段階4。雨筋・風の傾き・地面の跳ね・水たまり・濡れと乾き・波紋。雨量と風を触って比べる単体ページ。</p>
+<p>段階4。雨筋（太さと濃さの距離減衰・突風）・地面の跳ね・波紋・水たまり・濡れと乾き。小雨／普通／豪雨／止むの切り替えとスライダーで比べる単体ページ。</p>
 <div class="links"><a class="btn" href="lab/rain.html">雨の実験へ</a><a class="btn" href="examples/sky-cloud-rain.html?scene=rain">雨で濡れた地面</a></div></section>
 <section class="card"><h2>空・雲・霧</h2><span class="badge exp">実験中</span>
 <p>段階4。大気散乱の空、高い雲・低い雲・雨雲、局所霧、光の筋。晴れ・夕方・曇り・霧の場面切り替え。</p>
@@ -59,5 +70,5 @@ footer{max-width:1080px;margin:auto;padding:0 20px 36px;color:#7f9ab5;font-size:
 <p>実験場にする前のデモ群。消さずに残してある。</p>
 <div class="links"><a class="btn" href="liquid/">Floating Liquid</a><a class="btn" href="landscape/">Alpine Lake</a><a class="btn" href="clean-core/">Clean Core</a><a class="btn" href="examples/physics-demo.html">物理</a><a class="btn" href="examples/open-world-demo.html">オープンワールド</a></div></section>
 </main>
-<footer>エンジン: 段階1+3+4+5 統合（テスト624/624）。見た目の最終確認は実機で。Studio 本体は 3D リポジトリ側にあり、ここでは触らない。</footer>
+<footer>エンジン: 段階1+3+4+5 統合（テスト654/655（1スキップ））。見た目の最終確認は実機で。Studio 本体は 3D リポジトリ側にあり、ここでは触らない。</footer>
 </body></html>

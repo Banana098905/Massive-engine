@@ -2,8 +2,9 @@ import { mat4, vec3, Frustum } from './math.js';
 import { MassiveEngineError, now } from './util.js';
 import { vertexSource, fragmentSource, MAX_DIR, MAX_POINT, MAX_SPOT, MAX_SHADOW_POINT, MAX_SHADOW_SPOT, LOCAL_TILES } from './shaders.js';
 import { RendererBackend } from './render/interface.js';
-import { sortTransparent, reflectionMatrix } from './transparent.js';
+import { sortTransparent, reflectionMatrix, reflectionPlaneForMesh, obliqueClipProjection } from './transparent.js';
 import { parseColor } from './util.js';
+import { EnvironmentMap, deriveAnalyticEnvironment, analyticEnvironmentKey } from './ibl.js';
 import { normalizeAntialiasSettings, normalizeDepthOfFieldSettings, normalizeMotionBlurSettings, normalizeVignetteSettings, normalizeColorGradeSettings, normalizeBloomFinishSettings, resolveColorGrade } from './camera-finish.js';
 
 const WRAP = g => ({ repeat: g.REPEAT, clamp: g.CLAMP_TO_EDGE, mirror: g.MIRRORED_REPEAT });
@@ -51,6 +52,8 @@ export class WebGL2Renderer extends RendererBackend {
     // 段階5: カメラ仕上げの状態と前フレームVP（モーションブラー用。初回は速度0）
     this.stats.antialias = 'off'; this.stats.dof = 'off'; this.stats.motionBlur = 'off';
     this._prevViewProjection = null; this._invViewProjection = mat4.create();
+    // 解析環境（scene.environmentAuto）のキャッシュ。本格 IBL があれば使わない
+    this._autoEnv = null; this._autoEnvKey = ''; this.stats.environment = 'analytic-shader';
   }
   /** コンテキスト消失時: すべてのGPUハンドルを無効化（CPU側データは保持）。 */
   handleContextLost() {
@@ -717,6 +720,39 @@ void main(){
     const normalMap = !!(mat.normalMap && !mat.unlit);
     return { INSTANCED: instanced, MAP: !!(mat.map), VCOLOR: !!(mat.vertexColors && geo.colors), UNLIT: mat.unlit || geo.mode === 'lines', ALPHATEST: mat.alphaTest > 0, SHADOW_RECV: !!(shadowRecv && mesh.receiveShadow && !mat.unlit), CSM: !!(shadowRecv && mesh.receiveShadow && !mat.unlit && this._csmN > 1), MORPH: !!(geo.morph && mesh.morphRange), FADE: mesh.fade !== undefined && mesh.fade !== null && !mat.transparent, FOG: !!(this._fog && !mesh.skipFog), PBR: !!(mat.pbr && !mat.unlit), NORMALMAP: normalMap, TANGENT: !!(normalMap && geo.tangents), IBL: !!(this._env && mat.pbr && !mat.unlit), SURFACE: !!(mat.surface && !mat.unlit), SPOT: !!(this._nSpot && !mat.unlit && geo.mode !== 'lines'), LSHADOW: !!(this._localOn && mesh.receiveShadow && !mat.unlit && geo.mode !== 'lines'), SUNDISC: !!(mat.sunDisc && mat.sunDisc.enabled) };
   }
+  /**
+   * 環境の決定。優先順位: scene.environment（本格 IBL、段階2）>
+   * scene.environmentAuto（空・地面・太陽を焼いた解析環境を自動生成）>
+   * シェーダ内の解析近似（従来どおり）。
+   * environmentAuto は true か上書きオプション（ibl.js ANALYTIC_ENV_DEFAULTS）。
+   * 太陽・背景が変わったときだけ量子化キーで焼き直し、intensity は即時反映。
+   */
+  _updateAutoEnvironment(scene, sunLight) {
+    if (scene.environment) { this._env = scene.environment; this.stats.environment = 'ibl'; return; }
+    const auto = scene.environmentAuto;
+    if (!auto) { this._env = null; this.stats.environment = 'analytic-shader'; return; }
+    let sunDirection = null;
+    if (sunLight) {
+      const d = sunLight.direction, l = Math.hypot(d[0], d[1], d[2]) || 1;
+      sunDirection = [-d[0] / l, -d[1] / l, -d[2] / l]; // 光の進む向き → 太陽へ向かう向き
+    }
+    const opts = deriveAnalyticEnvironment({
+      background: scene.background,
+      sunDirection,
+      sunColor: sunLight ? sunLight.color : undefined,
+      sunIntensity: sunLight ? sunLight.intensity : undefined,
+      overrides: auto === true ? {} : auto,
+    });
+    const key = analyticEnvironmentKey(opts);
+    if (!this._autoEnv || key !== this._autoEnvKey) {
+      if (this._autoEnv) this._autoEnv.dispose();
+      this._autoEnv = EnvironmentMap.analytic(opts);
+      this._autoEnvKey = key;
+    }
+    this._autoEnv.intensity = opts.intensity;
+    this._env = this._autoEnv;
+    this.stats.environment = 'analytic-auto';
+  }
   _setFrame(p, ctx) {
     if (p.pass === this._pass) return; p.pass = this._pass; const gl = this.gl, L = (n) => this._loc(p, n);
     gl.uniformMatrix4fv(L('u_viewProj'), false, ctx.vpF); gl.uniform1f(L('u_time'), ctx.time);
@@ -774,7 +810,7 @@ void main(){
       gl.uniform4f(L('u_surfC'), st.foamStrength ?? 0.7, st.causticsStrength ?? 0.35, st.sunGlitter ?? 1, surf.size || 100);
       gl.uniform3fv(L('u_surfColor'), col(st.deepColor, '#0b4a63'));
       gl.uniform3fv(L('u_surfColor2'), col(st.skyColor, '#bfe3f2'));
-      // 浅い色は skyColor と混ぜて使う（u_surfColor2 は空・浅瀬の基準色）
+      gl.uniform3fv(L('u_waterShallow'), col(st.shallowColor, '#7fd4e8'));
       const rip = surf.ripples && surf.ripples.length === 32 ? surf.ripples : new Float32Array(32);
       gl.uniform4fv(L('u_ripples[0]'), rip);
     } else if (type === 2) {
@@ -782,13 +818,13 @@ void main(){
       gl.uniform4f(L('u_surfB'), st.reflectionStrength ?? 0.55, st.refractionStrength ?? 0.8, st.tintStrength ?? 0.35, 0);
       gl.uniform4f(L('u_surfC'), 0, 0, 0, 0);
       gl.uniform3fv(L('u_surfColor'), col(st.tintColor, '#cfeef5'));
-      gl.uniform3fv(L('u_surfColor2'), [0.75, 0.88, 0.95]);
+      gl.uniform3fv(L('u_surfColor2'), [0.75, 0.88, 0.95]); gl.uniform3fv(L('u_waterShallow'), [0.5, 0.83, 0.91]);
       gl.uniform4fv(L('u_ripples[0]'), new Float32Array(32));
     } else if (type === 3) {
       gl.uniform4f(L('u_surfA'), st.strength ?? 1, 0, 0, 0);
       gl.uniform4f(L('u_surfB'), 0, 0, 0, 0); gl.uniform4f(L('u_surfC'), 0, 0, 0, 0);
       gl.uniform3fv(L('u_surfColor'), col(st.tintColor, '#ffffff'));
-      gl.uniform3fv(L('u_surfColor2'), [0.7, 0.82, 0.9]);
+      gl.uniform3fv(L('u_surfColor2'), [0.7, 0.82, 0.9]); gl.uniform3fv(L('u_waterShallow'), [0.5, 0.83, 0.91]);
       gl.uniform4fv(L('u_ripples[0]'), new Float32Array(32));
     }
   }
@@ -901,6 +937,7 @@ void main(){
       this._spotC.set([c[0] * l.intensity, c[1] * l.intensity, c[2] * l.intensity, Math.max(0.001, l.range)], k);
       this._spotX.set([Math.max(Math.cos(outer * (1 - l.penumbra)), Math.cos(outer) + 1e-4), -1, 0, 0], k);
     }
+    this._updateAutoEnvironment(scene, dirs[0] || null);
     const ss = scene.shadowSettings || {};
     this._shadowSoft = Number.isFinite(ss.softness) ? Math.max(0, Math.min(4, ss.softness)) : 1;
     this._shadowDark = Number.isFinite(ss.darkness) ? Math.max(0, Math.min(1, ss.darkness)) : 1;
@@ -1013,17 +1050,35 @@ void main(){
       };
       if (needRefraction) { const t = this._ensureSurfaceTarget('_sceneColorTarget', sw, sh2); if (t) { renderAux(t, savedVp, false); this._sceneColorTex = t.tex; } }
       for (const [targetKey, texKey, reflMesh] of reflMeshes) {
-        const w = reflMesh._world;
-        // 平面法線: 一番薄い軸を法線とみなす（水面=XZ平面でY、立てた鏡板=Z等）。
-        const axes = [[w[0], w[1], w[2]], [w[4], w[5], w[6]], [w[8], w[9], w[10]]];
-        const lens = axes.map(a => Math.hypot(...a) || 1e-6);
-        const thin = lens.indexOf(Math.min(...lens));
-        let n = axes[thin].map(v => v / lens[thin]);
-        const R = reflectionMatrix([w[12], w[13], w[14]], n);
+        // 平面判定: geometry 寸法×基底長（transparent.js）。基底長だけだと
+        // スケール (1,1,1) の板で X 軸を法線と誤判定する。
+        const plane = reflectionPlaneForMesh(reflMesh);
+        let n = plane.normal;
+        // 法線はカメラ側へ向ける（反射行列自体は符号反転で不変）。
+        const camPos = [camera._world[12], camera._world[13], camera._world[14]];
+        const toCam = [camPos[0] - plane.point[0], camPos[1] - plane.point[1], camPos[2] - plane.point[2]];
+        if (n[0] * toCam[0] + n[1] * toCam[1] + n[2] * toCam[2] < 0) n = [-n[0], -n[1], -n[2]];
+        const R = reflectionMatrix(plane.point, n);
         const view = new Float64Array(16); mat4.invert(view, camera._world);
         const rv = new Float64Array(16); mat4.multiply(rv, view, R);
         const proj = new Float64Array(16); mat4.invert(proj, view); mat4.multiply(proj, camera.viewProjection, proj);
-        const rvp = new Float64Array(16); mat4.multiply(rvp, proj, rv);
+        // 斜め近平面クリッピング: 鏡平面を反射カメラのビュー空間へ移し、
+        // 近平面を鏡平面に置き換えて裏側の映り込みを切る。
+        // 平面 covector は逆転置で移す: c_v = (rv^-1)^T c_w。
+        const cw = [n[0], n[1], n[2], -(n[0] * plane.point[0] + n[1] * plane.point[1] + n[2] * plane.point[2])];
+        const invRv = new Float64Array(16);
+        let clipProj = proj;
+        if (mat4.invert(invRv, rv)) {
+          let clip = [0, 1, 2, 3].map(i => invRv[i * 4] * cw[0] + invRv[i * 4 + 1] * cw[1] + invRv[i * 4 + 2] * cw[2] + invRv[i * 4 + 3] * cw[3]);
+          const nl = Math.hypot(clip[0], clip[1], clip[2]);
+          if (nl > 1e-9) {
+            clip = clip.map(v => v / nl);
+            if (clip[3] < 0) clip = clip.map(v => -v); // 法線を反射カメラ側へ（d>0）
+            // カメラが平面に近すぎると斜め近平面が退化するので通常射影へ戻す
+            if (clip[3] > 1e-3) clipProj = obliqueClipProjection(proj, clip);
+          }
+        }
+        const rvp = new Float64Array(16); mat4.multiply(rvp, clipProj, rv);
         const t = this._ensureSurfaceTarget(targetKey, sw, sh2);
         if (t) { renderAux(t, Float32Array.from(rvp), true); this[texKey] = t.tex; this._reflectTex = t.tex; }
       }
@@ -1085,6 +1140,7 @@ void main(){
       if (this._timer) for (const q of this._timer.pending) gl.deleteQuery(q);
     } else for (const r of this._resources) if (r._gpu) r._gpu.delete(this);
     this._resources.clear(); this.programs.clear();
+    if (this._autoEnv) { this._autoEnv.dispose(); this._autoEnv = null; this._autoEnvKey = ''; }
     super.dispose();
   }
 }

@@ -1,37 +1,83 @@
 <!doctype html><html lang="ja"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>雨の実験 — MASSIVE ENGINE 実験場</title><style>html,body{margin:0;height:100%;background:#0b1220;color:#e8f0f8;font:14px system-ui}canvas{width:100vw;height:100vh;display:block}
-.panel{position:fixed;top:12px;left:12px;background:rgba(14,21,34,.92);border:1px solid #1d2b3f;border-radius:10px;padding:12px;width:270px}
+.panel{position:fixed;top:12px;left:12px;background:rgba(14,21,34,.92);border:1px solid #1d2b3f;border-radius:10px;padding:12px;width:280px}
 .panel h1{font-size:15px;margin:0 0 8px}.row{display:flex;gap:8px;align-items:center;margin:6px 0}
 .row label{flex:1;color:#9fb6cc;font-size:12px}input[type=range]{flex:1.2;accent-color:#5aa6e8}
 .val{width:44px;text-align:right;font-family:ui-monospace,monospace;font-size:12px}
+.btns{display:flex;gap:6px;margin:8px 0;flex-wrap:wrap}
+button{background:#152a47;color:#cfe6ff;border:1px solid #2b4a73;border-radius:8px;padding:4px 10px;font-size:12px;cursor:pointer}
+button:hover{background:#1c3a61}
+.meter{height:6px;background:#1d2b3f;border-radius:99px;overflow:hidden;margin:4px 0}
+.meter i{display:block;height:100%;width:0;background:#5aa6e8}
 a{color:#8fc3ff;font-size:12px}</style></head><body>
 <canvas id="view"></canvas>
 <div class="panel"><h1>雨（実験中）</h1>
-<div class="row"><label>雨量 rate</label><input id="rate" type="range" min="0" max="1" step="0.01" value="0.85"><span class="val" id="rateV">0.85</span></div>
+<div class="btns">
+<button data-preset="drizzle">小雨</button><button data-preset="normal">普通</button>
+<button data-preset="storm">豪雨</button><button data-preset="stop">止む（乾く）</button>
+</div>
+<div class="row"><label>雨量 rate</label><input id="rate" type="range" min="0" max="1" step="0.01" value="0.6"><span class="val" id="rateV">0.60</span></div>
 <div class="row"><label>風の強さ</label><input id="wind" type="range" min="0" max="12" step="0.1" value="2.5"><span class="val" id="windV">2.5</span></div>
-<div class="row"><label>筋の長さ</label><input id="len" type="range" min="0.1" max="2" step="0.05" value="0.6"><span class="val" id="lenV">0.6</span></div>
+<div class="row"><label>風向き（度）</label><input id="windDir" type="range" min="0" max="360" step="5" value="20"><span class="val" id="windDirV">20</span></div>
+<div class="row"><label>筋の長さ</label><input id="len" type="range" min="0.1" max="1.6" step="0.05" value="0.6"><span class="val" id="lenV">0.60</span></div>
+<div class="row"><label>地面の跳ね</label><input id="splash" type="range" min="0" max="1" step="0.01" value="0.7"><span class="val" id="splashV">0.70</span></div>
 <div class="row"><label>水たまり</label><input id="puddle" type="range" min="0" max="1" step="0.01" value="0.45"><span class="val" id="puddleV">0.45</span></div>
-<p style="color:#7f9ab5;font-size:11px;margin:8px 0">雨筋・跳ね・水たまり・濡れを見る枠。ドラッグで回転。</p>
+<div class="row"><label>濡れ具合</label><span class="val" id="wetV">0%</span></div>
+<div class="meter"><i id="wetBar"></i></div>
+<p style="color:#7f9ab5;font-size:11px;margin:8px 0">筋はカメラ向きの細い四角形で、太さと濃さが距離で変わる。近くに寄っても1本だけ太くならないか、跳ね・波紋・水たまり・濡れと乾きを見る枠。ドラッグで回転、ホイールで寄る。</p>
 <a href="../index.html">実験場トップへ戻る</a></div>
 <script type="module">
 import * as ME from '../src/index.js';
-const engine = new ME.Engine({ canvas: document.getElementById('view'), controls: true, background: '#8fa5b5', antialias: true, shadows: true });
+// defaultLights:false にしないと既定ライトと二重になる（明るすぎ・影が二重）
+const engine = new ME.Engine({ canvas: document.getElementById('view'), controls: true, defaultLights: false, background: '#8799a8', antialias: true, shadows: true });
 const scene = engine.scene;
-scene.add(new ME.AmbientLight(0xffffff, 0.65));
-scene.add(new ME.DirectionalLight(0xdfe8f0, 0.9, { direction: [-0.4,-1,-0.3], castShadow: true }));
-const ground = new ME.Mesh(ME.Geometry.box(60,0.4,60), new ME.Material({ color:'#4c5a52', pbr:true, roughness:0.9 }));
-ground.setPosition(0,-0.2,0); scene.add(ground);
-for (let i=0;i<8;i++){ const b=new ME.Mesh(ME.Geometry.box(2.4,2+(i%3)*1.4,2.4), new ME.Material({ color:['#c8ccd4','#a8b8c4','#d9c9a8'][i%3] }));
-  b.setPosition(-14+i*4, 1+(i%3)*0.7, -10-(i%2)*4); scene.add(b); }
-const lamp = new ME.Mesh(ME.Geometry.sphere(0.35,24,16), new ME.Material({ color:'#ffe9a8', emissive:'#ffca55', emissiveIntensity:1.6 }));
+scene.add(new ME.AmbientLight(0xdfe8f2, 0.62));
+const sun = new ME.DirectionalLight(0xe8eef4, 0.85, { direction: [-0.4,-1,-0.3], castShadow: true });
+scene.add(sun);
+new ME.FogSystem({ color: [0.55,0.62,0.7], near: 30, far: 160, density: 0.005 }).apply(scene);
+// 地面（アスファルト風）と明るい舗装帯で、水たまりと濡れの差が見えるように
+const ground = new ME.Mesh(ME.Geometry.box(70,0.4,70), new ME.Material({ color:'#454f57', pbr:true, roughness:0.95 }));
+ground.setPosition(0,-0.2,0); ground.receiveShadow = true; scene.add(ground);
+const walk = new ME.Mesh(ME.Geometry.box(70,0.06,7), new ME.Material({ color:'#8b949c', pbr:true, roughness:0.9 }));
+walk.setPosition(0,0.03,-2); walk.receiveShadow = true; scene.add(walk);
+for (let i=0;i<8;i++){ const h=2+(i%3)*1.4;
+  const b=new ME.Mesh(ME.Geometry.box(2.6,h,2.6), new ME.Material({ color:['#b9c2ca','#93a7b8','#c9b896'][i%3] }));
+  b.setPosition(-14+i*4, h/2, -11-(i%2)*4); b.castShadow = true; b.receiveShadow = true; scene.add(b); }
+const lamp = new ME.Mesh(ME.Geometry.sphere(0.32,24,16), new ME.Material({ color:'#ffe9a8', emissive:'#ffca55', emissiveIntensity:1.6 }));
 lamp.setPosition(3,3.2,2); scene.add(lamp);
-const rain = new ME.RainSystem(scene, { enabled:true, rate:0.85, speed:16, streakLength:0.6, windDirection:20, windStrength:2.5, splash:0.7, puddleCoverage:0.45, wetnessTarget:0.85, quality:'medium' });
-engine.camera.setPosition(10,6,18); engine.camera.lookAt(0,2,-6);
+const lampLight = new ME.PointLight(0xffd9a0, 1.1, 16); lampLight.setPosition(3,3.2,2); scene.add(lampLight);
+const pole = new ME.Mesh(ME.Geometry.cylinder(0.06,0.06,3.2,10), new ME.Material({ color:'#3a444e' }));
+pole.setPosition(3,1.6,2); pole.castShadow = true; scene.add(pole);
+const rain = new ME.RainSystem(scene, { enabled:true, rate:0.6, speed:16, streakLength:0.6, windDirection:20, windStrength:2.5, splash:0.7, puddleCoverage:0.45, wetnessTarget:0.85, dryTime:45, quality:'medium' });
+engine.camera.setPosition(9,3.4,15); engine.camera.lookAt(0,1.8,-5);
 const $=id=>document.getElementById(id);
-const bind=(id,key,vid)=>{ $(id).oninput=e=>{ const v=+e.target.value; if(rain.options) rain.options[key]=v; rain[key]=v; if(rain.setOptions) rain.setOptions({[key]:v}); $(vid).textContent=e.target.value; }; };
-bind('rate','rate','rateV'); bind('wind','windStrength','windV'); bind('len','streakLength','lenV'); bind('puddle','puddleCoverage','puddleV');
-let last=performance.now();
-function tick(now){ const dt=Math.min(0.05,(now-last)/1000); last=now; rain.update(dt, engine.camera); requestAnimationFrame(tick); }
-requestAnimationFrame(tick);
+const sliders = [
+  ['rate','rate','rateV',v=>v.toFixed(2)], ['wind','windStrength','windV',v=>v.toFixed(1)],
+  ['windDir','windDirection','windDirV',v=>String(Math.round(v))], ['len','streakLength','lenV',v=>v.toFixed(2)],
+  ['splash','splash','splashV',v=>v.toFixed(2)], ['puddle','puddleCoverage','puddleV',v=>v.toFixed(2)],
+];
+for (const [id,key,vid,fmt] of sliders) {
+  $(id).oninput = e => { const v=+e.target.value; rain.setOptions({ [key]: v }); $(vid).textContent = fmt(v); };
+}
+function setSlider(id, key, vid, fmt, v) { $(id).value = v; $(vid).textContent = fmt(v); rain.setOptions({ [key]: v }); }
+const presets = {
+  drizzle: { rate:0.25, windStrength:1, streakLength:0.45, splash:0.4, puddleCoverage:0.25 },
+  normal:  { rate:0.6, windStrength:2.5, streakLength:0.6, splash:0.7, puddleCoverage:0.45 },
+  storm:   { rate:1, windStrength:6.5, streakLength:0.8, splash:1, puddleCoverage:0.7 },
+  stop:    { rate:0 },
+};
+for (const btn of document.querySelectorAll('[data-preset]')) {
+  btn.onclick = () => {
+    const p = presets[btn.dataset.preset];
+    for (const [id,key,vid,fmt] of sliders) if (key in p) setSlider(id,key,vid,fmt,p[key]);
+  };
+}
+let acc = 0;
+engine.addUpdate((dt) => {
+  rain.update(dt, engine.camera);
+  acc += dt;
+  if (acc > 0.2) { acc = 0; const w = Math.round(rain.wetness*100);
+    $('wetV').textContent = w + '%'; $('wetBar').style.width = w + '%'; }
+});
 engine.start();
 </script></body></html>
