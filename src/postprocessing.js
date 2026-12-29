@@ -4,6 +4,7 @@ import {
   DEFAULT_VIGNETTE_SETTINGS, DEFAULT_COLOR_GRADE_SETTINGS, DEFAULT_BLOOM_FINISH_SETTINGS,
   ANTIALIAS_MODES, COLOR_GRADE_PRESET_NAMES
 } from './camera-finish.js';
+import { DEFAULT_SSR_SETTINGS } from './ssr.js';
 const EFFECT_DEFAULTS = {
   posterize: { enabled: false, levels: 6 },
   dithering: { enabled: false, strength: 0.12 },
@@ -20,7 +21,9 @@ const EFFECT_DEFAULTS = {
   depthOfField: { ...DEFAULT_DEPTH_OF_FIELD_SETTINGS },
   motionBlur: { ...DEFAULT_MOTION_BLUR_SETTINGS },
   vignette: { ...DEFAULT_VIGNETTE_SETTINGS },
-  colorGrade: { ...DEFAULT_COLOR_GRADE_SETTINGS }
+  colorGrade: { ...DEFAULT_COLOR_GRADE_SETTINGS },
+  // R5: 画面空間反射（既定OFF。Material.ssr > 0 の面だけが反射を受ける）
+  ssr: { ...DEFAULT_SSR_SETTINGS }
 };
 
 export const TONEMAP_MODES = Object.freeze(['aces', 'reinhard', 'filmic']);
@@ -89,6 +92,15 @@ export class PostProcessPipeline {
       next.strength = clamp(finite(next.strength, 'strength'), 0, 1);
       next.radius = clamp(finite(next.radius, 'radius'), 0, 1.5);
       next.softness = clamp(finite(next.softness, 'softness'), 0.01, 1);
+    }
+    if (name === 'ssr') {
+      next.intensity = clamp(finite(next.intensity, 'intensity'), 0, 2);
+      next.maxDistance = clamp(finite(next.maxDistance, 'maxDistance'), 1, 200);
+      next.thickness = clamp(finite(next.thickness, 'thickness'), 0.01, 5);
+      next.steps = Math.max(8, Math.min(128, Math.round(finite(next.steps, 'steps'))));
+      next.maxRoughness = clamp(finite(next.maxRoughness, 'maxRoughness'), 0, 1);
+      next.edgeFade = clamp(finite(next.edgeFade, 'edgeFade'), 0, 0.5);
+      next.resolutionScale = clamp(finite(next.resolutionScale, 'resolutionScale'), 0.25, 1);
     }
     if (name === 'colorGrade') {
       if (!COLOR_GRADE_PRESET_NAMES.includes(next.preset)) throw new RangeError('colorGrade.preset must be one of ' + COLOR_GRADE_PRESET_NAMES.join(', '));

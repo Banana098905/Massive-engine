@@ -1,0 +1,68 @@
+<!doctype html><html lang="ja"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>濡れた地面だけ（SSR） — MASSIVE ENGINE 実験場</title><style>html,body{margin:0;height:100%;background:#0b1220;color:#e8f0f8;font:14px system-ui}canvas{width:100vw;height:100vh;display:block}
+.panel{position:fixed;top:12px;left:12px;background:rgba(14,21,34,.92);border:1px solid #1d2b3f;border-radius:10px;padding:12px;width:290px}
+.panel h1{font-size:15px;margin:0 0 8px}.row{display:flex;gap:8px;align-items:center;margin:6px 0}
+.row label{flex:1;color:#9fb6cc;font-size:12px}input[type=range]{flex:1.2;accent-color:#5aa6e8}
+.val{width:44px;text-align:right;font-family:ui-monospace,monospace;font-size:12px}
+a{color:#8fc3ff;font-size:12px}.note{color:#7f9ab5;font-size:11px;margin:8px 0}</style></head><body>
+<canvas id="view"></canvas>
+<div class="panel"><h1>濡れた地面だけ（SSR R5）</h1>
+<div class="row"><label>画面空間反射 SSR</label><input id="ssrOn" type="checkbox" checked></div>
+<div class="row"><label>濡れ具合</label><input id="wet" type="range" min="0" max="1" step="0.01" value="0.85"><span class="val" id="wetV">0.85</span></div>
+<div class="row"><label>反射の強さ</label><input id="inten" type="range" min="0" max="2" step="0.01" value="1"><span class="val" id="intenV">1.00</span></div>
+<div class="row"><label>粗さの上限</label><input id="maxRough" type="range" min="0.05" max="1" step="0.01" value="0.65"><span class="val" id="maxRoughV">0.65</span></div>
+<div class="row"><label>届く距離</label><input id="maxDist" type="range" min="4" max="80" step="1" value="40"><span class="val" id="maxDistV">40</span></div>
+<div class="row"><label>リニア色空間（R3）</label><input id="linear" type="checkbox"></div>
+<p class="note">主役は濡れた地面1枚だけ。赤・青・黄の形は、地面に映るかを見るための最小限。SSRを切ると空の映り込みだけに戻る。画面の外にある物は映らない（画面空間反射の限界）。ドラッグで回転、ホイールで寄る。</p>
+<a href="../index.html">実験場トップへ戻る</a></div>
+<script type="module">
+import * as ME from '../src/index.js';
+
+const engine = new ME.Engine({ canvas: document.getElementById('view'), controls: true, defaultLights: false, background: '#a8c8e0', antialias: true, shadows: true });
+const scene = engine.scene;
+scene.environmentAuto = { intensity: 0.9 };
+const sky = new ME.SkySystem(scene, { topColor: [0.20,0.42,0.72], horizonColor: [0.96,0.78,0.58], size: 600 });
+sky.setSunDirection(0.25, 0.35, -0.90);
+sky.setSunDisc({ enabled: true, sizeDeg: 2.2, glow: 1.2, intensity: 5 });
+scene.add(new ME.AmbientLight(0xdfeaf5, 0.35));
+scene.add(new ME.DirectionalLight(0xffd9a0, 1.7, { direction: [-0.25,-0.35,0.90], castShadow: true }));
+
+// 濡れた地面（主役）。applyWetness で色・粗さ・SSRマスクが連動する
+const groundMat = new ME.Material({ color: '#5a6068', pbr: true, roughness: 0.55, metallic: 0 });
+groundMat.applyWetness(0.85);
+const ground = new ME.Mesh(ME.Geometry.box(46, 0.4, 34), groundMat);
+ground.setPosition(0, -0.2, -4); ground.receiveShadow = true; scene.add(ground);
+
+// 映り込みを見るための最小限の形（飾りではない）
+const shapes = [
+  [ME.Geometry.box(2.2, 5.5, 2.2), '#c8402e', -5.5, 2.75, -9],
+  [ME.Geometry.sphere(1.9, 32, 24), '#2456c8', 0.5, 1.9, -11],
+  [ME.Geometry.cylinder(1.1, 1.4, 4.2, 24), '#e0a81c', 6, 2.1, -8],
+];
+for (const [geo, color, x, y, z] of shapes) {
+  const m = new ME.Mesh(geo, new ME.Material({ color, pbr: true, roughness: 0.45 }));
+  m.setPosition(x, y, z); m.castShadow = true; m.receiveShadow = true; scene.add(m);
+}
+
+engine.postProcessing.setEffect('toneMapping', { enabled: true, mode: 'aces', exposure: 1.1 });
+const $ = id => document.getElementById(id);
+const applySsr = () => engine.postProcessing.setEffect('ssr', {
+  enabled: $('ssrOn').checked,
+  intensity: +$('inten').value,
+  maxRoughness: +$('maxRough').value,
+  maxDistance: +$('maxDist').value,
+  steps: 48, thickness: 0.7, edgeFade: 0.12, resolutionScale: 0.5
+});
+applySsr();
+$('ssrOn').onchange = applySsr;
+$('wet').oninput = e => { groundMat.applyWetness(+e.target.value); $('wetV').textContent = (+e.target.value).toFixed(2); };
+$('inten').oninput = e => { $('intenV').textContent = (+e.target.value).toFixed(2); applySsr(); };
+$('maxRough').oninput = e => { $('maxRoughV').textContent = (+e.target.value).toFixed(2); applySsr(); };
+$('maxDist').oninput = e => { $('maxDistV').textContent = e.target.value; applySsr(); };
+$('linear').onchange = e => engine.setColorSpace(e.target.checked ? 'linear' : 'legacy');
+
+engine.camera.setPosition(0, 3.4, 14);
+engine.camera.lookAt(0, 1.2, -9);
+engine.addUpdate(() => { sky.update(engine.camera); });
+engine.start();
+</script></body></html>

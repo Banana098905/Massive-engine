@@ -57,6 +57,12 @@ export class Material {
     /** クリアコート（塗装・車体等の透明な艶層）0..1 と、その粗さ 0..1。既定0=無効。 */
     this.clearcoat = num01(o.clearcoat, 0);
     this.clearcoatRoughness = num01(o.clearcoatRoughness, 0.08);
+    /**
+     * R5: 画面空間反射（SSR）の反射マスク 0..1。既定0=反射を受けない。
+     * postProcessing の 'ssr' を有効化したときだけ効く。濡れた地面・
+     * 磨いた床など、実景を映したい面に付ける（applyWetness でも上がる）。
+     */
+    this.ssr = num01(o.ssr, 0);
     this.normalScale = typeof o.normalScale === 'number' && Number.isFinite(o.normalScale) ? o.normalScale : 1;
     this.doubleSided = !!o.doubleSided;
     this.depthTest = o.depthTest !== false;
@@ -93,11 +99,13 @@ export class Material {
   /** 濡れた表面の近似: 色を暗くし粗さを下げ、環境反射を上げる（元の値は wetness=0 で戻せるよう保持しない単純版）。 */
   applyWetness(wetness = 0.7) {
     const w = Math.max(0, Math.min(1, wetness));
-    if (!this._dry) this._dry = { color: this.color.slice(), roughness: this.roughness, envMapIntensity: this.envMapIntensity };
+    if (!this._dry) this._dry = { color: this.color.slice(), roughness: this.roughness, envMapIntensity: this.envMapIntensity, ssr: this.ssr };
     const d = this._dry;
     this.color = d.color.map(c => c * (1 - 0.45 * w));
     this.roughness = d.roughness * (1 - 0.75 * w);
     this.envMapIntensity = d.envMapIntensity * (1 + 0.8 * w);
+    // R5: 濡れた面は画面空間反射も受ける（SSR有効時のみ効く。既定OFF互換）
+    this.ssr = Math.max(d.ssr, Math.min(1, w * 0.95));
     return this;
   }
   dispose() { /* マテリアル自体はGPUリソースを持たない。テクスチャは別途 dispose。 */ }

@@ -1,8 +1,26 @@
 # 状態・納品メモ（PHASE E 形式、段階ごとに更新）
 
-最終更新: 2026-12-29（R4実装直後、実験場push前）
+最終更新: 2026-12-29（R5実装直後、実験場push前）
 
-## 実装済み（今回 R3）
+## 実装済み（今回 R5）
+
+- 画面空間反射 SSR: `postProcessing.setEffect('ssr', {enabled:true})`
+  （既定OFF）。反射を受ける面は `Material.ssr`（0..1、既定0）。
+  `applyWetness` が濡れ具合に応じてマスクも上げる（乾かすと戻る）。
+- 本パスだけ MRT 第2出力（Gバッファ RGBA8）に世界法線（八面体）/
+  粗さ / マスクを書く。透明物は上書きしない。MSAA 時も解決する。
+- 深度レイマーチ（等間隔+ジッタ、二分法で交点詰め）で画面内の色を
+  拾い、画面端・距離・粗さ・フレネルで信頼度を決める。SSR パスは
+  resolutionScale（既定0.5）、合成はトーンマップ前・粗さミップぼかし。
+- 設定: intensity / maxDistance / thickness / steps / maxRoughness /
+  edgeFade / resolutionScale。状態は `stats.ssr` で公開。
+- 実験ページ: `lab/ssr.html`（濡れた地面だけ。赤・青・黄の形は
+  映り込み確認の最小限）。
+- 制限（PARTIAL）: 画面外・遮蔽裏は映らない。法線はジオメトリ法線。
+  合成は加算近似（IBLと二重になる分は作者調整）。ブルームはSSR合成
+  前の色から抽出。水・ガラス・鏡はマスク0。WebGPU未対応。
+
+## 実装済み（R3）
 
 - リニア色空間 `colorSpace: 'legacy' | 'linear'`（既定 legacy = 従来互換）。
   `new Engine({colorSpace:'linear'})` / `engine.setColorSpace()` /
@@ -78,7 +96,11 @@
 
 ## 検証
 
-- `npm test` 全件: **685 pass / 1 skip / 0 fail**（686件、R3時点676+新規9）。
+- `npm test` 全件: **693 pass / 1 skip / 0 fail**（694件、R4時点685+新規8）。
+  新規 `tests/unit/ssr-r5.test.js` 8件: 設定既定OFF・クランプ、八面体
+  法線の往復、各種フェードの単調性、Material.ssr と濡れ連動・復元、
+  ポストパイプライン登録・検証、シェーダ構造（Gバッファはフラグ時のみ）、
+  レンダラ配線、公開API。
   新規 `tests/unit/water-r4.test.js` 9件: プリセットの性質差、設定
   クランプ、Gerstner波の分散・振幅予算、サンプルの法線・crest、
   吸収の波長順、岸泡の単調性、heightAt/serialize v3、シェーダ構造、
@@ -99,7 +121,7 @@
 
 ## 未実装（次段階）
 
-R5 SSR / R6 PCSS / R7 TAA / R8ボリュメトリクス本物化 / R9 GI近似拡張 /
+R6 PCSS / R7 TAA / R8ボリュメトリクス本物化 / R9 GI近似拡張 /
 R10物理大気 / R11材質プリセット / R12品質・性能。詳細は `phase-b-design.md`。
 
 ## 制約・既知の問題
@@ -118,6 +140,10 @@ R10物理大気 / R11材質プリセット / R12品質・性能。詳細は `pha
 ## 動作確認方法（本人用、個別の枠）
 
 push後:
+- 濡れた地面だけ: https://banana098905.github.io/Massive-engine/lab/ssr.html
+  赤・青・黄の形が地面に映るか。SSRを切ると空の映り込みだけに戻るか。
+  濡れ具合を下げると映り込みが弱まるか。画面端で映り込みが
+  なめらかに消えるか（急に切れないか）。
 - 水だけ: https://banana098905.github.io/Massive-engine/lab/water.html
   海/湖/川/池を切り替えて波の尖りと色の違い、傾斜した水底で
   浅い所の色と岸泡、吸収スライダーで水底の赤が消えるか、雨の波紋。
@@ -137,6 +163,10 @@ push後:
 
 ## 変更ファイル（今回）
 
+R5: src/ssr.js（新規）, src/material.js, src/postprocessing.js,
+src/shaders.js, src/renderer.js, src/index.js, lab/ssr.html（新規）,
+index.html, tests/unit/ssr-r5.test.js（新規）,
+docs/rendering-next/（status/phase-b/reference-gap 更新）
 R4: src/water.js, src/shaders.js, src/renderer.js, src/index.js,
 lab/water.html, index.html, tests/unit/water-r4.test.js（新規）,
 tests/unit/water-glass-mirror.test.js（版期待値）,

@@ -107,6 +107,11 @@ export { COLOR_SPACE_MODES, COLOR_SPACE_STATUS, normalizeColorSpace, srgbToLinea
 const WATER_R4 = { WATER_PRESETS, WATER_PRESET_NAMES, waterPreset, gerstnerWaves, gerstnerSample, waterTransmittance, shoreFoamFromDepth };
 Object.assign(EXTRA, WATER_R4);
 export { WATER_PRESETS, WATER_PRESET_NAMES, waterPreset, gerstnerWaves, gerstnerSample, waterTransmittance, shoreFoamFromDepth };
+// R5: 画面空間反射（SSR）
+import { DEFAULT_SSR_SETTINGS, SSR_STATUS, normalizeSsrSettings, octEncodeNormal, octDecodeNormal, ssrEdgeFade, ssrRoughnessFade, ssrFresnelWeight, ssrDistanceFade, ssrRoughnessLod } from './ssr.js';
+const SSR_R5 = { DEFAULT_SSR_SETTINGS, SSR_STATUS, normalizeSsrSettings, octEncodeNormal, octDecodeNormal, ssrEdgeFade, ssrRoughnessFade, ssrFresnelWeight, ssrDistanceFade, ssrRoughnessLod };
+Object.assign(EXTRA, SSR_R5);
+export { DEFAULT_SSR_SETTINGS, SSR_STATUS, normalizeSsrSettings, octEncodeNormal, octDecodeNormal, ssrEdgeFade, ssrRoughnessFade, ssrFresnelWeight, ssrDistanceFade, ssrRoughnessLod };
 const API = Object.freeze({
   create, Engine, isSupported, version: VERSION, ENGINE_VERSION, API_VERSION, isApiCompatible, parseVersion, formatVersion, ModuleManager, MODULE_STATE, Config, Logger, LOG_LEVELS, MassiveEngineError, Pool, JobQueue, Emitter, RingStat, mat4, quat, vec3, Frustum, Geometry, Texture, Material,
   Node, Group, Scene, Mesh, InstancedMesh, Light, AmbientLight, DirectionalLight, PointLight, SpotLight, Camera, PerspectiveCamera, OrthographicCamera, createGridHelper,

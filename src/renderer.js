@@ -9,6 +9,7 @@ import { selectReflectionProbes } from './reflection-probe.js';
 import { gerstnerWaves } from './water.js';
 import { normalizeColorSpace, srgbToLinearRGB, SRGB_ENCODE_GLSL } from './color-space.js';
 import { normalizeAntialiasSettings, normalizeDepthOfFieldSettings, normalizeMotionBlurSettings, normalizeVignetteSettings, normalizeColorGradeSettings, normalizeBloomFinishSettings, resolveColorGrade } from './camera-finish.js';
+import { normalizeSsrSettings } from './ssr.js';
 
 const WRAP = g => ({ repeat: g.REPEAT, clamp: g.CLAMP_TO_EDGE, mirror: g.MIRRORED_REPEAT });
 const _f32 = new Float32Array(16), _n9 = new Float32Array(9);
@@ -55,6 +56,8 @@ export class WebGL2Renderer extends RendererBackend {
     this._shadowSoft = 1; this._shadowDark = 1; this._lightWarnKey = ''; this.stats.lightWarnings = []; this.stats.localShadows = 0; this.stats.msaa = 0; this.stats.ao = 'off';
     // 段階5: カメラ仕上げの状態と前フレームVP（モーションブラー用。初回は速度0）
     this.stats.antialias = 'off'; this.stats.dof = 'off'; this.stats.motionBlur = 'off';
+    // R5: SSR（既定OFF。_ssrActive は本パスの描画中だけ true）
+    this.stats.ssr = 'off'; this._ssrActive = false; this._ssrTarget = null; this._ssrProgram = null;
     this._prevViewProjection = null; this._invViewProjection = mat4.create();
     // 解析環境（scene.environmentAuto）のキャッシュ。本格 IBL があれば使わない
     this._autoEnv = null; this._autoEnvKey = ''; this.stats.environment = 'analytic-shader'; this.stats.reflectionProbes = 0; this.stats.probeCaptures = 0;
@@ -92,12 +95,12 @@ export class WebGL2Renderer extends RendererBackend {
   _use(p) { if (this._st.prog !== p) { this.gl.useProgram(p.program); this._st.prog = p; } }
   _bindVAO(v) { if (this._st.vao !== v) { this.gl.bindVertexArray(v); this._st.vao = v; } }
 
-  _ensurePostTarget(w, h, float = false) {
+  _ensurePostTarget(w, h, float = false, ssr = false) {
     const gl = this.gl; let t = this._postTarget;
-    if (t && t.w === w && t.h === h && t.float === float) return t;
+    if (t && t.w === w && t.h === h && t.float === float && !!t.gbuffer === !!ssr) return t;
     this._freePostTarget();
     const make = isFloat => {
-      const nt = { w, h, float: isFloat, fbo: gl.createFramebuffer(), tex: gl.createTexture(), depth: gl.createTexture() };
+      const nt = { w, h, float: isFloat, fbo: gl.createFramebuffer(), tex: gl.createTexture(), depth: gl.createTexture(), gbuffer: null };
       gl.activeTexture(gl.TEXTURE5);
       gl.bindTexture(gl.TEXTURE_2D, nt.tex);
       if (isFloat) gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA16F, w, h, 0, gl.RGBA, gl.HALF_FLOAT, null);
@@ -108,9 +111,18 @@ export class WebGL2Renderer extends RendererBackend {
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
       gl.bindFramebuffer(gl.FRAMEBUFFER, nt.fbo); gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, nt.tex, 0); gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.TEXTURE_2D, nt.depth, 0);
+      if (ssr) {
+        // R5: Gバッファ（八面体法線/粗さ/SSRマスク）。RGBA8 で足りる。
+        nt.gbuffer = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, nt.gbuffer);
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, w, h, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+        gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT1, gl.TEXTURE_2D, nt.gbuffer, 0);
+        gl.drawBuffers([gl.COLOR_ATTACHMENT0, gl.COLOR_ATTACHMENT1]);
+      }
       const ok = gl.checkFramebufferStatus(gl.FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE;
       gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.bindTexture(gl.TEXTURE_2D, null); this._invalidateTexState();
-      if (!ok) { gl.deleteFramebuffer(nt.fbo); gl.deleteTexture(nt.tex); gl.deleteTexture(nt.depth); return null; }
+      if (!ok) { gl.deleteFramebuffer(nt.fbo); gl.deleteTexture(nt.tex); gl.deleteTexture(nt.depth); if (nt.gbuffer) gl.deleteTexture(nt.gbuffer); return null; }
       return nt;
     };
     let nt = float ? make(true) : null;
@@ -119,22 +131,23 @@ export class WebGL2Renderer extends RendererBackend {
     if (!nt) throw new MassiveEngineError('Post-process framebuffer is incomplete.', 'E_POSTPROCESS_FBO');
     this._postTarget = nt; return nt;
   }
-  _freePostTarget() { const gl = this.gl, t = this._postTarget; if (t) { gl.deleteFramebuffer(t.fbo); gl.deleteTexture(t.tex); gl.deleteTexture(t.depth); this._postTarget = null; } const m = this._msaa; if (m) { gl.deleteFramebuffer(m.fbo); gl.deleteRenderbuffer(m.color); gl.deleteRenderbuffer(m.depth); this._msaa = null; } }
+  _freePostTarget() { const gl = this.gl, t = this._postTarget; if (t) { gl.deleteFramebuffer(t.fbo); gl.deleteTexture(t.tex); gl.deleteTexture(t.depth); if (t.gbuffer) gl.deleteTexture(t.gbuffer); this._postTarget = null; } const m = this._msaa; if (m) { gl.deleteFramebuffer(m.fbo); gl.deleteRenderbuffer(m.color); gl.deleteRenderbuffer(m.depth); if (m.gbuffer) gl.deleteRenderbuffer(m.gbuffer); this._msaa = null; } }
   /**
    * マルチサンプル描画先。HDR 経路の既定は従来どおり RGBA16F / 4サンプル。
    * 段階5: antialias の MSAA 指定時は samples と format（RGBA16F / RGBA8）を受け取る。
    * 作れない環境では null（MSAAなし。偽装しない）。
    */
-  _ensureMsaa(w, h, wantSamples = 4, float = true) {
+  _ensureMsaa(w, h, wantSamples = 4, float = true, ssr = false) {
     const gl = this.gl; if (this.opts.antialias === false) return null;
     const samples = Math.min(Math.max(2, Math.round(wantSamples) || 4), gl.getParameter(gl.MAX_SAMPLES) || 0);
-    if (this._msaa && this._msaa.w === w && this._msaa.h === h && this._msaa.samples === samples && this._msaa.float === float) return this._msaa.ok ? this._msaa : null;
-    const old = this._msaa; if (old) { gl.deleteFramebuffer(old.fbo); gl.deleteRenderbuffer(old.color); gl.deleteRenderbuffer(old.depth); }
-    const m = this._msaa = { w, h, samples, float, ok: false, fbo: gl.createFramebuffer(), color: gl.createRenderbuffer(), depth: gl.createRenderbuffer() };
+    if (this._msaa && this._msaa.w === w && this._msaa.h === h && this._msaa.samples === samples && this._msaa.float === float && !!this._msaa.gbuffer === !!ssr) return this._msaa.ok ? this._msaa : null;
+    const old = this._msaa; if (old) { gl.deleteFramebuffer(old.fbo); gl.deleteRenderbuffer(old.color); gl.deleteRenderbuffer(old.depth); if (old.gbuffer) gl.deleteRenderbuffer(old.gbuffer); }
+    const m = this._msaa = { w, h, samples, float, ok: false, fbo: gl.createFramebuffer(), color: gl.createRenderbuffer(), depth: gl.createRenderbuffer(), gbuffer: ssr ? gl.createRenderbuffer() : null };
     if (samples < 2) return null;
     gl.bindRenderbuffer(gl.RENDERBUFFER, m.color); gl.renderbufferStorageMultisample(gl.RENDERBUFFER, samples, float ? gl.RGBA16F : gl.RGBA8, w, h);
     gl.bindRenderbuffer(gl.RENDERBUFFER, m.depth); gl.renderbufferStorageMultisample(gl.RENDERBUFFER, samples, gl.DEPTH_COMPONENT24, w, h);
     gl.bindFramebuffer(gl.FRAMEBUFFER, m.fbo); gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.RENDERBUFFER, m.color); gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.RENDERBUFFER, m.depth);
+    if (m.gbuffer) { gl.bindRenderbuffer(gl.RENDERBUFFER, m.gbuffer); gl.renderbufferStorageMultisample(gl.RENDERBUFFER, samples, gl.RGBA8, w, h); gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT1, gl.RENDERBUFFER, m.gbuffer); gl.drawBuffers([gl.COLOR_ATTACHMENT0, gl.COLOR_ATTACHMENT1]); }
     m.ok = gl.checkFramebufferStatus(gl.FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE;
     gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.bindRenderbuffer(gl.RENDERBUFFER, null);
     return m.ok ? m : null;
@@ -250,6 +263,126 @@ void main(){ vec2 uv = gl_FragCoord.xy / uResolution; vec2 t = uDir / uResolutio
     this._invalidateTexState();
     return A.tex;
   }
+  /**
+   * R5: 画面空間反射。深度+Gバッファ（法線/粗さ/マスク）から反射方向へ
+   * 深度レイマーチし、画面内の色を拾う。粗さはミップでぼかす（合成側）。
+   * 画面外・遮蔽裏は映らない（PARTIAL）。戻り値は SSR テクスチャ。
+   */
+  _renderSSR(colorTex, depthTex, gbufferTex, w, h, ssr, hdr) {
+    const gl = this.gl;
+    const w2 = Math.max(1, Math.round(w * ssr.resolutionScale)), h2 = Math.max(1, Math.round(h * ssr.resolutionScale));
+    const T = this._ensureFxTarget('_ssrTarget', w2, h2, hdr);
+    const prog = this._fullscreenProgram('_ssrProgram', `#version 300 es
+precision highp float; precision highp sampler2D;
+uniform sampler2D uColor; uniform sampler2D uDepth; uniform sampler2D uGBuffer;
+uniform vec2 uResolution;
+uniform mat4 uViewProj; uniform mat4 uInvViewProj;
+uniform vec3 uCamPos; uniform vec3 uCamForward;
+uniform vec4 uSsrParams; // maxDistance, thickness, maxRoughness, edgeFade
+uniform int uSteps;
+out vec4 outColor;
+vec3 worldAt(vec2 uv, float depth){
+  vec4 wp = uInvViewProj * vec4(uv * 2.0 - 1.0, depth * 2.0 - 1.0, 1.0);
+  return wp.xyz / max(wp.w, 1e-9);
+}
+vec3 octDecode(vec2 e){
+  vec2 f = e * 2.0 - 1.0;
+  vec3 n = vec3(f.x, f.y, 1.0 - abs(f.x) - abs(f.y));
+  if (n.z < 0.0) n.xy = (1.0 - abs(n.yx)) * sign(n.xy + vec2(1e-9));
+  return normalize(n);
+}
+float smooth01(float t){ t = clamp(t, 0.0, 1.0); return t * t * (3.0 - 2.0 * t); }
+float edgeFade(vec2 uv){
+  float f = uSsrParams.w;
+  if (f <= 0.0) return (uv.x >= 0.0 && uv.x <= 1.0 && uv.y >= 0.0 && uv.y <= 1.0) ? 1.0 : 0.0;
+  return smooth01(min(uv.x, 1.0 - uv.x) / f) * smooth01(min(uv.y, 1.0 - uv.y) / f);
+}
+void main(){
+  vec2 uv = gl_FragCoord.xy / uResolution;
+  vec4 g = texture(uGBuffer, uv);
+  float mask = g.a; float rough = g.b;
+  float depth = texture(uDepth, uv).r;
+  if (mask <= 0.001 || depth >= 0.99999) { outColor = vec4(0.0); return; }
+  float roughFade = uSsrParams.z <= 0.0 ? (rough <= 0.0 ? 1.0 : 0.0)
+    : smooth01(1.0 - rough / uSsrParams.z);
+  if (roughFade <= 0.001) { outColor = vec4(0.0); return; }
+  vec3 P = worldAt(uv, depth);
+  vec3 N = octDecode(g.rg);
+  vec3 V = normalize(P - uCamPos);
+  float noV = max(dot(N, -V), 0.0);
+  vec3 R = reflect(V, N);
+  if (dot(R, uCamForward) < -0.35) { outColor = vec4(0.0); return; }
+  float fresnel = 0.04 + 0.96 * pow(1.0 - noV, 5.0);
+  float maxDist = uSsrParams.x;
+  float stepLen = maxDist / float(uSteps);
+  float jitter = fract(sin(dot(gl_FragCoord.xy, vec2(12.9898, 78.233))) * 43758.5453);
+  vec3 origin = P + N * (0.02 + length(P - uCamPos) * 0.001);
+  float prevT = 0.0;
+  vec2 hitUv = vec2(-1.0); float hitT = 0.0;
+  for (int i = 1; i <= 128; i++) {
+    if (i > uSteps) break;
+    float t = stepLen * (float(i) - 0.5 + jitter);
+    vec3 Q = origin + R * t;
+    vec4 clip = uViewProj * vec4(Q, 1.0);
+    if (clip.w <= 0.0) break;
+    vec2 quv = clip.xy / clip.w * 0.5 + 0.5;
+    if (quv.x < 0.0 || quv.x > 1.0 || quv.y < 0.0 || quv.y > 1.0) break;
+    float sd = texture(uDepth, quv).r;
+    if (sd < 0.99999) {
+      vec3 S = worldAt(quv, sd);
+      float dz = dot(Q - uCamPos, uCamForward) - dot(S - uCamPos, uCamForward);
+      float thick = uSsrParams.y * (1.0 + t * 0.06);
+      if (dz > 0.0 && dz < thick) {
+        // 二分法で交点を詰める
+        float lo = prevT, hi = t;
+        for (int k = 0; k < 5; k++) {
+          float mid = (lo + hi) * 0.5;
+          vec3 MQ = origin + R * mid;
+          vec4 mc = uViewProj * vec4(MQ, 1.0);
+          if (mc.w <= 0.0) { hi = mid; continue; }
+          vec2 muv = mc.xy / mc.w * 0.5 + 0.5;
+          float md = texture(uDepth, clamp(muv, 0.0, 1.0)).r;
+          vec3 MS = worldAt(clamp(muv, 0.0, 1.0), md);
+          float mdz = dot(MQ - uCamPos, uCamForward) - dot(MS - uCamPos, uCamForward);
+          if (mdz > 0.0) hi = mid; else lo = mid;
+        }
+        hitT = hi;
+        vec3 HQ = origin + R * hitT;
+        vec4 hc = uViewProj * vec4(HQ, 1.0);
+        hitUv = hc.xy / max(hc.w, 1e-9) * 0.5 + 0.5;
+        break;
+      }
+    }
+    prevT = t;
+  }
+  if (hitUv.x < 0.0) { outColor = vec4(0.0); return; }
+  float conf = mask * roughFade * fresnel * edgeFade(hitUv) * smooth01(1.0 - hitT / maxDist);
+  outColor = vec4(texture(uColor, hitUv).rgb, conf);
+}`);
+    gl.disable(gl.DEPTH_TEST); gl.depthMask(false); gl.disable(gl.BLEND); gl.bindVertexArray(this._postVao);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, T.fbo); gl.viewport(0, 0, w2, h2);
+    gl.useProgram(prog.p);
+    gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, colorTex); gl.uniform1i(prog.u('uColor'), 0);
+    gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, depthTex); gl.uniform1i(prog.u('uDepth'), 1);
+    gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_2D, gbufferTex); gl.uniform1i(prog.u('uGBuffer'), 2);
+    gl.uniform2f(prog.u('uResolution'), w2, h2);
+    const cam = this._camera, m = cam._world;
+    gl.uniformMatrix4fv(prog.u('uViewProj'), false, Float32Array.from(cam.viewProjection));
+    gl.uniformMatrix4fv(prog.u('uInvViewProj'), false, Float32Array.from(this._invViewProjection));
+    gl.uniform3f(prog.u('uCamPos'), m[12], m[13], m[14]);
+    gl.uniform3f(prog.u('uCamForward'), -m[8], -m[9], -m[10]);
+    gl.uniform4f(prog.u('uSsrParams'), ssr.maxDistance, ssr.thickness, ssr.maxRoughness, ssr.edgeFade);
+    gl.uniform1i(prog.u('uSteps'), ssr.steps);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+    // 粗さでぼかすためのミップ（合成側が textureLod で読む）
+    gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, T.tex);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
+    gl.generateMipmap(gl.TEXTURE_2D);
+    gl.bindTexture(gl.TEXTURE_2D, null); gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, null);
+    gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_2D, null); gl.activeTexture(gl.TEXTURE0);
+    this._invalidateTexState();
+    return T.tex;
+  }
   _postPass(pipeline, w, h, { hdr = false, linear = false } = {}) {
     const gl = this.gl, t = this._postTarget; this._postVao = this._postVao || gl.createVertexArray();
     const pipe = pipeline || { effects: new Map(), customShaders: new Map(), revision: 0 };
@@ -275,6 +408,15 @@ void main(){ vec2 uv = gl_FragCoord.xy / uResolution; vec2 t = uDir / uResolutio
     this.stats.motionBlur = !motion.enabled ? 'off' : !perspective ? 'unsupported (perspective camera only)' : this._prevViewProjection ? 'on (camera only)' : 'warming up (first frame)';
     this.stats.ao = 'off';
     if (ao.enabled && this._camera) { if (this._camera.fov) { aoTex = this._renderAO(t.depth, w, h, ao, this._camera); this.stats.ao = 'on'; } else this.stats.ao = 'unsupported (perspective camera only)'; }
+    // R5: SSR（Gバッファが無いフレームでは実行しない。偽装しない）
+    const ssr = normalizeSsrSettings(effect('ssr'));
+    let ssrTex = null;
+    this.stats.ssr = !ssr.enabled ? 'off'
+      : !perspective ? 'unsupported (perspective camera only)'
+      : !t.gbuffer ? 'unsupported (no G-buffer this frame)'
+      : ssr.intensity <= 0 ? 'on (intensity 0)' : 'on';
+    if (ssr.enabled && perspective && t.gbuffer && ssr.intensity > 0)
+      ssrTex = this._renderSSR(t.tex, t.depth, t.gbuffer, w, h, ssr, hdr);
     if (bloom.enabled) bloomTex = this._renderBloom(t.tex, w, h, bloom, hdr);
     const custom = [...pipe.customShaders].filter(([, s]) => s.enabled), decl = [], body = [], bindings = [];
     for (const [name, s] of custom) {
@@ -302,6 +444,8 @@ uniform int uLinearOutput;
 ${SRGB_ENCODE_GLSL}
 uniform float uBloomIntensity;
 uniform sampler2D uAO; uniform int uUseAO;
+// R5: SSR 合成（トーンマップ前。粗さでミップを引いてぼかす）
+uniform sampler2D uSSR; uniform sampler2D uGBuffer; uniform int uUseSsr; uniform float uSsrIntensity;
 // 段階5: カメラ仕上げ（すべて OFF のとき下の分岐は一切通らず従来経路）
 uniform int uFxaa; uniform float uFxaaStrength;
 uniform int uDof; uniform vec4 uDofParams; uniform vec2 uDofLens; uniform vec2 uCamNearFar;
@@ -343,6 +487,11 @@ void main(){
   if (uPixelate == 1) { vec2 px = max(vec2(1.0), uResolution / uPixelSize); uv = (floor(uv * px) + .5) / px; }
   vec2 texel = 1.0 / uResolution;
   vec4 c = texture(uSource, uv);
+  if (uUseSsr == 1) {
+    float rough = texture(uGBuffer, uv).b;
+    vec4 refl = textureLod(uSSR, uv, rough * rough * 4.0);
+    c.rgb += refl.rgb * refl.a * uSsrIntensity;
+  }
   // 段階5 サンプリング段: DOF / モーションブラー / FXAA（順に上書きで合成）
   if (uDof == 1) {
     float centerDepth = viewDepth(uv);
@@ -449,6 +598,10 @@ void main(){
     gl.uniform1i(get('uLinearOutput'), linear ? 1 : 0);
     gl.uniform1i(get('uToneMap'), tone.enabled ? 1 : 0); gl.uniform1f(get('uExposure'), tone.exposure || 1); gl.uniform1i(get('uToneMode'), tone.mode === 'reinhard' ? 1 : tone.mode === 'filmic' ? 2 : 0);
     gl.uniform1i(get('uAO'), 6); gl.activeTexture(gl.TEXTURE6); gl.bindTexture(gl.TEXTURE_2D, aoTex); gl.uniform1i(get('uUseAO'), aoTex ? 1 : 0);
+    // R5: SSR は unit 2、Gバッファは unit 4（ポストパス内）
+    gl.uniform1i(get('uSSR'), 2); gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_2D, ssrTex || t.tex);
+    gl.uniform1i(get('uGBuffer'), 4); gl.activeTexture(gl.TEXTURE4); gl.bindTexture(gl.TEXTURE_2D, t.gbuffer || t.tex);
+    gl.uniform1i(get('uUseSsr'), ssrTex ? 1 : 0); gl.uniform1f(get('uSsrIntensity'), ssr.intensity);
     // 段階5: 深度は unit 1（ポストパス内。AO unit6 / bloom unit3 の既存割当は維持）
     gl.uniform1i(get('uDepth'), 1); gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, t.depth);
     gl.uniform1i(get('uFxaa'), fxaaOn ? 1 : 0); gl.uniform1f(get('uFxaaStrength'), aa.strength);
@@ -474,7 +627,7 @@ void main(){
     gl.uniform1i(get('uOutline'), ou.enabled ? 1 : 0); gl.uniform1f(get('uEdge'), ou.threshold || .12); gl.uniform3fv(get('uOutlineColor'), ou.color || [0, 0, 0]);
     for (const [n, v, type] of bindings) { const loc = get(n); if (type === 'float') gl.uniform1f(loc, v); else gl['uniform' + type.slice(-1) + 'fv'](loc, v); }
     gl.drawArrays(gl.TRIANGLES, 0, 3);
-    gl.bindTexture(gl.TEXTURE_2D, null); gl.activeTexture(gl.TEXTURE6); gl.bindTexture(gl.TEXTURE_2D, null); gl.activeTexture(gl.TEXTURE3); gl.bindTexture(gl.TEXTURE_2D, null); gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, null); gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, null);
+    gl.bindTexture(gl.TEXTURE_2D, null); gl.activeTexture(gl.TEXTURE6); gl.bindTexture(gl.TEXTURE_2D, null); gl.activeTexture(gl.TEXTURE4); gl.bindTexture(gl.TEXTURE_2D, null); gl.activeTexture(gl.TEXTURE3); gl.bindTexture(gl.TEXTURE_2D, null); gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_2D, null); gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, null); gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, null);
     gl.bindVertexArray(null); gl.depthMask(true); gl.enable(gl.DEPTH_TEST);
     this._st.prog = null; this._st.vao = null; this._st.depthTest = true; this._st.depthWrite = true; this._invalidateTexState();
     this.stats.drawCalls++; this.stats.triangles++;
@@ -729,6 +882,7 @@ void main(){
     if (st.depthTest !== dt) { dt ? gl.enable(gl.DEPTH_TEST) : gl.disable(gl.DEPTH_TEST); st.depthTest = dt; }
     if (st.depthWrite !== dw) { gl.depthMask(dw); st.depthWrite = dw; }
     if (st.blend !== bl) { bl ? gl.enable(gl.BLEND) : gl.disable(gl.BLEND); st.blend = bl; }
+    if (this._ssrActive) gl.disablei(gl.BLEND, 1); // R5: Gバッファはブレンドしない
     if (bl) { const add = mat.blending === 'additive'; if (st.additive !== add) { add ? gl.blendFunc(gl.SRC_ALPHA, gl.ONE) : gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA); st.additive = add; } }
     if (st.cull !== cu) { cu ? gl.enable(gl.CULL_FACE) : gl.disable(gl.CULL_FACE); st.cull = cu; }
   }
@@ -742,6 +896,7 @@ void main(){
     const hasProbe = this._curProbes.length > 0;
     const lut = (this._env && this._env.brdfLut) || (hasProbe && this._curProbes[0].probe.environment.brdfLut);
     return { INSTANCED: instanced, MAP: !!(mat.map), VCOLOR: !!(mat.vertexColors && geo.colors), UNLIT: mat.unlit || geo.mode === 'lines', ALPHATEST: mat.alphaTest > 0, SHADOW_RECV: !!(shadowRecv && mesh.receiveShadow && !mat.unlit), CSM: !!(shadowRecv && mesh.receiveShadow && !mat.unlit && this._csmN > 1), MORPH: !!(geo.morph && mesh.morphRange), FADE: mesh.fade !== undefined && mesh.fade !== null && !mat.transparent, FOG: !!(this._fog && !mesh.skipFog), PBR: !!(mat.pbr && !mat.unlit), NORMALMAP: normalMap, TANGENT: !!(normalMap && geo.tangents), IBL: !!((this._env || hasProbe) && probeTarget), BRDFLUT: !!(lut && mat.pbr && !mat.unlit), PROBE: hasProbe, PBRMAPS: !!(mat.pbr && !mat.unlit && (mat.roughnessMap || mat.metallicMap || mat.aoMap || mat.emissiveMap)), SURFACE: !!(mat.surface && !mat.unlit), GERSTNER: !!(mat.surface && mat.surface.type === 'water' && !mat.unlit && (mat.surface.settings.gerstnerStrength ?? 1) > 0 && (mat.surface.settings.waveAmplitude ?? 0.08) > 0), SPOT: !!(this._nSpot && !mat.unlit && geo.mode !== 'lines'), LSHADOW: !!(this._localOn && mesh.receiveShadow && !mat.unlit && geo.mode !== 'lines'), SUNDISC: !!(mat.sunDisc && mat.sunDisc.enabled),
+      SSR_GBUFFER: !!this._ssrActive,
       LINEAR: !!this._linear,
       MAP_SRGB: !!(this._linear && mat.map && mat.map.colorSpace !== 'linear'),
       EMISSIVE_SRGB: !!(this._linear && mat.emissiveMap && mat.emissiveMap.colorSpace !== 'linear') };
@@ -836,6 +991,8 @@ void main(){
     if (p.flags.PROBE) this._setProbes(p);
     if (mat.map) { gl.uniform1i(L('u_map'), 0); this._bindTex(0, this._tex(mat.map)); }
     if (p.flags.SURFACE && mat.surface) this._setSurface(p, mat);
+    // R5: 水・ガラス・鏡は専用反射を持つため SSR マスク0。unlit も受けない。
+    if (p.flags.SSR_GBUFFER) gl.uniform2f(L('u_ssrParams'), (mat.surface || mat.unlit) ? 0 : (mat.ssr ?? 0), mat.roughness ?? 0.5);
   }
   /* R2: 反射プローブの uniform。ユニット14/15、最大2プローブ。 */
   _setProbes(p) {
@@ -1185,9 +1342,13 @@ void main(){
     const aaSettings = post && post.effects ? normalizeAntialiasSettings(post.effects.get('antialias') || {}) : null;
     const wantMsaa = !!(aaSettings && aaSettings.enabled && (aaSettings.mode === 'msaa' || aaSettings.mode === 'both'));
     this.stats.antialias = 'off'; this.stats.dof = 'off'; this.stats.motionBlur = 'off';
+    // R5: SSR は透視カメラ + ポスト経路でのみ Gバッファを書く（既定OFF互換）
+    const ssrSettings = post && post.effects ? normalizeSsrSettings(post.effects.get('ssr') || {}) : null;
+    const ssrOn = !!(ssrSettings && ssrSettings.enabled && ssrSettings.intensity > 0 && camera.fov);
+    this.stats.ssr = ssrOn ? 'on' : (ssrSettings && ssrSettings.enabled ? 'unsupported (perspective camera only)' : 'off');
     const needPost = !!(post || hdr || this._linear); // linear は出力エンコードのためポスト必須
     let postW=W,postH=H;
-    if(needPost){const scale=post?(post.resolutionScale||1):1;postW=Math.max(1,Math.round(W*scale));postH=Math.max(1,Math.round(H*scale));const t=this._ensurePostTarget(postW,postH,hdr);if(hdr&&!t.float){hdr=false;this.stats.hdrReason=this.hdrFallbackReason||'RGBA16F target unavailable';}var msaa=wantMsaa?this._ensureMsaa(postW,postH,aaSettings.samples,hdr):(hdr?this._ensureMsaa(postW,postH):null);gl.bindFramebuffer(gl.FRAMEBUFFER,msaa?msaa.fbo:t.fbo);gl.viewport(0,0,postW,postH);}
+    if(needPost){const scale=post?(post.resolutionScale||1):1;postW=Math.max(1,Math.round(W*scale));postH=Math.max(1,Math.round(H*scale));const t=this._ensurePostTarget(postW,postH,hdr,ssrOn);if(hdr&&!t.float){hdr=false;this.stats.hdrReason=this.hdrFallbackReason||'RGBA16F target unavailable';}var msaa=wantMsaa?this._ensureMsaa(postW,postH,aaSettings.samples,hdr,ssrOn):(hdr?this._ensureMsaa(postW,postH,4,true,ssrOn):null);gl.bindFramebuffer(gl.FRAMEBUFFER,msaa?msaa.fbo:t.fbo);gl.viewport(0,0,postW,postH);}
     else gl.bindFramebuffer(gl.FRAMEBUFFER,null);
     gl.viewport(0, 0, postW, postH); this._pass++;
     base.vpF = Float32Array.from(camera.viewProjection);
@@ -1206,13 +1367,16 @@ void main(){
     sortTransparent(transp, cam); // 段階3: 境界中心距離で遠い順（水・ガラスの重なり破綻を減らす）
     const drawLists = (excludeSurface) => {
       for (const o of opaque) { if (excludeSurface && o.material.surface) continue; this._renderState(o.material, false); o.type === 'Mesh' ? this._drawMesh(o, base, false) : this._drawInstanced(o, base, false); }
+      // R5: 透明物は Gバッファを上書きしない（不透明の反射マスクを守る）
+      if (this._ssrActive) gl.colorMaski(1, false, false, false, false);
       for (const o of transp) { if (excludeSurface && o.material.surface) continue; this._renderState(o.material, true); o.type === 'Mesh' ? this._drawMesh(o, base, false) : this._drawInstanced(o, base, false); }
+      if (this._ssrActive) gl.colorMaski(1, true, true, true, true);
     };
     // R2: 反射プローブの捕捉（必要なプローブだけ。本パスの描画先は後で戻す）
     if (this._probes.length && !ctx.disableProbes && this._probes.some(pr => pr.shouldCapture(base.time))) {
       this._captureProbes(scene, lists, base, bg);
       this.stats.reflectionProbes = this._probes.filter(pr => pr.environment).length;
-      if (needPost) { const t = this._ensurePostTarget(postW, postH, hdr); gl.bindFramebuffer(gl.FRAMEBUFFER, msaa ? msaa.fbo : t.fbo); }
+      if (needPost) { const t = this._ensurePostTarget(postW, postH, hdr, ssrOn); gl.bindFramebuffer(gl.FRAMEBUFFER, msaa ? msaa.fbo : t.fbo); }
       else gl.bindFramebuffer(gl.FRAMEBUFFER, null);
       gl.viewport(0, 0, postW, postH); this._pass++;
       gl.clearColor(bg[0], bg[1], bg[2], 1); gl.depthMask(true); this._st.depthWrite = true;
@@ -1283,17 +1447,30 @@ void main(){
       }
       base.vpF = savedVp; base.shadowOn = savedShadow;
       // 本パスの描画先へ戻す
-      if (needPost) { const t = this._ensurePostTarget(postW, postH, hdr); gl.bindFramebuffer(gl.FRAMEBUFFER, msaa ? msaa.fbo : t.fbo); } // 段階1 HDR MSAA へ戻す（surface 補助パス後に postTarget 直描きすると MSAA 解決で上書きされる）
+      if (needPost) { const t = this._ensurePostTarget(postW, postH, hdr, ssrOn); gl.bindFramebuffer(gl.FRAMEBUFFER, msaa ? msaa.fbo : t.fbo); } // 段階1 HDR MSAA へ戻す（surface 補助パス後に postTarget 直描きすると MSAA 解決で上書きされる）
       else gl.bindFramebuffer(gl.FRAMEBUFFER, null);
       gl.viewport(0, 0, postW, postH); this._pass++;
       gl.clearColor(bg[0], bg[1], bg[2], 1); gl.depthMask(true); this._st.depthWrite = true;
       gl.enable(gl.DEPTH_TEST); this._st.depthTest = true; gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
     }
+    // R5: 本パスだけ Gバッファを書く（補助パス・プローブ捕捉では書かない）
+    this._ssrActive = ssrOn;
+    if (ssrOn) gl.clearBufferfv(gl.COLOR, 1, new Float32Array([0.5, 0.5, 1, 0]));
     drawLists(false);
+    this._ssrActive = false;
     st.msaa = needPost && msaa ? msaa.samples : 0;
-    if (needPost && msaa) { // マルチサンプルを解決（色と深度）
+    if (needPost && msaa) { // マルチサンプルを解決（色と深度。R5: Gバッファも）
       gl.bindFramebuffer(gl.READ_FRAMEBUFFER, msaa.fbo); gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, this._postTarget.fbo);
+      gl.readBuffer(gl.COLOR_ATTACHMENT0);
+      gl.drawBuffers(ssrOn ? [gl.COLOR_ATTACHMENT0, gl.NONE] : [gl.COLOR_ATTACHMENT0]);
       gl.blitFramebuffer(0, 0, postW, postH, 0, 0, postW, postH, gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT, gl.NEAREST);
+      if (ssrOn && msaa.gbuffer && this._postTarget.gbuffer) {
+        gl.readBuffer(gl.COLOR_ATTACHMENT1);
+        gl.drawBuffers([gl.NONE, gl.COLOR_ATTACHMENT1]);
+        gl.blitFramebuffer(0, 0, postW, postH, 0, 0, postW, postH, gl.COLOR_BUFFER_BIT, gl.NEAREST);
+        gl.readBuffer(gl.COLOR_ATTACHMENT0);
+        gl.drawBuffers([gl.COLOR_ATTACHMENT0, gl.COLOR_ATTACHMENT1]);
+      }
       gl.bindFramebuffer(gl.READ_FRAMEBUFFER, null); gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, null);
     }
     // 段階5: 現在の逆VP（モーションブラーのワールド復元用）
@@ -1335,8 +1512,8 @@ void main(){
       this._freeShadow(); this._freeLocal(); if (this._white) gl.deleteTexture(this._white);
       this._freePostTarget();if(this._postProgram)gl.deleteProgram(this._postProgram);if(this._postVao)gl.deleteVertexArray(this._postVao);
       for (const t of [this._sceneColorTarget, this._reflectTarget, this._reflectTargetWater, this._reflectTargetMirror, this._probeTarget]) if (t) this._freeSurfaceTarget(t);
-      for (const t of [this._bloomA, this._bloomB, this._aoA, this._aoB]) if (t) { gl.deleteFramebuffer(t.fbo); gl.deleteTexture(t.tex); }
-      if (this._brightProgram) gl.deleteProgram(this._brightProgram.p); if (this._blurProgram) gl.deleteProgram(this._blurProgram.p); if (this._aoProgram) gl.deleteProgram(this._aoProgram.p); if (this._aoBlurProgram) gl.deleteProgram(this._aoBlurProgram.p);
+      for (const t of [this._bloomA, this._bloomB, this._aoA, this._aoB, this._ssrTarget]) if (t) { gl.deleteFramebuffer(t.fbo); gl.deleteTexture(t.tex); }
+      if (this._brightProgram) gl.deleteProgram(this._brightProgram.p); if (this._blurProgram) gl.deleteProgram(this._blurProgram.p); if (this._aoProgram) gl.deleteProgram(this._aoProgram.p); if (this._aoBlurProgram) gl.deleteProgram(this._aoBlurProgram.p); if (this._ssrProgram) gl.deleteProgram(this._ssrProgram.p);
       for (const p of this.programs.values()) gl.deleteProgram(p.program);
       if (this._timer) for (const q of this._timer.pending) gl.deleteQuery(q);
     } else for (const r of this._resources) if (r._gpu) r._gpu.delete(this);

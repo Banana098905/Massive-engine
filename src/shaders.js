@@ -103,7 +103,7 @@ precision highp float;
 precision highp sampler2DShadow;
 in vec3 v_normal; in vec3 v_world; in vec2 v_uv; in vec3 v_color;
 ${f.TANGENT ? 'in vec4 v_tangent;' : ''}
-out vec4 outColor;
+${f.SSR_GBUFFER ? 'layout(location=0) out vec4 outColor;\nlayout(location=1) out vec4 outGBuffer;\nuniform vec2 u_ssrParams;\nvec2 octEncode(vec3 n){ n /= (abs(n.x) + abs(n.y) + abs(n.z) + 1e-9); if (n.z < 0.0) n.xy = (1.0 - abs(n.yx)) * sign(n.xy + vec2(1e-9)); return n.xy * 0.5 + 0.5; }' : 'out vec4 outColor;'}
 ${f.LINEAR ? SRGB_DECODE_GLSL : ''}
 uniform vec3 u_color; uniform float u_opacity; uniform vec3 u_emissive;
 uniform float u_specular; uniform float u_shininess; uniform float u_alphaTest;
@@ -542,5 +542,8 @@ ${f.PROBE ? `      for (int pi = 0; pi < 2; pi++) { if (pi >= u_probeCount) brea
     }
   }` : ''}
 ${f.FOG ? '  { float dist=length(v_world-u_cam); float linearFog=clamp((u_fogRange.y-dist)/max(0.001,u_fogRange.y-u_fogRange.x),0.0,1.0); float avgHeight=(v_world.y+u_cam.y)*0.5; float heightDensity=u_fogDensity*exp(clamp(-u_fogHeightFalloff*(avgHeight-u_fogBaseHeight),-20.0,20.0)); float expFog=exp(-heightDensity*dist); float fog=min(linearFog,expFog); outColor.rgb=mix(u_fogColor,outColor.rgb,fog); }' : ''}
+${f.SSR_GBUFFER ? `  { vec3 gn = normalize(v_normal); if (!gl_FrontFacing) gn = -gn;
+    float gr = u_ssrParams.y;${f.PBRMAPS ? ' gr *= texture(u_roughnessMap, v_uv).g;' : ''}
+    outGBuffer = vec4(octEncode(gn), clamp(gr, 0.0, 1.0), clamp(u_ssrParams.x, 0.0, 1.0)); }` : ''}
 }`;
 }
