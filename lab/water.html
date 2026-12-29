@@ -4,14 +4,17 @@
 .panel h1{font-size:15px;margin:0 0 8px}.row{display:flex;gap:8px;align-items:center;margin:6px 0}
 .row label{flex:1;color:#9fb6cc;font-size:12px}input[type=range]{flex:1.2;accent-color:#5aa6e8}
 .val{width:44px;text-align:right;font-family:ui-monospace,monospace;font-size:12px}
-a{color:#8fc3ff;font-size:12px}.note{color:#7f9ab5;font-size:11px;margin:8px 0}</style></head><body>
+a{color:#8fc3ff;font-size:12px}.note{color:#7f9ab5;font-size:11px;margin:8px 0}select{background:#12203a;color:#e8f0f8;border:1px solid #1d2b3f;border-radius:6px;padding:4px}</style></head><body>
 <canvas id="view"></canvas>
 <div class="panel"><h1>水だけ</h1>
-
+<div class="row"><label>性質</label><select id="preset"><option value="sea">海</option><option value="lake" selected>湖</option><option value="river">川</option><option value="pond">池</option></select></div>
+<div class="row"><label>波の尖り</label><input id="gerst" type="range" min="0" max="1.5" step="0.01" value="0.55"><span class="val" id="gerstV">0.55</span></div>
 <div class="row"><label>反射の強さ</label><input id="refl" type="range" min="0" max="1" step="0.01" value="0.95"><span class="val" id="reflV">0.95</span></div>
 <div class="row"><label>屈折の強さ</label><input id="refr" type="range" min="0" max="1" step="0.01" value="0.85"><span class="val" id="refrV">0.85</span></div>
-<div class="row"><label>波紋</label><button id="ripple">1つ打つ</button></div>
-<p class="note">主役はこれ1つだけ。飾りは置かない。ドラッグで回転、ホイールで寄る。</p>
+<div class="row"><label>吸収（濁り）</label><input id="absorb" type="range" min="0" max="2.5" step="0.01" value="0.7"><span class="val" id="absorbV">0.70</span></div>
+<div class="row"><label>波紋</label><button id="ripple">1つ打つ</button><label><input id="rain" type="checkbox"> 雨の波紋</label></div>
+<div class="row"><label>リニア色空間</label><input id="linear" type="checkbox"></div>
+<p class="note">主役は水1つだけ。水底は傾いた無地の面1枚（水深で色と岸泡が変わるのを見るため）。ドラッグで回転、ホイールで寄る。</p>
 <a href="../index.html">実験場トップへ戻る</a></div>
 <script type="module">
 import * as ME from '../src/index.js';
@@ -23,21 +26,29 @@ sky.setSunDirection(0.15, 0.32, -0.93);
 sky.setSunDisc({ enabled: true, sizeDeg: 2.2, glow: 1.2, intensity: 5 });
 scene.add(new ME.AmbientLight(0xdfeaf5, 0.55));
 scene.add(new ME.DirectionalLight(0xffd9a0, 1.7, { direction: [-0.15,-0.32,0.93], castShadow: true }));
-const floor = new ME.Mesh(ME.Geometry.box(60,0.4,60), new ME.Material({ color:'#8a9a8f', roughness:0.95 }));
-floor.setPosition(0,-0.2,0); floor.receiveShadow = true; scene.add(floor);
+// 水底: 手前が浅く奥が深い傾斜面1枚だけ
+const floor = new ME.Mesh(ME.Geometry.box(60,0.4,60), new ME.Material({ color:'#9aa88f', roughness:0.95 }));
+floor.setPosition(0,-2.6,-6); floor.setRotationEuler(-0.09,0,0); floor.receiveShadow = true; scene.add(floor);
 engine.postProcessing.setEffect('toneMapping', { enabled:true, mode:'aces', exposure:1.12 });
 const $ = id => document.getElementById(id);
 
-// 水だけ。水底は無地の床1枚（屈折でゆがむのを見るため）
-const water = new ME.RealisticWater(scene, { size: 40, height: 0.02, opacity: 0.88, waveAmplitude: 0.04, waveFrequency: 0.7, waveLength: 7, segments: 96,
-  water: { reflectionStrength: 0.95, reflectionResolution: 1024, refractionStrength: 0.85, depthDistance: 7,
-    foamWidth: 1.6, foamStrength: 0.9, causticsStrength: 0.5, sunGlitter: 1.2,
-    skyColor: '#e8b98a', deepColor: '#0a4a63', shallowColor: '#7fd4e8' } });
+// 水だけ（湖プリセット。Gerstner波＋シーンデプス水深＋吸収）
+const water = new ME.RealisticWater(scene, { size: 40, height: 0.02, opacity: 0.88, segments: 128,
+  water: { preset: 'lake', reflectionStrength: 0.95, reflectionResolution: 1024, refractionStrength: 0.85,
+    foamStrength: 0.9, causticsStrength: 0.5, sunGlitter: 1.2, skyColor: '#e8b98a' } });
 engine.camera.setPosition(0, 3.2, 17); engine.camera.lookAt(0, 0, -12);
+$('preset').onchange = e => { water.setPreset(e.target.value); water.setSettings({ reflectionStrength: +$('refl').value, refractionStrength: +$('refr').value, skyColor: '#e8b98a' }); $('gerst').value = water.settings.gerstnerStrength; $('gerstV').textContent = (+water.settings.gerstnerStrength).toFixed(2); $('absorb').value = water.settings.absorption; $('absorbV').textContent = (+water.settings.absorption).toFixed(2); };
+$('gerst').oninput = e => { water.setSettings({ gerstnerStrength: +e.target.value }); $('gerstV').textContent = (+e.target.value).toFixed(2); };
 $('refl').oninput = e => { water.setSettings({ reflectionStrength: +e.target.value }); $('reflV').textContent = e.target.value; };
 $('refr').oninput = e => { water.setSettings({ refractionStrength: +e.target.value }); $('refrV').textContent = e.target.value; };
+$('absorb').oninput = e => { water.setSettings({ absorption: +e.target.value }); $('absorbV').textContent = (+e.target.value).toFixed(2); };
 $('ripple').onclick = () => water.addRipple(0, -2);
-engine.addUpdate(dt => { sky.update(engine.camera); water.update(dt); });
+$('linear').onchange = e => engine.setColorSpace(e.target.checked ? 'linear' : 'legacy');
+let rainTimer = 0, rainSeed = 1;
+engine.addUpdate(dt => {
+  sky.update(engine.camera); water.update(dt);
+  if ($('rain').checked) { rainTimer -= dt; if (rainTimer <= 0) { rainTimer = 0.22; water.addRainRipples(3, 9, rainSeed++); } }
+});
 engine.start();
 
 </script></body></html>

@@ -1,6 +1,6 @@
 # 状態・納品メモ（PHASE E 形式、段階ごとに更新）
 
-最終更新: 2026-12-29（R3実装直後、実験場push前）
+最終更新: 2026-12-29（R4実装直後、実験場push前）
 
 ## 実装済み（今回 R3）
 
@@ -20,6 +20,30 @@
   鏡シェーダ内の固定色定数は未変換（R4）。プローブ捕捉・平面反射・
   屈折の補助ターゲットは RGBA8（リニア格納、1.0超えと暗部階調が潰れる）。
   WebGPU バックエンドは未対応。
+
+## 実装済み（今回 R4）
+
+- Gerstner波4波: 頂点シェーダで変位＋解析法線＋crest（波頭の尖り）。
+  `gerstnerWaves()` / `gerstnerSample()` が CPU と同式で、
+  `RealisticWater.heightAt()` も同じ波で答える。位相速度は深水波の
+  分散関係。`gerstnerStrength=0` で従来の法線波のみに戻る。
+- シーンデプス水深: 屈折補助ターゲットに深度テクスチャを保持し、
+  逆VPで水底を復元して水深色・岸泡・吸収・コースティクス減衰を
+  実測水深で決める。取れない場合は岸距離プロキシへ戻り
+  `stats.waterDepth='proxy'` で公開。深度配線は R5 SSR と共通。
+- 屈折・反射の補助ターゲットを RGBA16F（HDR）化。拡張が無ければ
+  RGBA8 へ落ち `stats.surfaceHdr='unsupported'`。プローブ捕捉は
+  LDR のまま（PARTIAL）。
+- Beer-Lambert 吸収（`waterTransmittance`、赤から消える）と clarity。
+  屈折先が前景の画素は未ずれへ戻してハロー防止。
+- 海/湖/川/池プリセット（`WATER_PRESETS` / `setPreset()`）。
+  serialize は version 3（v1/v2 も読める）。
+- 表面シェーダの固定色定数を linear 時に変換（`surfCol()`、R3の残り）。
+- 実験ページ: `lab/water.html`（水だけ。傾斜した水底1枚、性質切替、
+  波の尖り・吸収・雨の波紋・リニア切替）。
+- 制限（PARTIAL）: 屈折は画面空間のみ。コースティクスは代替模様
+  （EXPERIMENTAL）。反射は水1平面。水中フォグ・光芒は R8。
+  heightAt は水平変位のため近似。
 
 ## 実装済み（R2）
 
@@ -54,7 +78,11 @@
 
 ## 検証
 
-- `npm test` 全件: **676 pass / 1 skip / 0 fail**（677件、R2時点671+新規5）。
+- `npm test` 全件: **685 pass / 1 skip / 0 fail**（686件、R3時点676+新規9）。
+  新規 `tests/unit/water-r4.test.js` 9件: プリセットの性質差、設定
+  クランプ、Gerstner波の分散・振幅予算、サンプルの法線・crest、
+  吸収の波長順、岸泡の単調性、heightAt/serialize v3、シェーダ構造、
+  レンダラ配線。
   新規 `tests/unit/color-space.test.js` 5件: 変換の既知値・境界・往復、
   正規化（既定legacy・不明値はRangeError）、Material/Texture色空間と
   金属プリセットF0、シェーダ構造（LINEAR時のみデコード）、公開API。
@@ -71,7 +99,6 @@
 
 ## 未実装（次段階）
 
-R4水の本物化（Gerstner・深度水深）/
 R5 SSR / R6 PCSS / R7 TAA / R8ボリュメトリクス本物化 / R9 GI近似拡張 /
 R10物理大気 / R11材質プリセット / R12品質・性能。詳細は `phase-b-design.md`。
 
@@ -91,6 +118,9 @@ R10物理大気 / R11材質プリセット / R12品質・性能。詳細は `pha
 ## 動作確認方法（本人用、個別の枠）
 
 push後:
+- 水だけ: https://banana098905.github.io/Massive-engine/lab/water.html
+  海/湖/川/池を切り替えて波の尖りと色の違い、傾斜した水底で
+  浅い所の色と岸泡、吸収スライダーで水底の赤が消えるか、雨の波紋。
 - 色だけ: https://banana098905.github.io/Massive-engine/lab/color.html
   legacy と linear を切り替えて、灰色の中間調が締まるか、赤・青が
   濁らないか、明るい所の色が残るか。露出を上げても白飛びの仕方が
@@ -102,11 +132,15 @@ push後:
   粗さスライダーを上げたとき、太陽の映り込みが「点のまま薄くなる」
   のではなく「広がってぼやける」か。クリアコートを上げたとき、
   下の金属の上に鋭い艶が乗るか。解析環境OFFとの比較。
-- 水だけ / ガラスだけ / 鏡だけ / 雨だけ / 光だけ: lab/ 配下の各ページ
+- ガラスだけ / 鏡だけ / 雨だけ / 光だけ: lab/ 配下の各ページ
   （今回は変更なし。後退していないかの確認用）。
 
 ## 変更ファイル（今回）
 
+R4: src/water.js, src/shaders.js, src/renderer.js, src/index.js,
+lab/water.html, index.html, tests/unit/water-r4.test.js（新規）,
+tests/unit/water-glass-mirror.test.js（版期待値）,
+docs/rendering-next/（status/phase-b/reference-gap 更新）
 R3: src/color-space.js（新規）, src/engine.js, src/renderer.js,
 src/shaders.js, src/material.js, src/texture.js, src/index.js,
 lab/color.html（新規）, lab/metal.html, index.html,

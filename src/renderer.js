@@ -6,6 +6,7 @@ import { sortTransparent, reflectionMatrix, reflectionPlaneForMesh, obliqueClipP
 import { parseColor } from './util.js';
 import { EnvironmentMap, deriveAnalyticEnvironment, analyticEnvironmentKey } from './ibl.js';
 import { selectReflectionProbes } from './reflection-probe.js';
+import { gerstnerWaves } from './water.js';
 import { normalizeColorSpace, srgbToLinearRGB, SRGB_ENCODE_GLSL } from './color-space.js';
 import { normalizeAntialiasSettings, normalizeDepthOfFieldSettings, normalizeMotionBlurSettings, normalizeVignetteSettings, normalizeColorGradeSettings, normalizeBloomFinishSettings, resolveColorGrade } from './camera-finish.js';
 
@@ -740,7 +741,7 @@ void main(){
       : [];
     const hasProbe = this._curProbes.length > 0;
     const lut = (this._env && this._env.brdfLut) || (hasProbe && this._curProbes[0].probe.environment.brdfLut);
-    return { INSTANCED: instanced, MAP: !!(mat.map), VCOLOR: !!(mat.vertexColors && geo.colors), UNLIT: mat.unlit || geo.mode === 'lines', ALPHATEST: mat.alphaTest > 0, SHADOW_RECV: !!(shadowRecv && mesh.receiveShadow && !mat.unlit), CSM: !!(shadowRecv && mesh.receiveShadow && !mat.unlit && this._csmN > 1), MORPH: !!(geo.morph && mesh.morphRange), FADE: mesh.fade !== undefined && mesh.fade !== null && !mat.transparent, FOG: !!(this._fog && !mesh.skipFog), PBR: !!(mat.pbr && !mat.unlit), NORMALMAP: normalMap, TANGENT: !!(normalMap && geo.tangents), IBL: !!((this._env || hasProbe) && probeTarget), BRDFLUT: !!(lut && mat.pbr && !mat.unlit), PROBE: hasProbe, PBRMAPS: !!(mat.pbr && !mat.unlit && (mat.roughnessMap || mat.metallicMap || mat.aoMap || mat.emissiveMap)), SURFACE: !!(mat.surface && !mat.unlit), SPOT: !!(this._nSpot && !mat.unlit && geo.mode !== 'lines'), LSHADOW: !!(this._localOn && mesh.receiveShadow && !mat.unlit && geo.mode !== 'lines'), SUNDISC: !!(mat.sunDisc && mat.sunDisc.enabled),
+    return { INSTANCED: instanced, MAP: !!(mat.map), VCOLOR: !!(mat.vertexColors && geo.colors), UNLIT: mat.unlit || geo.mode === 'lines', ALPHATEST: mat.alphaTest > 0, SHADOW_RECV: !!(shadowRecv && mesh.receiveShadow && !mat.unlit), CSM: !!(shadowRecv && mesh.receiveShadow && !mat.unlit && this._csmN > 1), MORPH: !!(geo.morph && mesh.morphRange), FADE: mesh.fade !== undefined && mesh.fade !== null && !mat.transparent, FOG: !!(this._fog && !mesh.skipFog), PBR: !!(mat.pbr && !mat.unlit), NORMALMAP: normalMap, TANGENT: !!(normalMap && geo.tangents), IBL: !!((this._env || hasProbe) && probeTarget), BRDFLUT: !!(lut && mat.pbr && !mat.unlit), PROBE: hasProbe, PBRMAPS: !!(mat.pbr && !mat.unlit && (mat.roughnessMap || mat.metallicMap || mat.aoMap || mat.emissiveMap)), SURFACE: !!(mat.surface && !mat.unlit), GERSTNER: !!(mat.surface && mat.surface.type === 'water' && !mat.unlit && (mat.surface.settings.gerstnerStrength ?? 1) > 0 && (mat.surface.settings.waveAmplitude ?? 0.08) > 0), SPOT: !!(this._nSpot && !mat.unlit && geo.mode !== 'lines'), LSHADOW: !!(this._localOn && mesh.receiveShadow && !mat.unlit && geo.mode !== 'lines'), SUNDISC: !!(mat.sunDisc && mat.sunDisc.enabled),
       LINEAR: !!this._linear,
       MAP_SRGB: !!(this._linear && mat.map && mat.map.colorSpace !== 'linear'),
       EMISSIVE_SRGB: !!(this._linear && mat.emissiveMap && mat.emissiveMap.colorSpace !== 'linear') };
@@ -929,6 +930,11 @@ void main(){
     gl.uniform2f(L('u_screenSize'), this._surfaceW || this.canvas.width, this._surfaceH || this.canvas.height);
     gl.uniform1i(L('u_sceneColor'), 6); gl.uniform1i(L('u_reflectTex'), 7);
     gl.uniform1i(L('u_hasSceneColor'), this._sceneColorTex ? 1 : 0);
+    // R4: シーンデプスは unit3（メイン描画では未使用。ポストパスの割当とは別）
+    gl.uniform1i(L('u_sceneDepth'), 3);
+    gl.uniform1i(L('u_hasSceneDepth'), this._sceneDepthTex ? 1 : 0);
+    if (this._sceneDepthTex) { gl.activeTexture(gl.TEXTURE3); gl.bindTexture(gl.TEXTURE_2D, this._sceneDepthTex); }
+    gl.uniformMatrix4fv(L('u_invViewProj'), false, Float32Array.from(this._invViewProjection));
     const reflTex = type === 3 ? (this._reflectTexMirror || this._reflectTex) : type === 1 ? (this._reflectTexWater || this._reflectTex) : this._reflectTex;
     gl.uniform1i(L('u_hasReflect'), reflTex ? 1 : 0);
     if (this._sceneColorTex) { gl.activeTexture(gl.TEXTURE6); gl.bindTexture(gl.TEXTURE_2D, this._sceneColorTex); }
@@ -941,40 +947,83 @@ void main(){
       gl.uniform3fv(L('u_surfColor'), col(st.deepColor, '#0b4a63'));
       gl.uniform3fv(L('u_surfColor2'), col(st.skyColor, '#bfe3f2'));
       gl.uniform3fv(L('u_waterShallow'), col(st.shallowColor, '#7fd4e8'));
+      gl.uniform4f(L('u_surfD'), st.absorption ?? 0.7, st.clarity ?? 0.8, st.shoreFoamDepth ?? 0.4, this._sceneDepthTex ? 1 : 0);
+      gl.uniform4f(L('u_surfE'), st.gerstnerStrength ?? 1, st.steepness ?? 0.7, st.waveLength ?? 12, st.waveAmplitude ?? 0.08);
+      if (p.flags.GERSTNER) {
+        const waves = gerstnerWaves(st);
+        const g1 = new Float32Array(16), g2 = new Float32Array(16);
+        waves.forEach((w, i) => { g1.set([w.dir[0], w.dir[1], w.wavelength, w.amplitude], i * 4); g2.set([w.steepness, w.speed, 0, 0], i * 4); });
+        gl.uniform4fv(L('u_gerstner[0]'), g1);
+        gl.uniform4fv(L('u_gerstnerParam[0]'), g2);
+      }
       const rip = surf.ripples && surf.ripples.length === 32 ? surf.ripples : new Float32Array(32);
       gl.uniform4fv(L('u_ripples[0]'), rip);
     } else if (type === 2) {
       gl.uniform4f(L('u_surfA'), st.ior ?? 1.5, st.thickness ?? 0.08, st.frost ?? 0, st.droplet ?? 0);
       gl.uniform4f(L('u_surfB'), st.reflectionStrength ?? 0.55, st.refractionStrength ?? 0.8, st.tintStrength ?? 0.35, 0);
-      gl.uniform4f(L('u_surfC'), 0, 0, 0, 0);
+      gl.uniform4f(L('u_surfC'), 0, 0, 0, 0); gl.uniform4f(L('u_surfD'), 0, 0, 0, 0); gl.uniform4f(L('u_surfE'), 0, 0, 0, 0);
       gl.uniform3fv(L('u_surfColor'), col(st.tintColor, '#cfeef5'));
       gl.uniform3fv(L('u_surfColor2'), this._lin([0.75, 0.88, 0.95])); gl.uniform3fv(L('u_waterShallow'), this._lin([0.5, 0.83, 0.91]));
       gl.uniform4fv(L('u_ripples[0]'), new Float32Array(32));
     } else if (type === 3) {
       gl.uniform4f(L('u_surfA'), st.strength ?? 1, 0, 0, 0);
-      gl.uniform4f(L('u_surfB'), 0, 0, 0, 0); gl.uniform4f(L('u_surfC'), 0, 0, 0, 0);
+      gl.uniform4f(L('u_surfB'), 0, 0, 0, 0); gl.uniform4f(L('u_surfC'), 0, 0, 0, 0); gl.uniform4f(L('u_surfD'), 0, 0, 0, 0); gl.uniform4f(L('u_surfE'), 0, 0, 0, 0);
       gl.uniform3fv(L('u_surfColor'), col(st.tintColor, '#ffffff'));
       gl.uniform3fv(L('u_surfColor2'), this._lin([0.7, 0.82, 0.9])); gl.uniform3fv(L('u_waterShallow'), this._lin([0.5, 0.83, 0.91]));
       gl.uniform4fv(L('u_ripples[0]'), new Float32Array(32));
     }
   }
-  _ensureSurfaceTarget(key, w, h) {
+  /**
+   * 水・ガラス・鏡・プローブの補助描画先。
+   * R4: hdr=true で RGBA16F（屈折・反射の明点が潰れない。拡張が無ければ
+   * RGBA8 へ落ち、stats.surfaceHdr='unsupported' で公開する。偽装しない）。
+   * depthTexture=true で深度をテクスチャとして保持し、水深計算に使う。
+   * プローブ捕捉は readPixels(UNSIGNED_BYTE) のため LDR のまま。
+   */
+  _ensureSurfaceTarget(key, w, h, { hdr = false, depthTexture = false } = {}) {
     const gl = this.gl; let t = this[key];
-    if (t && t.w === w && t.h === h) return t;
-    if (t) { gl.deleteFramebuffer(t.fbo); gl.deleteTexture(t.tex); gl.deleteRenderbuffer(t.depth); }
-    const tex = gl.createTexture(); gl.activeTexture(gl.TEXTURE6); gl.bindTexture(gl.TEXTURE_2D, tex);
-    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, w, h, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-    const depth = gl.createRenderbuffer(); gl.bindRenderbuffer(gl.RENDERBUFFER, depth);
-    gl.renderbufferStorage(gl.RENDERBUFFER, gl.DEPTH_COMPONENT24, w, h);
-    const fbo = gl.createFramebuffer(); gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
-    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0);
-    gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.RENDERBUFFER, depth);
-    const ok = gl.checkFramebufferStatus(gl.FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE;
-    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-    if (!ok) { gl.deleteFramebuffer(fbo); gl.deleteTexture(tex); gl.deleteRenderbuffer(depth); return null; }
-    return (this[key] = { fbo, tex, depth, w, h });
+    const wantFloat = !!(hdr && this.hdrSupported);
+    if (t && t.w === w && t.h === h && t.float === wantFloat && t.depthTexture === depthTexture) return t;
+    if (t) this._freeSurfaceTarget(t);
+    const make = (isFloat) => {
+      const tex = gl.createTexture(); gl.activeTexture(gl.TEXTURE6); gl.bindTexture(gl.TEXTURE_2D, tex);
+      if (isFloat) gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA16F, w, h, 0, gl.RGBA, gl.HALF_FLOAT, null);
+      else gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, w, h, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+      let depth, depthTex = null;
+      if (depthTexture) {
+        depthTex = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, depthTex);
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.DEPTH_COMPONENT24, w, h, 0, gl.DEPTH_COMPONENT, gl.UNSIGNED_INT, null);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+        depth = depthTex;
+      } else {
+        depth = gl.createRenderbuffer(); gl.bindRenderbuffer(gl.RENDERBUFFER, depth);
+        gl.renderbufferStorage(gl.RENDERBUFFER, gl.DEPTH_COMPONENT24, w, h);
+      }
+      const fbo = gl.createFramebuffer(); gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
+      gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0);
+      if (depthTexture) gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.TEXTURE_2D, depthTex, 0);
+      else gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.RENDERBUFFER, depth);
+      const ok = gl.checkFramebufferStatus(gl.FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE;
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.bindTexture(gl.TEXTURE_2D, null);
+      if (!ok) { gl.deleteFramebuffer(fbo); gl.deleteTexture(tex); if (depthTex) gl.deleteTexture(depthTex); else gl.deleteRenderbuffer(depth); return null; }
+      return { fbo, tex, depth, depthTex, w, h, float: isFloat, depthTexture };
+    };
+    let nt = make(wantFloat);
+    if (!nt && wantFloat) {
+      this.hdrSupported = false;
+      if (!this.hdrFallbackReason) this.hdrFallbackReason = 'RGBA16F surface target is not renderable (no EXT_color_buffer_float / half_float)';
+      nt = make(false);
+    }
+    if (!nt) return null;
+    return (this[key] = nt);
+  }
+  _freeSurfaceTarget(t) {
+    const gl = this.gl;
+    gl.deleteFramebuffer(t.fbo); gl.deleteTexture(t.tex);
+    if (t.depthTex) gl.deleteTexture(t.depthTex); else gl.deleteRenderbuffer(t.depth);
   }
   _drawMesh(mesh, ctx, depth) {
     const gl = this.gl, geo = mesh.geometry, mat = mesh.material, g = this._geo(geo);
@@ -1171,11 +1220,14 @@ void main(){
     }
     // 段階3: 水・ガラス・鏡があるフレームだけ追加パス（無いシーンは従来どおり1パス）
     const surfaceMeshes = [...opaque, ...transp].filter(o => o.material.surface);
-    this._sceneColorTex = null; this._reflectTex = null; this._reflectTexWater = null; this._reflectTexMirror = null; this._surfaceTime = base.time; this._surfaceW = postW; this._surfaceH = postH;
+    this._sceneColorTex = null; this._sceneDepthTex = null; this._reflectTex = null; this._reflectTexWater = null; this._reflectTexMirror = null; this._surfaceTime = base.time; this._surfaceW = postW; this._surfaceH = postH;
     this.stats.surfacePasses = 0;
     if (surfaceMeshes.length && !ctx.disableSurfaces) {
       const savedVp = base.vpF, savedShadow = base.shadowOn;
       const needRefraction = surfaceMeshes.some(o => (o.material.surface.type === 'water' && (o.material.surface.settings.refractionStrength ?? 0.55) > 0) || (o.material.surface.type === 'glass' && (o.material.surface.settings.refractionStrength ?? 0.8) > 0));
+      // R4: 水があるフレームは屈折が無くてもシーンデプスが要る（水深・岸泡）
+      const needSceneAux = needRefraction || surfaceMeshes.some(o => o.material.surface.type === 'water');
+      if (!mat4.invert(this._invViewProjection, camera.viewProjection)) mat4.identity(this._invViewProjection);
       const reflMeshes = [];
       const mirrorMesh = surfaceMeshes.find(o => o.material.surface.type === 'mirror' && (o.material.surface.settings.strength ?? 1) > 0);
       const waterMesh = surfaceMeshes.find(o => o.material.surface.type === 'water' && (o.material.surface.settings.reflectionStrength ?? 0.85) > 0 && (o.material.surface.settings.reflectionResolution ?? 512) > 0);
@@ -1193,7 +1245,9 @@ void main(){
         if (flip) gl.frontFace(gl.CCW);
         this.stats.surfacePasses++;
       };
-      if (needRefraction) { const t = this._ensureSurfaceTarget('_sceneColorTarget', sw, sh2); if (t) { renderAux(t, savedVp, false); this._sceneColorTex = t.tex; } }
+      this.stats.surfaceHdr = this.hdrSupported ? 'on' : 'unsupported';
+      if (needSceneAux) { const t = this._ensureSurfaceTarget('_sceneColorTarget', sw, sh2, { hdr: true, depthTexture: true }); if (t) { renderAux(t, savedVp, false); this._sceneColorTex = t.tex; this._sceneDepthTex = t.depthTex; } }
+      this.stats.waterDepth = this._sceneDepthTex ? 'scene-depth' : 'proxy';
       for (const [targetKey, texKey, reflMesh] of reflMeshes) {
         // 平面判定: geometry 寸法×基底長（transparent.js）。基底長だけだと
         // スケール (1,1,1) の板で X 軸を法線と誤判定する。
@@ -1224,7 +1278,7 @@ void main(){
           }
         }
         const rvp = new Float64Array(16); mat4.multiply(rvp, clipProj, rv);
-        const t = this._ensureSurfaceTarget(targetKey, sw, sh2);
+        const t = this._ensureSurfaceTarget(targetKey, sw, sh2, { hdr: true });
         if (t) { renderAux(t, Float32Array.from(rvp), true); this[texKey] = t.tex; this._reflectTex = t.tex; }
       }
       base.vpF = savedVp; base.shadowOn = savedShadow;
@@ -1280,7 +1334,7 @@ void main(){
       for (const r of Array.from(this._resources)) { if (r.positions) this._freeGeometry(r); else if (r.wrapS) this._freeTexture(r); else this._freeInstanced(r); }
       this._freeShadow(); this._freeLocal(); if (this._white) gl.deleteTexture(this._white);
       this._freePostTarget();if(this._postProgram)gl.deleteProgram(this._postProgram);if(this._postVao)gl.deleteVertexArray(this._postVao);
-      for (const t of [this._sceneColorTarget, this._reflectTarget, this._reflectTargetWater, this._reflectTargetMirror, this._probeTarget]) if (t) { gl.deleteFramebuffer(t.fbo); gl.deleteTexture(t.tex); gl.deleteRenderbuffer(t.depth); }
+      for (const t of [this._sceneColorTarget, this._reflectTarget, this._reflectTargetWater, this._reflectTargetMirror, this._probeTarget]) if (t) this._freeSurfaceTarget(t);
       for (const t of [this._bloomA, this._bloomB, this._aoA, this._aoB]) if (t) { gl.deleteFramebuffer(t.fbo); gl.deleteTexture(t.tex); }
       if (this._brightProgram) gl.deleteProgram(this._brightProgram.p); if (this._blurProgram) gl.deleteProgram(this._blurProgram.p); if (this._aoProgram) gl.deleteProgram(this._aoProgram.p); if (this._aoBlurProgram) gl.deleteProgram(this._aoBlurProgram.p);
       for (const p of this.programs.values()) gl.deleteProgram(p.program);

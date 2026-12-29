@@ -38,11 +38,40 @@ uniform mat3 u_normalMat;
 uniform float u_time;
 uniform float u_spin;
 ${f.SHADOW_RECV && !f.CSM ? 'uniform mat4 u_shadowMat; uniform float u_normalBias; out vec4 v_shadow;' : ''}
-${f.DEPTH_ONLY ? '' : 'out vec3 v_normal; out vec3 v_world; out vec2 v_uv; out vec3 v_color;' + (f.TANGENT ? ' out vec4 v_tangent;' : '')}
+${f.DEPTH_ONLY ? '' : 'out vec3 v_normal; out vec3 v_world; out vec2 v_uv; out vec3 v_color;' + (f.TANGENT ? ' out vec4 v_tangent;' : '') + (f.GERSTNER ? ' out float v_crest;' : '')}
+${f.GERSTNER ? `uniform vec4 u_gerstner[4]; uniform vec4 u_gerstnerParam[4];
+/* Gerstner波: u_gerstner[i]=(dirX,dirZ,wavelength,amplitude)
+   u_gerstnerParam[i]=(steepness,speed,0,0)。CPU gerstnerSample と同式。 */` : ''}
 void main(){
   vec3 lp = a_position;
 ${f.MORPH ? `  { vec4 w0 = u_model * vec4(lp, 1.0); float mt = smoothstep(u_morph.x, u_morph.y, length(w0.xz - u_morphCam.xz)); lp.y += a_morph * mt; }` : ''}
   vec3 ln = a_normal;
+${f.GERSTNER ? `  float crestG = 0.0;
+  {
+    vec3 gp = lp;
+    vec3 tanG = vec3(1.0, 0.0, 0.0);
+    vec3 binG = vec3(0.0, 0.0, 1.0);
+    for (int i = 0; i < 4; i++) {
+      vec2 dir = u_gerstner[i].xy;
+      float wavelength = max(u_gerstner[i].z, 0.05);
+      float amp = u_gerstner[i].w;
+      if (amp <= 0.0) continue;
+      float k = 6.2831853 / wavelength;
+      float q = min(u_gerstnerParam[i].x, 1.0) / (k * amp * 4.0 + 1e-9);
+      float f = k * (dot(dir, lp.xz) - u_gerstnerParam[i].y * u_time);
+      float sf = sin(f), cf = cos(f);
+      gp.xz += q * amp * dir * cf;
+      gp.y += amp * sf;
+      float wa = k * amp;
+      tanG += vec3(-dir.x * dir.x * q * wa * sf, dir.x * wa * cf, -dir.x * dir.y * q * wa * sf);
+      binG += vec3(-dir.x * dir.y * q * wa * sf, dir.y * wa * cf, -dir.y * dir.y * q * wa * sf);
+    }
+    lp = gp;
+    ln = normalize(cross(binG, tanG));
+    if (ln.y < 0.0) ln = -ln;
+    float jac = tanG.x * binG.z - tanG.z * binG.x;
+    crestG = clamp((0.72 - jac) / 0.72, 0.0, 1.0);
+  }` : ''}
 ${f.INSTANCED ? `  mat4 im = mat4(a_i0, a_i1, a_i2, a_i3);
   if (u_spin != 0.0) {
     float a = u_spin * (u_time * (0.25 + fract(a_icolor.w) * 0.5) + a_icolor.w);
@@ -58,7 +87,7 @@ ${f.DEPTH_ONLY ? '' : `  v_world = wp.xyz;
   v_normal = wn;
   v_uv = a_uv;
   v_color = ${f.INSTANCED ? (f.VCOLOR ? 'a_icolor.rgb * a_color' : 'a_icolor.rgb') : (f.VCOLOR ? 'a_color' : 'vec3(1.0)')};
-${f.TANGENT ? `  v_tangent = vec4(${f.INSTANCED ? 'mat3(u_model) * (mat3(im) * a_tangent.xyz)' : 'u_normalMat * a_tangent.xyz'}, a_tangent.w);` : ''}`}
+${f.TANGENT ? `  v_tangent = vec4(${f.INSTANCED ? 'mat3(u_model) * (mat3(im) * a_tangent.xyz)' : 'u_normalMat * a_tangent.xyz'}, a_tangent.w);` : ''}${f.GERSTNER ? '  v_crest = crestG;' : ''}`}
 ${f.SHADOW_RECV && !f.CSM ? '  v_shadow = u_shadowMat * vec4(wp.xyz + normalize(wn) * u_normalBias, 1.0);' : ''}
 }`;
 }
@@ -81,7 +110,17 @@ uniform float u_specular; uniform float u_shininess; uniform float u_alphaTest;
 ${f.SURFACE ? `uniform float u_timeF; uniform int u_surfType; uniform vec4 u_surfA; uniform vec4 u_surfB; uniform vec4 u_surfC;
 uniform vec3 u_surfColor; uniform vec3 u_surfColor2; uniform vec3 u_waterShallow; uniform vec2 u_screenSize;
 uniform sampler2D u_sceneColor; uniform sampler2D u_reflectTex; uniform int u_hasSceneColor; uniform int u_hasReflect;
+uniform sampler2D u_sceneDepth; uniform int u_hasSceneDepth; uniform mat4 u_invViewProj;
+uniform vec4 u_surfD; uniform vec4 u_surfE;
 uniform vec4 u_ripples[8];
+${f.GERSTNER ? 'in float v_crest;' : ''}
+/* 固定色定数は表示色として書く。linear 時はリニアへ変換してから使う（R4）。 */
+vec3 surfCol(vec3 c){ return ${f.LINEAR ? 'meSrgbToLinear(c)' : 'c'}; }
+vec3 sceneWorldAt(vec2 uv, float depth){
+  vec4 clip = vec4(uv * 2.0 - 1.0, depth * 2.0 - 1.0, 1.0);
+  vec4 wp = u_invViewProj * clip;
+  return wp.xyz / max(wp.w, 1e-9);
+}
 float surfHash(vec2 p){ return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
 float surfNoise(vec2 p){ vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
   return mix(mix(surfHash(i), surfHash(i + vec2(1.0, 0.0)), f.x), mix(surfHash(i + vec2(0.0, 1.0)), surfHash(i + vec2(1.0, 1.0)), f.x), f.y); }
@@ -322,7 +361,7 @@ ${f.SURFACE ? `  {
       }
       float crest = clamp(length(grad) * 0.9 - 0.55, 0.0, 1.0);
       vec2 slope = grad * u_surfA.z * 0.38;
-      vec3 Nw = normalize(vec3(-slope.x, 1.0, -slope.y));
+      vec3 Nw = normalize(vec3(Nn.x - slope.x, max(Nn.y, 0.25), Nn.z - slope.y)); // Gerstner法線(Nn)+細部法線
       float cosT = max(dot(Nw, Vv), 0.0);
       float fres = surfFresnel(cosT, 0.0201);
       // 反射の混ぜ具合（waterReflectionWeight と同式）。正面〜中角度では
@@ -339,23 +378,58 @@ ${f.SURFACE ? `  {
         vec3 tex = texture(u_reflectTex, clamp(suv + Nw.xz * 0.055 * (0.4 + 0.6 * fadeDetail), 0.001, 0.999)).rgb;
         refl = mix(skyRef, tex * 0.96, 0.88);
       }
-      // 深さ色: 岸距離プロキシ（PARTIAL）。岸線はノイズで崩して直線にしない。
+      // 水深: シーンデプス（水底の世界座標）から測る。取れない場合は
+      // 岸距離プロキシへ戻る（PARTIAL）。u_surfD=(吸収,透明度,岸泡水深,深度有効)
+      // u_surfE=(Gerstner強さ,急峻さ,波長,波高)
       float shoreRaw = min(min(v_uv.x, 1.0 - v_uv.x), min(v_uv.y, 1.0 - v_uv.y)) * u_surfC.w;
       float shore = max(shoreRaw + (surfNoise(v_world.xz * 0.30 + 7.3) - 0.5) * max(u_surfB.w, 0.4) * 1.4, 0.0);
-      float depthT = 1.0 - exp(-shore / max(u_surfB.z, 0.05));
+      float waterDepth = shore;      // 垂直方向の水深(m)近似
+      float rayDepth = shore;        // 視線方向の水中距離(m)近似
+      float hasBottom = 0.0;
+      if (u_hasSceneDepth == 1 && u_surfD.w > 0.5) {
+        float sd = texture(u_sceneDepth, suv).r;
+        if (sd < 0.99999) {
+          vec3 bottom = sceneWorldAt(suv, sd);
+          waterDepth = max(v_world.y - bottom.y, 0.0);
+          rayDepth = max(length(bottom - v_world), 0.0);
+          hasBottom = 1.0;
+        } else {
+          waterDepth = u_surfB.z * 4.0; rayDepth = u_surfB.z * 4.0;
+        }
+      }
+      float depthT = 1.0 - exp(-waterDepth / max(u_surfB.z, 0.05));
       // 浅瀬色は設定 shallowColor そのもの（u_waterShallow）。
       // 空色（夕焼け）は体の色に混ぜない。
       vec3 shallow = u_waterShallow;
       vec3 body = mix(shallow, u_surfColor * 0.80, depthT);
+      // Beer-Lambert 吸収（waterTransmittance と同式）。赤から消える。
+      vec3 transmit = exp(-vec3(0.42, 0.13, 0.07) * rayDepth * u_surfD.x);
       vec3 refr = body;
       if (u_hasSceneColor == 1 && u_surfA.y > 0.001) {
-        vec3 sceneCol = texture(u_sceneColor, clamp(suv + Nw.xz * 0.07 * u_surfA.y, 0.001, 0.999)).rgb;
-        float bodyMix = clamp((0.75 - 0.45 * u_surfA.y) + 0.45 * depthT, 0.15, 0.95);
-        refr = mix(sceneCol, body, bodyMix);
-        // コースティクス代替: 稜線ノイズの干渉。浅い所だけ。
+        vec2 refrUV = clamp(suv + Nw.xz * 0.07 * u_surfA.y, 0.001, 0.999);
+        // 屈折先が水面より手前（前景）の画素なら、ずらさない画素へ戻す
+        // （前景が水に滲むハローを防ぐ）。
+        if (u_hasSceneDepth == 1 && u_surfD.w > 0.5) {
+          float rd = texture(u_sceneDepth, refrUV).r;
+          if (rd < 0.99999) {
+            vec3 rBottom = sceneWorldAt(refrUV, rd);
+            if (length(rBottom - u_cam) < viewDist - 0.05) refrUV = suv;
+          }
+        }
+        vec3 sceneCol = texture(u_sceneColor, refrUV).rgb;
+        // 水底は吸収を受けて届く。透明度(clarity)が低いほど体の色が勝つ。
+        vec3 bottomCol = sceneCol * transmit;
+        float clarityMix = clamp(u_surfD.y * (1.0 - depthT * 0.55), 0.0, 1.0);
+        refr = mix(body, bottomCol, clarityMix * clamp(u_surfA.y + 0.25, 0.0, 1.0));
+        refr = mix(refr, body, depthT * 0.45);
+        // コースティクス代替: 稜線ノイズ3層の干渉。浅い水底だけ、太陽の
+        // 強さと吸収で弱める（本物の光輸送ではない。EXPERIMENTAL）。
         float ca1 = 1.0 - abs(surfNoise(v_world.xz * 1.35 + flowDir * t * 0.22) * 2.0 - 1.0);
         float ca2 = 1.0 - abs(surfNoise(rotA * v_world.xz * 1.9 - flowPerp * t * 0.18) * 2.0 - 1.0);
-        refr += vec3(0.80, 0.95, 1.0) * pow(ca1 * ca2, 3.0) * u_surfC.y * (1.0 - depthT) * 0.55;
+        float ca3 = 1.0 - abs(surfNoise(rotB * v_world.xz * 3.1 + flowPerp * t * 0.31) * 2.0 - 1.0);
+        float caustic = pow(ca1 * ca2, 3.0) * 0.75 + pow(ca2 * ca3, 4.0) * 0.45;
+        float caDepth = hasBottom > 0.5 ? exp(-waterDepth * 0.55) : (1.0 - depthT);
+        refr += surfCol(vec3(0.80, 0.95, 1.0)) * caustic * u_surfC.y * caDepth * transmit.g * 0.55;
       }
       // 太陽を背に見る波の透け（浅瀬の散乱の近似）。
       float backlit = pow(max(dot(normalize(v_world - u_cam), sunDir), 0.0), 3.0);
@@ -366,14 +440,22 @@ ${f.SURFACE ? `  {
       float sparkle = 0.55 + 0.45 * surfNoise(v_world.xz * 5.0 + flowDir * t * 1.7);
       float glitter = (pow(rs, 720.0) * 5.0 + pow(rs, 140.0) * 0.85 + pow(rs, 18.0) * 0.10) * sparkle;
       col += sunCol * glitter * u_surfC.z;
-      // 岸泡: 帯×レース模様＋波頭の白波。
-      float foamBand = u_surfB.w > 0.001 ? pow(clamp(1.0 - shore / u_surfB.w, 0.0, 1.0), 1.6) : 0.0;
+      // 岸泡: 水深が浅い所（シーンデプス）×レース模様。深度が無い場合は
+      // 岸距離の帯へ戻る。波頭の白波は Gerstner の crest と法線の crest。
+      float foamBand;
+      if (hasBottom > 0.5) {
+        foamBand = pow(clamp(1.0 - waterDepth / max(u_surfD.z, 0.01), 0.0, 1.0), 1.6);
+      } else {
+        foamBand = u_surfB.w > 0.001 ? pow(clamp(1.0 - shore / u_surfB.w, 0.0, 1.0), 1.6) : 0.0;
+      }
       float lace = surfNoise(v_world.xz * 2.2 - flowDir * t * 0.25) * 0.6
                  + surfNoise(v_world.xz * 5.5 + flowPerp * t * 0.4) * 0.4;
       float foam = foamBand * smoothstep(0.38, 0.78, lace + foamBand * 0.45);
-      foam += crest * 0.18 * smoothstep(0.55, 0.85, lace) * fadeDetail;
+      float crestFoam = crest * 0.18;
+${f.GERSTNER ? '      crestFoam += v_crest * 0.55;' : ''}
+      foam += crestFoam * smoothstep(0.45, 0.85, lace) * fadeDetail;
       foam = clamp(foam, 0.0, 1.0) * u_surfC.x;
-      col = mix(col, vec3(0.93, 0.97, 0.99), foam * 0.9);
+      col = mix(col, surfCol(vec3(0.93, 0.97, 0.99)), foam * 0.9);
       outColor = vec4(col, clamp(alpha * (0.88 + 0.12 * fres) + foam * 0.25, 0.0, 1.0));
     } else if (u_surfType == 2) {
       // ガラス: A=(屈折率,厚み,すり,水滴) B=(反射,屈折,色濃さ,0)
@@ -410,7 +492,7 @@ ${f.SURFACE ? `  {
         float caAmt = (1.0 - u_surfA.z) * 0.35;
         refr.r = mix(refr.r, texture(u_sceneColor, clamp(buv + off * 0.25, 0.001, 0.999)).r, caAmt);
         refr.b = mix(refr.b, texture(u_sceneColor, clamp(buv - off * 0.25, 0.001, 0.999)).b, caAmt);
-        refr = mix(refr, vec3(0.90, 0.95, 0.97), u_surfA.z * 0.32);
+        refr = mix(refr, surfCol(vec3(0.90, 0.95, 0.97)), u_surfA.z * 0.32);
       }
       // Beer-Lambert 風の色吸収（glassTintFactor と同式）。厚いほど色ガラス。
       float k = u_surfB.z * min(2.4, u_surfA.y * 3.0);
@@ -419,10 +501,10 @@ ${f.SURFACE ? `  {
       // なのでガラスでは使わない（平面が違うと映り込みが嘘になる）。
       vec3 Ng = normalize(Nn + vec3(grad.x, grad.y, 0.0) * 0.55);
       vec3 R = reflect(-Vv, Ng);
-      vec3 env = mix(vec3(0.32, 0.42, 0.48), u_surfColor2 * 1.15, pow(clamp(R.y * 0.5 + 0.5, 0.0, 1.0), 1.4));
+      vec3 env = mix(surfCol(vec3(0.32, 0.42, 0.48)), u_surfColor2 * 1.15, pow(clamp(R.y * 0.5 + 0.5, 0.0, 1.0), 1.4));
       float rs = max(dot(R, sunDir), 0.0);
       env += sunCol * pow(rs, mix(340.0, 36.0, u_surfA.z)) * mix(2.2, 0.5, u_surfA.z);
-      env += vec3(1.0) * pow(rs, 8.0) * 0.10;
+      env += surfCol(vec3(1.0)) * pow(rs, 8.0) * 0.10;
 ${f.PROBE ? `      for (int pi = 0; pi < 2; pi++) { if (pi >= u_probeCount) break; float pw = probeWeight(pi); if (pw <= 0.001) continue; vec3 pEnv = probeSample(pi, probeDir(pi, R), mix(0.04, 0.65, u_surfA.z) * (u_probeParam[pi].y - 1.0)) * u_probeParam[pi].x; env = mix(env, pEnv + sunCol * pow(rs, mix(340.0, 36.0, u_surfA.z)) * mix(1.2, 0.3, u_surfA.z), pw); }
 ` : ''}
       // 反射の混ぜ具合（glassReflectionWeight と同式）。
@@ -432,7 +514,7 @@ ${f.PROBE ? `      for (int pi = 0; pi < 2; pi++) { if (pi >= u_probeCount) brea
       float edgeD = min(min(v_uv.x, 1.0 - v_uv.x), min(v_uv.y, 1.0 - v_uv.y));
       float rimT = clamp(1.0 - edgeD / 0.04, 0.0, 1.0);
       float rim = rimT * rimT;
-      col += rim * mix(u_surfColor, vec3(0.85, 0.97, 1.0), 0.55) * 0.45;
+      col += rim * mix(u_surfColor, surfCol(vec3(0.85, 0.97, 1.0)), 0.55) * 0.45;
       col += drop * (0.10 + 0.25 * pow(rs, 24.0));
       outColor = vec4(col, clamp(alpha * 0.62 + fres * 0.55 + rim * 0.42 + drop * 0.28 + u_surfA.z * 0.22, 0.06, 0.97));
     } else if (u_surfType == 3) {
@@ -440,12 +522,12 @@ ${f.PROBE ? `      for (int pi = 0; pi < 2; pi++) { if (pi >= u_probeCount) brea
       // フレネルで暗くしない。反射テクスチャが無い/暗い場合も解析環境で
       // 黒い板にならないようにする。
       vec3 R = reflect(-Vv, Nn);
-      vec3 env = mix(vec3(0.30, 0.38, 0.44), u_surfColor2 * 1.2, pow(clamp(R.y * 0.5 + 0.5, 0.0, 1.0), 1.3));
+      vec3 env = mix(surfCol(vec3(0.30, 0.38, 0.44)), u_surfColor2 * 1.2, pow(clamp(R.y * 0.5 + 0.5, 0.0, 1.0), 1.3));
       env += sunCol * pow(max(dot(R, sunDir), 0.0), 260.0) * 1.6;
       vec3 refl = env;
       if (u_hasReflect == 1) {
         vec3 tex = texture(u_reflectTex, clamp(suv, 0.001, 0.999)).rgb;
-        refl = mix(env, tex, 0.94) * 1.04 + vec3(0.012, 0.016, 0.020);
+        refl = mix(env, tex, 0.94) * 1.04 + surfCol(vec3(0.012, 0.016, 0.020));
       }
       float fres = surfFresnel(max(dot(Nn, Vv), 0.0), 0.04);
       vec3 mcol = refl * u_surfColor * (0.92 + 0.16 * fres);
@@ -454,7 +536,7 @@ ${f.PROBE ? `      for (int pi = 0; pi < 2; pi++) { if (pi >= u_probeCount) brea
       float rimT = clamp(1.0 - edgeD / 0.025, 0.0, 1.0);
       float rim = rimT * rimT;
       float innerLine = (1.0 - smoothstep(0.028, 0.045, edgeD)) * smoothstep(0.012, 0.028, edgeD);
-      mcol = mix(mcol, vec3(0.78, 0.86, 0.92), rim * 0.55);
+      mcol = mix(mcol, surfCol(vec3(0.78, 0.86, 0.92)), rim * 0.55);
       mcol *= 1.0 - innerLine * 0.18;
       outColor = vec4(mix(u_surfColor * 0.30, mcol, clamp(u_surfA.x, 0.0, 1.0)), alpha);
     }

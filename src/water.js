@@ -3,35 +3,162 @@ import { WaterSystem } from './environment.js';
 import { clamp01, clampRange, fresnelSchlick, fresnelFromIOR } from './transparent.js';
 import { parseColor } from './util.js';
 
-/** 段階3: リアル水面の設定。数値はすべて直接入力可能（SPEC の範囲でクランプ）。 */
+/**
+ * R4: 水の本物化。
+ * - Gerstner波（頂点シェーダで変位＋解析法線。CPUの gerstnerSample と同式）
+ * - シーンデプスによる水深色・岸泡（renderer が深度テクスチャを渡す。
+ *   無い場合は従来の岸距離プロキシへ戻る = PARTIAL）
+ * - Beer-Lambert 吸収（波長ごとの減衰）で水底の見え方を決める
+ * - 海/湖/川/池プリセット（性質の違いを設定値として持つ）
+ * 数値はすべて直接入力可能（範囲でクランプ）。既定は従来互換寄りで、
+ * プリセットや gerstnerStrength=0 で従来の法線波だけにも戻せる。
+ */
+export const WATER_PRESETS = Object.freeze({
+  sea: Object.freeze({
+    label: '海', gerstnerStrength: 1, steepness: 0.85, waveAmplitude: 0.16, waveLength: 14,
+    flowSpeed: 0.5, normalStrength: 1.1, normalScale: 0.8, depthDistance: 9,
+    shallowColor: '#5fc6d8', deepColor: '#073d5c', skyColor: '#bfe3f2',
+    foamWidth: 1.4, foamStrength: 0.9, causticsStrength: 0.35, sunGlitter: 1.2,
+    absorption: 0.55, clarity: 0.75, shoreFoamDepth: 0.55,
+  }),
+  lake: Object.freeze({
+    label: '湖', gerstnerStrength: 0.55, steepness: 0.45, waveAmplitude: 0.05, waveLength: 9,
+    flowSpeed: 0.22, normalStrength: 0.8, normalScale: 1.1, depthDistance: 6,
+    shallowColor: '#7fd4e8', deepColor: '#0b4a63', skyColor: '#bfe3f2',
+    foamWidth: 0.7, foamStrength: 0.55, causticsStrength: 0.5, sunGlitter: 1,
+    absorption: 0.7, clarity: 0.85, shoreFoamDepth: 0.35,
+  }),
+  river: Object.freeze({
+    label: '川', gerstnerStrength: 0.35, steepness: 0.35, waveAmplitude: 0.04, waveLength: 5,
+    flowSpeed: 1.1, normalStrength: 0.9, normalScale: 1.6, depthDistance: 2.5,
+    shallowColor: '#8fd8c8', deepColor: '#14524a', skyColor: '#cfe8dd',
+    foamWidth: 0.5, foamStrength: 0.8, causticsStrength: 0.65, sunGlitter: 0.8,
+    absorption: 0.9, clarity: 0.7, shoreFoamDepth: 0.3,
+  }),
+  pond: Object.freeze({
+    label: '池', gerstnerStrength: 0.25, steepness: 0.25, waveAmplitude: 0.02, waveLength: 4,
+    flowSpeed: 0.1, normalStrength: 0.55, normalScale: 1.4, depthDistance: 1.8,
+    shallowColor: '#9fd8b0', deepColor: '#1d4a33', skyColor: '#d8ecd8',
+    foamWidth: 0.35, foamStrength: 0.35, causticsStrength: 0.55, sunGlitter: 0.7,
+    absorption: 1.25, clarity: 0.55, shoreFoamDepth: 0.22,
+  }),
+});
+export const WATER_PRESET_NAMES = Object.freeze(Object.keys(WATER_PRESETS));
+export function waterPreset(name) {
+  const p = WATER_PRESETS[name];
+  if (!p) throw new RangeError(`unknown water preset: ${name} (sea|lake|river|pond)`);
+  return { ...p };
+}
+
 export const DEFAULT_WATER_SETTINGS = Object.freeze({
   normalStrength: 1, normalScale: 1, flowSpeed: 0.35, flowDirectionDeg: 35,
   reflectionStrength: 0.85, reflectionResolution: 512,
   refractionStrength: 0.7, depthDistance: 6,
   shallowColor: '#7fd4e8', deepColor: '#0b4a63', skyColor: '#bfe3f2',
   foamWidth: 0.6, foamStrength: 0.7, causticsStrength: 0.35,
-  rippleSize: 1.2, rippleLife: 2.2, sunGlitter: 1
+  rippleSize: 1.2, rippleLife: 2.2, sunGlitter: 1,
+  // R4 追加。gerstnerStrength=0 で従来の法線波のみ（互換の逃げ道）。
+  preset: null, gerstnerStrength: 1, steepness: 0.7,
+  waveAmplitude: 0.08, waveLength: 12,
+  absorption: 0.7, clarity: 0.8, shoreFoamDepth: 0.4,
 });
 export function normalizeWaterSettings(o = {}) {
-  const d = DEFAULT_WATER_SETTINGS, res = [0, 256, 512, 1024].includes(o.reflectionResolution) ? o.reflectionResolution : d.reflectionResolution;
+  const preset = o.preset && WATER_PRESETS[o.preset] ? o.preset : null;
+  const base = preset ? { ...DEFAULT_WATER_SETTINGS, ...WATER_PRESETS[preset] } : DEFAULT_WATER_SETTINGS;
+  const d = base, res = [0, 256, 512, 1024, 2048].includes(o.reflectionResolution) ? o.reflectionResolution : d.reflectionResolution;
+  const pick = (key) => (o[key] === undefined ? d[key] : o[key]);
   return {
-    normalStrength: clampRange(o.normalStrength, 0, 2, d.normalStrength),
-    normalScale: clampRange(o.normalScale, 0.05, 8, d.normalScale),
-    flowSpeed: clampRange(o.flowSpeed, 0, 2, d.flowSpeed),
+    preset,
+    normalStrength: clampRange(pick('normalStrength'), 0, 2, d.normalStrength),
+    normalScale: clampRange(pick('normalScale'), 0.05, 8, d.normalScale),
+    flowSpeed: clampRange(pick('flowSpeed'), 0, 2, d.flowSpeed),
     flowDirectionDeg: ((Number.isFinite(o.flowDirectionDeg) ? o.flowDirectionDeg : d.flowDirectionDeg) % 360 + 360) % 360,
-    reflectionStrength: clamp01(o.reflectionStrength === undefined ? d.reflectionStrength : o.reflectionStrength),
+    reflectionStrength: clamp01(pick('reflectionStrength')),
     reflectionResolution: res,
-    refractionStrength: clamp01(o.refractionStrength === undefined ? d.refractionStrength : o.refractionStrength),
-    depthDistance: clampRange(o.depthDistance, 0.1, 200, d.depthDistance),
+    refractionStrength: clamp01(pick('refractionStrength')),
+    depthDistance: clampRange(pick('depthDistance'), 0.1, 200, d.depthDistance),
     shallowColor: o.shallowColor || d.shallowColor, deepColor: o.deepColor || d.deepColor, skyColor: o.skyColor || d.skyColor,
-    foamWidth: clampRange(o.foamWidth, 0, 20, d.foamWidth),
-    foamStrength: clamp01(o.foamStrength === undefined ? d.foamStrength : o.foamStrength),
-    causticsStrength: clamp01(o.causticsStrength === undefined ? d.causticsStrength : o.causticsStrength),
-    rippleSize: clampRange(o.rippleSize, 0.05, 20, d.rippleSize),
-    rippleLife: clampRange(o.rippleLife, 0.1, 30, d.rippleLife),
-    sunGlitter: clampRange(o.sunGlitter, 0, 4, d.sunGlitter)
+    foamWidth: clampRange(pick('foamWidth'), 0, 20, d.foamWidth),
+    foamStrength: clamp01(pick('foamStrength')),
+    causticsStrength: clamp01(pick('causticsStrength')),
+    rippleSize: clampRange(pick('rippleSize'), 0.05, 20, d.rippleSize),
+    rippleLife: clampRange(pick('rippleLife'), 0.1, 30, d.rippleLife),
+    sunGlitter: clampRange(pick('sunGlitter'), 0, 4, d.sunGlitter),
+    gerstnerStrength: clampRange(pick('gerstnerStrength'), 0, 2, d.gerstnerStrength),
+    steepness: clampRange(pick('steepness'), 0, 1.5, d.steepness),
+    waveAmplitude: clampRange(pick('waveAmplitude'), 0, 5, d.waveAmplitude),
+    waveLength: clampRange(pick('waveLength'), 0.5, 500, d.waveLength),
+    absorption: clampRange(pick('absorption'), 0, 4, d.absorption),
+    clarity: clamp01(pick('clarity')),
+    shoreFoamDepth: clampRange(pick('shoreFoamDepth'), 0.01, 10, d.shoreFoamDepth),
   };
 }
+
+/**
+ * Gerstner波の組（4波）。方向は流れ方向を中心に散らし、波長・振幅を
+ * 幾何的に落とす。頂点シェーダ（u_gerstner）と CPU が同じ組を使う。
+ * 戻り値: [{dir:[x,z], wavelength, amplitude, steepness, speed}]
+ * speed は位相速度（深水波の分散関係 c = sqrt(g/k) に流れを足したもの）。
+ */
+export function gerstnerWaves(settings = {}) {
+  const s = normalizeWaterSettings(settings);
+  const baseAng = s.flowDirectionDeg * Math.PI / 180;
+  const spread = [0, 0.62, -0.85, 1.65];
+  const lenF = [1, 0.53, 0.29, 0.16];
+  const ampF = [1, 0.55, 0.28, 0.14];
+  const ampSum = ampF.reduce((a, b) => a + b, 0);
+  return spread.map((off, i) => {
+    const ang = baseAng + off;
+    const wavelength = Math.max(0.4, s.waveLength * lenF[i]);
+    const k = Math.PI * 2 / wavelength;
+    return {
+      dir: [Math.cos(ang), Math.sin(ang)],
+      wavelength,
+      amplitude: s.waveAmplitude * s.gerstnerStrength * ampF[i] / ampSum * 1.5,
+      steepness: s.steepness,
+      speed: Math.sqrt(9.81 / k) * (0.55 + s.flowSpeed * 0.7),
+    };
+  });
+}
+/**
+ * Gerstner波のサンプル（CPU、シェーダと同式）。
+ * 戻り値 { position:[x,y,z]（変位後）, normal:[x,y,z], crest:0..1 }
+ * crest はヤコビアンの縮み（波頭の尖り）から作る白波の目安。
+ * 注意: 水平変位があるため「変位後の x,z での高さ」は近似（PARTIAL）。
+ */
+export function gerstnerSample(x, z, time = 0, settings = {}) {
+  const waves = Array.isArray(settings) ? settings : gerstnerWaves(settings);
+  let px = x, py = 0, pz = z;
+  let tx = 1, ty = 0, tz = 0, bx = 0, by = 0, bz = 1; // 接線（x方向 / z方向）
+  const n = Math.max(1, waves.length);
+  for (const w of waves) {
+    const k = Math.PI * 2 / w.wavelength;
+    const a = w.amplitude;
+    if (a <= 0) continue;
+    const q = Math.min(1, w.steepness) / (k * a * n + 1e-9);
+    const f = k * (w.dir[0] * x + w.dir[1] * z - w.speed * time);
+    const sf = Math.sin(f), cf = Math.cos(f);
+    px += q * a * w.dir[0] * cf;
+    pz += q * a * w.dir[1] * cf;
+    py += a * sf;
+    const wa = k * a;
+    tx += -w.dir[0] * w.dir[0] * q * wa * sf;
+    ty += w.dir[0] * wa * cf;
+    tz += -w.dir[0] * w.dir[1] * q * wa * sf;
+    bx += -w.dir[0] * w.dir[1] * q * wa * sf;
+    by += w.dir[1] * wa * cf;
+    bz += -w.dir[1] * w.dir[1] * q * wa * sf;
+  }
+  // normal = normalize(cross(binormal, tangent))（上向き）
+  let nx = by * tz - bz * ty, ny = bz * tx - bx * tz, nz = bx * ty - by * tx;
+  const l = Math.hypot(nx, ny, nz) || 1;
+  nx /= l; ny /= l; nz /= l;
+  if (ny < 0) { nx = -nx; ny = -ny; nz = -nz; }
+  const jacobian = tx * bz - tz * bx;
+  const crest = clamp01((0.72 - jacobian) / 0.72);
+  return { position: [px, py, pz], normal: [nx, ny, nz], crest, jacobian };
+}
+
 /** 深さ(m)から浅い色→深い色。戻り値は [r,g,b] 0..1。 */
 export function waterDepthColor(depthM, settings = {}) {
   const s = normalizeWaterSettings(settings);
@@ -39,11 +166,27 @@ export function waterDepthColor(depthM, settings = {}) {
   const a = parseColor(s.shallowColor, [0,0,0]), b = parseColor(s.deepColor, [0,0,0]);
   return [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t];
 }
-/** 岸からの距離(m)に対する泡の強さ 0..1。 */
+/**
+ * Beer-Lambert 吸収: 水中を depthM 進んだ光の透過率 [r,g,b]。
+ * 赤が先に消え、青緑が残る（純水の吸収係数の比を基準に absorption で倍率）。
+ */
+export function waterTransmittance(depthM, settings = {}) {
+  const s = normalizeWaterSettings(settings);
+  const sigma = [0.42, 0.13, 0.07]; // 1/m（赤・緑・青の順で強い）
+  const d = Math.max(0, depthM) * s.absorption;
+  return sigma.map(v => Math.exp(-v * d));
+}
+/** 岸からの距離(m)に対する泡の強さ 0..1（プロキシ用、従来互換）。 */
 export function foamFactor(shoreDistanceM, settings = {}) {
   const s = normalizeWaterSettings(settings);
   if (s.foamWidth <= 0) return 0;
   return clamp01(1 - Math.max(0, shoreDistanceM) / s.foamWidth) * s.foamStrength;
+}
+/** 水深(m)に対する岸泡の強さ 0..1（シーンデプス用、R4）。 */
+export function shoreFoamFromDepth(depthM, settings = {}) {
+  const s = normalizeWaterSettings(settings);
+  const t = clamp01(1 - Math.max(0, depthM) / s.shoreFoamDepth);
+  return Math.pow(t, 1.6) * s.foamStrength;
 }
 /**
  * 反射と屈折（水底・深さ色）の混ぜ具合 0..1（シェーダと同式）。
@@ -111,25 +254,50 @@ export function createWaterMaterial(settings = {}, base = {}) {
   return m;
 }
 /**
- * リアル水面。既存 WaterSystem（CPU 波面）を土台に、反射・屈折・深さ色・
- * 岸泡・太陽の光の道・波紋をシェーダ側（renderer の SURFACE パス）で描く。
- * 反射は平面反射テクスチャ、屈折は画面内シーン色の歪みサンプル（PARTIAL:
- * 画面外の水底は映らない）。深さは岸距離プロキシ（PARTIAL）。
+ * リアル水面。反射は平面反射テクスチャ、屈折は画面内シーン色の歪み
+ * サンプル（PARTIAL: 画面外の水底は映らない）。R4 で Gerstner波
+ * （頂点変位）とシーンデプスによる水深・岸泡が入った。深度が取れない
+ * フレームでは岸距離プロキシへ戻る。
  */
 export class RealisticWater extends WaterSystem {
   constructor(scene, options = {}) {
     super(scene, options);
-    this.settings = normalizeWaterSettings(options.water || options);
+    const waterOpts = { ...(options.water || options) };
+    // WaterSystem 側の波パラメータが明示されていれば水設定へも反映する
+    if (options.waveAmplitude !== undefined && waterOpts.waveAmplitude === undefined) waterOpts.waveAmplitude = options.waveAmplitude;
+    if (options.waveLength !== undefined && waterOpts.waveLength === undefined) waterOpts.waveLength = options.waveLength;
+    this.settings = normalizeWaterSettings(waterOpts);
     this.rippleField = new RippleField();
     this.reflection = this.settings.reflectionStrength > 0 && this.settings.reflectionResolution > 0;
     this.refraction = this.settings.refractionStrength > 0;
     this.mesh.material = createWaterMaterial(this.settings, { opacity: options.opacity === undefined ? 0.82 : options.opacity });
     this.mesh.material.surface.size = this.size;
     this.mesh.renderOrder = 10;
-    // 反射平面判定は reflectionPlaneForMesh（geometry 寸法×基底長）なので
-    // Y スケールの細工は不要。波高は設定どおり（旧 0.8 倍から戻る）。
+    this._flattenGeometry();
   }
-  setSettings(patch = {}) { this.settings = normalizeWaterSettings({ ...this.settings, ...patch }); this.mesh.material.surface.settings = this.settings; this.reflection = this.settings.reflectionStrength > 0 && this.settings.reflectionResolution > 0; this.refraction = this.settings.refractionStrength > 0; return this; }
+  /** CPU 側の正弦波変位を消す（変位は頂点シェーダの Gerstner が行う）。 */
+  _flattenGeometry() {
+    const g = this.mesh.geometry, p = g.positions, n = g.normals;
+    for (let i = 0; i < p.length; i += 3) { p[i + 1] = 0; n[i] = 0; n[i + 1] = 1; n[i + 2] = 0; }
+    g.needsUpdate({ bounds: false });
+  }
+  _updateGeometry() {
+    // WaterSystem コンストラクタからも呼ばれる。その時点では settings が
+    // 無いので従来の CPU 波でよい（直後に _flattenGeometry で平らに戻す）。
+    if (!this.settings) return super._updateGeometry();
+  }
+  setSettings(patch = {}) {
+    this.settings = normalizeWaterSettings({ ...this.settings, ...patch });
+    this.mesh.material.surface.settings = this.settings;
+    this.reflection = this.settings.reflectionStrength > 0 && this.settings.reflectionResolution > 0;
+    this.refraction = this.settings.refractionStrength > 0;
+    return this;
+  }
+  /** プリセット適用（海/湖/川/池）。個別設定はその後の setSettings で上書きできる。 */
+  setPreset(name) {
+    const p = waterPreset(name);
+    return this.setSettings({ preset: name, ...p });
+  }
   addRipple(x, z, opts = {}) { return this.rippleField.addRipple(x, z, { size: this.settings.rippleSize, life: this.settings.rippleLife, ...opts }); }
   /** 雨の波紋を範囲内にランダム発生（seed 固定で再現可能）。 */
   addRainRipples(count = 4, radius = 8, seed = 1) {
@@ -137,13 +305,38 @@ export class RealisticWater extends WaterSystem {
     for (let i = 0; i < count; i++) this.addRipple((rand() * 2 - 1) * radius, (rand() * 2 - 1) * radius, { size: this.settings.rippleSize * 0.45, strength: 0.55 });
     return this;
   }
-  update(dt) { super.update(dt); this.rippleField.update(dt); this.mesh.material.surface.ripples = this.rippleField.toUniformArray(); return this; }
-  serialize() { return { ...super.serialize(), version: 2, water: { ...this.settings } }; }
-  restore(s) { if (s && s.version === 2) { const { water, ...rest } = s; super.restore({ ...rest, version: 1 }); this.setSettings(water || {}); return this; } return super.restore(s); }
+  /** 水面の高さ（Gerstner + 波紋）。水平変位のため近似（PARTIAL）。 */
+  heightAt(x, z, time = this.time) {
+    if (!this.settings) return super.heightAt(x, z, time);
+    return this.height + gerstnerSample(x, z, time, this.settings).position[1] + this.rippleField.sample(x, z) * 0.02;
+  }
+  update(dt) {
+    if (!Number.isFinite(dt) || dt < 0) throw new RangeError('water dt must be non-negative');
+    this.time += dt;
+    this.rippleField.update(dt);
+    this.mesh.material.surface.ripples = this.rippleField.toUniformArray();
+    this.mesh.material.surface.time = this.time;
+    return this;
+  }
+  serialize() { return { ...super.serialize(), version: 3, water: { ...this.settings } }; }
+  restore(s) {
+    if (s && (s.version === 2 || s.version === 3)) {
+      const { water, ...rest } = s;
+      super.restore({ ...rest, version: 1 });
+      this.setSettings(water || {});
+      this._flattenGeometry();
+      return this;
+    }
+    return super.restore(s);
+  }
 }
 export const WATER_STATUS = Object.freeze({
-  normalWaves: 'IMPLEMENTED', planarReflection: 'IMPLEMENTED', screenRefraction: 'PARTIAL',
-  depthColor: 'PARTIAL (shore-distance proxy, no scene depth texture)', shoreFoam: 'PARTIAL (uv-edge shore proxy)',
+  gerstnerWaves: 'IMPLEMENTED (4 waves, vertex displacement + analytic normal; CPU gerstnerSample matches)',
+  normalWaves: 'IMPLEMENTED', planarReflection: 'IMPLEMENTED', screenRefraction: 'PARTIAL (screen-space only)',
+  depthColor: 'IMPLEMENTED (scene depth texture; shore-distance proxy fallback when depth unavailable)',
+  shoreFoam: 'IMPLEMENTED (from scene depth; uv-edge proxy fallback)',
+  absorption: 'IMPLEMENTED (Beer-Lambert, per-channel)',
+  presets: 'IMPLEMENTED (sea/lake/river/pond)',
   sunGlitterPath: 'IMPLEMENTED', ripples: 'IMPLEMENTED', reflectionPlane: 'IMPLEMENTED (reflectionPlaneForMesh: geometry extents x basis length; oblique near-plane clipping)', caustics: 'EXPERIMENTAL (alternative pattern, not light transport)'
 });
 export { fresnelSchlick as waterFresnel };

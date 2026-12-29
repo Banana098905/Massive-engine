@@ -34,9 +34,9 @@ test('ripple field expands, samples and expires', () => {
 test('ripple uniform array is fixed size', () => {
   const f = new RippleField(); f.addRipple(1, 2); assert.equal(f.toUniformArray().length, 32);
 });
-test('RealisticWater serialize v2 round-trips and restores v1', () => {
+test('RealisticWater serialize v3 round-trips and restores v1/v2', () => {
   const w = new RealisticWater(new Scene(), { size: 20, water: { reflectionStrength: 0.4 } });
-  const s = w.serialize(); assert.equal(s.version, 2);
+  const s = w.serialize(); assert.equal(s.version, 3); // R4
   const w2 = new RealisticWater(new Scene(), { size: 20 }); w2.restore(s);
   assert.equal(w2.settings.reflectionStrength, 0.4);
   w2.restore({ version: 1, size: 20, height: 1, waveAmplitude: 0.1, waveFrequency: 0.3, waveLength: 10, time: 0 });
