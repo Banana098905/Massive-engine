@@ -146,7 +146,7 @@ precision highp sampler2DShadow;
 in vec3 v_normal; in vec3 v_world; in vec2 v_uv; in vec3 v_color;
 ${f.TANGENT ? 'in vec4 v_tangent;' : ''}
 ${f.SSR_GBUFFER ? 'layout(location=0) out vec4 outColor;\nlayout(location=1) out vec4 outGBuffer;\nuniform vec2 u_ssrParams;\nvec2 octEncode(vec3 n){ n /= (abs(n.x) + abs(n.y) + abs(n.z) + 1e-9); if (n.z < 0.0) n.xy = (1.0 - abs(n.yx)) * sign(n.xy + vec2(1e-9)); return n.xy * 0.5 + 0.5; }' : 'out vec4 outColor;'}
-${f.LINEAR ? SRGB_DECODE_GLSL : ''}
+${(f.LINEAR || f.MAP_SRGB || f.EMISSIVE_SRGB) ? SRGB_DECODE_GLSL : ''}
 uniform vec3 u_color; uniform float u_opacity; uniform vec3 u_emissive;
 uniform float u_specular; uniform float u_shininess; uniform float u_alphaTest;
 ${f.SURFACE ? `uniform float u_timeF; uniform int u_surfType; uniform vec4 u_surfA; uniform vec4 u_surfB; uniform vec4 u_surfC;
@@ -195,7 +195,8 @@ ${f.MAP ? 'uniform sampler2D u_map;' : ''}
 ${f.NORMALMAP ? 'uniform sampler2D u_normalMap; uniform float u_normalScale;' : ''}
 ${f.PBR ? 'uniform float u_metallic; uniform float u_roughness; uniform float u_envIntensityMat; uniform float u_clearcoat; uniform float u_clearcoatRoughness; const float PI = 3.14159265359;' : ''}
 ${f.PBRMAPS ? 'uniform sampler2D u_roughnessMap; uniform sampler2D u_metallicMap; uniform sampler2D u_aoMap; uniform sampler2D u_emissiveMap;' : ''}
-${f.SHADOW_RECV && f.CSM ? (f.PCSS ? `uniform sampler2DArray u_shadowMap; uniform mat4 u_shadowMats[4]; uniform vec4 u_cascadeSplits; uniform vec4 u_cascadeScale; uniform vec4 u_cascadeDepth; uniform vec4 u_cascadeFrustum; uniform vec4 u_cascadeDepthRange; uniform int u_numCascades; uniform float u_shadowTexel; uniform float u_shadowBias; uniform float u_normalBias; uniform float u_shadowSoft; uniform float u_shadowDark; uniform vec4 u_pcss;
+${f.SHADOW_RECV && f.CSM ? (f.PCSS ? `precision highp sampler2DArray;
+uniform sampler2DArray u_shadowMap; uniform mat4 u_shadowMats[4]; uniform vec4 u_cascadeSplits; uniform vec4 u_cascadeScale; uniform vec4 u_cascadeDepth; uniform vec4 u_cascadeFrustum; uniform vec4 u_cascadeDepthRange; uniform int u_numCascades; uniform float u_shadowTexel; uniform float u_shadowBias; uniform float u_normalBias; uniform float u_shadowSoft; uniform float u_shadowDark; uniform vec4 u_pcss;
 ${poisson}
 ${pcssBody('texture(u_shadowMap, vec3(clamp(uv + o, vec2(0.001), vec2(0.999)), float(ci))).r', ', int ci')}
 float cascadeShadow(vec3 N, int ci){

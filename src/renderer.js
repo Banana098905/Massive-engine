@@ -185,7 +185,7 @@ void main(){ vec2 uv = gl_FragCoord.xy / uResolution; float d = texture(uDepth, 
     const blur = this._fullscreenProgram('_aoBlurProgram', `#version 300 es
 precision highp float; precision highp sampler2D;
 ${common}
-uniform sampler2D uSource; uniform int uSourceAlphaOne; out vec4 outColor;
+uniform sampler2D uSource; out vec4 outColor;
 void main(){ vec2 uv = gl_FragCoord.xy / uResolution; float z = viewZ(texture(uDepth, uv).r), s = 0.0, ws = 0.0;
   for (int x = -2; x <= 1; x++) for (int y = -2; y <= 1; y++) { vec2 q = uv + (vec2(float(x), float(y)) + 0.5) / uResolution; float w = 1.0 / (1.0 + 30.0 * abs(viewZ(texture(uDepth, q).r) - z) / z); s += texture(uSource, q).r * w; ws += w; }
   outColor = vec4(vec3(s / ws), 1.0); }`);
@@ -516,7 +516,7 @@ void main(){
     }
     let fs = `#version 300 es
 precision highp float;
-uniform sampler2D uSource;
+uniform sampler2D uSource; uniform int uSourceAlphaOne;
 uniform sampler2D uBloom;
 uniform sampler2D uDepth;
 uniform vec2 uResolution;
