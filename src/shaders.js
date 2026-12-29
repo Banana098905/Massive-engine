@@ -18,6 +18,48 @@ const pcf = (coord) => `
     s /= wsum;
   }`;
 
+/* R6 PCSS: 遮蔽物探索（生深度16タップ）→ 半影半径 → 可変半径PCF（手動比較）。
+   u_pcss = (lightSize, maxRadiusTexels, minRadiusTexels, 0)。
+   式は src/pcss.js の CPU 参照計算と同じ。タップはピクセルごとの回転で
+   バンディングを散らす（静止画では粒状感になり得る。PARTIAL）。 */
+const poisson = `
+const vec2 ME_POISSON[16] = vec2[16](
+  vec2(-0.94201624, -0.39906216), vec2(0.94558609, -0.76890725),
+  vec2(-0.09418410, -0.92938870), vec2(0.34495938, 0.29387760),
+  vec2(-0.91588581, 0.45771432), vec2(-0.81544232, -0.87912464),
+  vec2(-0.38277543, 0.27676845), vec2(0.97484398, 0.75648379),
+  vec2(0.44323325, -0.97511554), vec2(0.53742981, -0.47373420),
+  vec2(-0.26496911, -0.41893023), vec2(0.79197514, 0.19090188),
+  vec2(-0.24188840, 0.99706507), vec2(-0.81409955, 0.91437590),
+  vec2(0.19984126, 0.78641367), vec2(0.14383161, -0.14100790));
+mat2 pcssRotation(){
+  float ign = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
+  float a = ign * 6.2831853; float c = cos(a), sn = sin(a);
+  return mat2(c, sn, -sn, c);
+}`;
+const pcssBody = (sample, extraArg) => `
+float pcssFactor(vec2 uv, float receiver, float bias, float frustumWidth, float depthRange${extraArg}){
+  mat2 rot = pcssRotation();
+  float sum = 0.0; float count = 0.0;
+  for (int i = 0; i < 16; i++) {
+    vec2 o = rot * ME_POISSON[i] * u_pcss.y * u_shadowTexel;
+    float d = ${sample};
+    if (d < receiver - bias) { sum += d; count += 1.0; }
+  }
+  if (count < 0.5) return 1.0;
+  float blocker = sum / count;
+  float separation = max(receiver - blocker, 0.0) * depthRange;
+  float radiusTexels = separation * u_pcss.x * 0.5 / max(frustumWidth, 1e-4) / u_shadowTexel * u_shadowSoft;
+  radiusTexels = clamp(radiusTexels, min(u_pcss.z, u_pcss.y), u_pcss.y);
+  float lit = 0.0;
+  for (int i = 0; i < 16; i++) {
+    vec2 o = rot * ME_POISSON[i] * radiusTexels * u_shadowTexel;
+    float d = ${sample};
+    lit += step(receiver - bias, d);
+  }
+  return lit / 16.0;
+}`;
+
 export function vertexSource(f) {
   return `#version 300 es
 precision highp float;
@@ -153,7 +195,16 @@ ${f.MAP ? 'uniform sampler2D u_map;' : ''}
 ${f.NORMALMAP ? 'uniform sampler2D u_normalMap; uniform float u_normalScale;' : ''}
 ${f.PBR ? 'uniform float u_metallic; uniform float u_roughness; uniform float u_envIntensityMat; uniform float u_clearcoat; uniform float u_clearcoatRoughness; const float PI = 3.14159265359;' : ''}
 ${f.PBRMAPS ? 'uniform sampler2D u_roughnessMap; uniform sampler2D u_metallicMap; uniform sampler2D u_aoMap; uniform sampler2D u_emissiveMap;' : ''}
-${f.SHADOW_RECV && f.CSM ? `precision highp sampler2DArrayShadow;
+${f.SHADOW_RECV && f.CSM ? (f.PCSS ? `uniform sampler2DArray u_shadowMap; uniform mat4 u_shadowMats[4]; uniform vec4 u_cascadeSplits; uniform vec4 u_cascadeScale; uniform vec4 u_cascadeDepth; uniform vec4 u_cascadeFrustum; uniform vec4 u_cascadeDepthRange; uniform int u_numCascades; uniform float u_shadowTexel; uniform float u_shadowBias; uniform float u_normalBias; uniform float u_shadowSoft; uniform float u_shadowDark; uniform vec4 u_pcss;
+${poisson}
+${pcssBody('texture(u_shadowMap, vec3(clamp(uv + o, vec2(0.001), vec2(0.999)), float(ci))).r', ', int ci')}
+float cascadeShadow(vec3 N, int ci){
+  float sc0 = u_cascadeScale[ci];
+  vec4 sp = u_shadowMats[ci] * vec4(v_world + N * u_normalBias * sc0 * max(1.0, u_shadowSoft), 1.0); vec3 sc = sp.xyz / sp.w;
+  if (sc.x < 0.0 || sc.x > 1.0 || sc.y < 0.0 || sc.y > 1.0 || sc.z > 1.0) return 1.0;
+  /* 半影半径はワールド単位で決めるので、カスケードが変わってもぼけ幅が跳ばない */
+  return pcssFactor(sc.xy, sc.z, u_shadowBias * u_cascadeDepth[ci], u_cascadeFrustum[ci], u_cascadeDepthRange[ci], ci);
+}` : `precision highp sampler2DArrayShadow;
 uniform sampler2DArrayShadow u_shadowMap; uniform mat4 u_shadowMats[4]; uniform vec4 u_cascadeSplits; uniform vec4 u_cascadeScale; uniform vec4 u_cascadeDepth; uniform int u_numCascades; uniform float u_shadowTexel; uniform float u_shadowBias; uniform float u_normalBias; uniform float u_shadowSoft; uniform float u_shadowDark;
 float cascadeShadow(vec3 N, int ci){
   float sc0 = u_cascadeScale[ci];
@@ -161,7 +212,7 @@ float cascadeShadow(vec3 N, int ci){
   if (sc.x < 0.0 || sc.x > 1.0 || sc.y < 0.0 || sc.y > 1.0 || sc.z > 1.0) return 1.0;
 ${pcf('texture(u_shadowMap, vec4(sc.xy + o, float(ci), sc.z - u_shadowBias * u_cascadeDepth[ci]))')}
   return s;
-}
+}`) + `
 float shadowFactor(vec3 N){
   float dist = length(v_world - u_cam); int ci = u_numCascades - 1;
   for (int i = 0; i < 4; i++) { if (i >= u_numCascades - 1) break; if (dist < u_cascadeSplits[i]) { ci = i; break; } }
@@ -171,13 +222,21 @@ float shadowFactor(vec3 N){
   v = mix(v, 1.0, smoothstep(far * 0.88, far, dist));
   return mix(1.0, v, u_shadowDark);
 }` : ''}
-${f.SHADOW_RECV && !f.CSM ? `uniform sampler2DShadow u_shadowMap; uniform float u_shadowTexel; uniform float u_shadowBias; uniform float u_shadowSoft; uniform float u_shadowDark; in vec4 v_shadow;
+${f.SHADOW_RECV && !f.CSM ? (f.PCSS ? `uniform sampler2D u_shadowMap; uniform float u_shadowTexel; uniform float u_shadowBias; uniform float u_shadowSoft; uniform float u_shadowDark; uniform vec4 u_pcss; uniform vec2 u_shadowFrustum; in vec4 v_shadow;
+${poisson}
+${pcssBody('texture(u_shadowMap, clamp(uv + o, vec2(0.001), vec2(0.999))).r', '')}
+float shadowFactor(){
+  vec3 sc = v_shadow.xyz / v_shadow.w;
+  if (sc.x < 0.0 || sc.x > 1.0 || sc.y < 0.0 || sc.y > 1.0 || sc.z > 1.0) return 1.0;
+  float s = pcssFactor(sc.xy, sc.z, u_shadowBias, u_shadowFrustum.x, u_shadowFrustum.y);
+  return mix(1.0, s, u_shadowDark);
+}` : `uniform sampler2DShadow u_shadowMap; uniform float u_shadowTexel; uniform float u_shadowBias; uniform float u_shadowSoft; uniform float u_shadowDark; in vec4 v_shadow;
 float shadowFactor(){
   vec3 sc = v_shadow.xyz / v_shadow.w;
   if (sc.x < 0.0 || sc.x > 1.0 || sc.y < 0.0 || sc.y > 1.0 || sc.z > 1.0) return 1.0;
 ${pcf('texture(u_shadowMap, vec3(sc.xy + o, sc.z - u_shadowBias))')}
   return mix(1.0, s, u_shadowDark);
-}` : ''}
+}`) : ''}
 ${f.NORMALMAP ? `
 // 接線空間へ変換（TANGENT 属性があればそれ、無ければ画面微分から cotangent frame）
 vec3 perturbNormal(vec3 N) {

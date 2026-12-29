@@ -268,12 +268,14 @@ export class DirectionalLight extends Light {
   /**
    * direction: 光が進む向き（ワールド座標）。castShadow: シャドウマップ有効（先頭の影つき方向光のみ）。
    * shadow.extent: 影を描く範囲の半径、shadow.target: 範囲の中心 (null = カメラの注視点)。
+   * shadow.pcss: R6 PCSS 設定 {enabled, lightSize, maxRadius, minRadius}（既定OFF。
+   *   scene.shadowSettings.pcss より優先。詳細は src/pcss.js）。
    */
   constructor(color, intensity = 0.85, o = {}) {
     super(color, intensity); this.type = 'DirectionalLight';
     this.direction = Float64Array.from(o.direction || [-0.45, -0.85, -0.55]);
     this.castShadow = !!o.castShadow;
-    this.shadow = Object.assign({ mapSize: 2048, extent: 30, bias: 0.0006, normalBias: 0.03, target: null, cascades: 1, distance: 0, cascadeSplits: null }, o.shadow); // 1.5: cascades(2〜4)で Cascaded Shadow Maps。distance=影を描く最大距離（既定 extent*1.5）、cascadeSplits=各カスケードの遠端距離（既定は二乗配分）
+    this.shadow = Object.assign({ mapSize: 2048, extent: 30, bias: 0.0006, normalBias: 0.03, target: null, cascades: 1, distance: 0, cascadeSplits: null, pcss: null }, o.shadow); // 1.5: cascades(2〜4)で Cascaded Shadow Maps。distance=影を描く最大距離（既定 extent*1.5）、cascadeSplits=各カスケードの遠端距離（既定は二乗配分）
   }
 }
 export class PointLight extends Light {

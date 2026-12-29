@@ -1,6 +1,6 @@
 # 状態・納品メモ（PHASE E 形式、段階ごとに更新）
 
-最終更新: 2026-12-29（labキャッシュ混在修正）
+最終更新: 2026-12-29（R6 PCSS）
 
 ## labキャッシュ混在修正（2026-12-29）
 
@@ -29,7 +29,28 @@
 - 検証: ユニット697合格/1スキップ/失敗0。全labページをモックGLで
   起動し生成シェーダ全件をMesaで実コンパイル確認。実ブラウザ実描画は未確認。
 
-## 実装済み（今回 R5）
+## 実装済み（今回 R6）
+
+- PCSS（遮蔽距離で変わる影のぼけ）: `scene.shadowSettings.pcss`
+  または方向光 `shadow.pcss`（ライト優先）で
+  `{enabled, lightSize, maxRadius, minRadius}`。既定OFFで従来の
+  固定半径PCFと完全同一。`lightSize` は光源の見かけの直径
+  （実太陽は約0.0093、既定0.18は芸術的設定）。softness は半径の倍率。
+- 遮蔽物探索（生深度ポアソン16タップ、ピクセル回転付き）→
+  半影半径 = 遮蔽物〜受け面距離 × lightSize / 2（ワールド単位）→
+  可変半径の手動比較PCF。PCSS有効フレームだけ影テクスチャを
+  比較モードNONE+NEARESTにして生深度を読む（追加パスなし）。
+- CSM対応: カスケードごとのフラスタム幅・深度範囲を渡し、
+  ぼけ幅をワールド単位で一定にする（境界で跳ばない）。
+- 実験ページ: `lab/shadow.html`（影だけ。同じ球3個を接する/
+  1.5m浮く/4m浮く高さに置き、縁のぼけの違いを見る）。
+  全labページの import map 版を `20261229d` へ上げ、
+  新モジュール `src/pcss.js` を追加した。
+- 制限（PARTIAL）: 方向光の影だけ。点・スポット影は従来PCF。
+  遮蔽物探索16タップの近似（小さい遮蔽物は光漏れし得る）、
+  回転タップの粒状感（R7 TAAで緩和見込み）。WebGPU未対応。
+
+## 実装済み（R5）
 
 - 画面空間反射 SSR: `postProcessing.setEffect('ssr', {enabled:true})`
   （既定OFF）。反射を受ける面は `Material.ssr`（0..1、既定0）。
@@ -123,7 +144,11 @@
 
 ## 検証
 
-- `npm test` 全件: **693 pass / 1 skip / 0 fail**（694件、R4時点685+新規8）。
+- `npm test` 全件: **707 pass / 1 skip / 0 fail**（708件、R5+真っ黒修正時点698+新規9）。
+  新規 `tests/unit/pcss-r6.test.js` 9件: 設定既定OFF・クランプ・合成
+  （ライト優先）、遮蔽物平均、半影半径（接触で最小・距離と光源サイズで
+  単調増加・上限・ワールド一定）、シェーダ構造（PCSSは生深度、
+  従来は比較サンプラー）、レンダラ配線、scene io 往復、公開API。
   新規 `tests/unit/ssr-r5.test.js` 8件: 設定既定OFF・クランプ、八面体
   法線の往復、各種フェードの単調性、Material.ssr と濡れ連動・復元、
   ポストパイプライン登録・検証、シェーダ構造（Gバッファはフラグ時のみ）、
@@ -148,7 +173,7 @@
 
 ## 未実装（次段階）
 
-R6 PCSS / R7 TAA / R8ボリュメトリクス本物化 / R9 GI近似拡張 /
+R7 TAA / R8ボリュメトリクス本物化 / R9 GI近似拡張 /
 R10物理大気 / R11材質プリセット / R12品質・性能。詳細は `phase-b-design.md`。
 
 ## 制約・既知の問題
@@ -167,6 +192,10 @@ R10物理大気 / R11材質プリセット / R12品質・性能。詳細は `pha
 ## 動作確認方法（本人用、個別の枠）
 
 push後:
+- 影だけ: https://banana098905.github.io/Massive-engine/lab/shadow.html
+  同じ球3個の影で、地面に接した影の縁が鋭く、浮くほど広くぼけるか。
+  PCSSを切ると全部同じぼけ方に戻るか。光源の大きさを上げると
+  浮いた影だけが広くぼけるか（接した影は締まったままか）。
 - 濡れた地面だけ: https://banana098905.github.io/Massive-engine/lab/ssr.html
   赤・青・黄の形が地面に映るか。SSRを切ると空の映り込みだけに戻るか。
   濡れ具合を下げると映り込みが弱まるか。画面端で映り込みが
@@ -190,6 +219,10 @@ push後:
 
 ## 変更ファイル（今回）
 
+R6: src/pcss.js（新規）, src/shaders.js, src/renderer.js, src/node.js,
+src/index.js, lab/shadow.html（新規）, lab/*.html（import map版上げ+
+pcss.js追加）, index.html, tests/unit/pcss-r6.test.js（新規）,
+tests/unit/lab-pages.test.js（ページ一覧）, docs/rendering-next/ 3文書
 R5: src/ssr.js（新規）, src/material.js, src/postprocessing.js,
 src/shaders.js, src/renderer.js, src/index.js, lab/ssr.html（新規）,
 index.html, tests/unit/ssr-r5.test.js（新規）,

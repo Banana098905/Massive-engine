@@ -112,6 +112,11 @@ import { DEFAULT_SSR_SETTINGS, SSR_STATUS, normalizeSsrSettings, octEncodeNormal
 const SSR_R5 = { DEFAULT_SSR_SETTINGS, SSR_STATUS, normalizeSsrSettings, octEncodeNormal, octDecodeNormal, ssrEdgeFade, ssrRoughnessFade, ssrFresnelWeight, ssrDistanceFade, ssrRoughnessLod };
 Object.assign(EXTRA, SSR_R5);
 export { DEFAULT_SSR_SETTINGS, SSR_STATUS, normalizeSsrSettings, octEncodeNormal, octDecodeNormal, ssrEdgeFade, ssrRoughnessFade, ssrFresnelWeight, ssrDistanceFade, ssrRoughnessLod };
+// R6: PCSS（遮蔽距離で変わる影のぼけ）
+import { DEFAULT_PCSS_SETTINGS, PCSS_STATUS, normalizePcssSettings, resolvePcssSettings, pcssBlockerAverage, pcssPenumbraRadiusTexels, pcssSeparationWorld } from './pcss.js';
+const PCSS_R6 = { DEFAULT_PCSS_SETTINGS, PCSS_STATUS, normalizePcssSettings, resolvePcssSettings, pcssBlockerAverage, pcssPenumbraRadiusTexels, pcssSeparationWorld };
+Object.assign(EXTRA, PCSS_R6);
+export { DEFAULT_PCSS_SETTINGS, PCSS_STATUS, normalizePcssSettings, resolvePcssSettings, pcssBlockerAverage, pcssPenumbraRadiusTexels, pcssSeparationWorld };
 const API = Object.freeze({
   create, Engine, isSupported, version: VERSION, ENGINE_VERSION, API_VERSION, isApiCompatible, parseVersion, formatVersion, ModuleManager, MODULE_STATE, Config, Logger, LOG_LEVELS, MassiveEngineError, Pool, JobQueue, Emitter, RingStat, mat4, quat, vec3, Frustum, Geometry, Texture, Material,
   Node, Group, Scene, Mesh, InstancedMesh, Light, AmbientLight, DirectionalLight, PointLight, SpotLight, Camera, PerspectiveCamera, OrthographicCamera, createGridHelper,

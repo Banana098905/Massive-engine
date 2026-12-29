@@ -10,6 +10,7 @@ import { gerstnerWaves } from './water.js';
 import { normalizeColorSpace, srgbToLinearRGB, SRGB_ENCODE_GLSL } from './color-space.js';
 import { normalizeAntialiasSettings, normalizeDepthOfFieldSettings, normalizeMotionBlurSettings, normalizeVignetteSettings, normalizeColorGradeSettings, normalizeBloomFinishSettings, resolveColorGrade } from './camera-finish.js';
 import { normalizeSsrSettings } from './ssr.js';
+import { resolvePcssSettings } from './pcss.js';
 
 const WRAP = g => ({ repeat: g.REPEAT, clamp: g.CLAMP_TO_EDGE, mirror: g.MIRRORED_REPEAT });
 const _f32 = new Float32Array(16), _n9 = new Float32Array(9);
@@ -58,6 +59,8 @@ export class WebGL2Renderer extends RendererBackend {
     this.stats.antialias = 'off'; this.stats.dof = 'off'; this.stats.motionBlur = 'off';
     // R5: SSR（既定OFF。_ssrActive は本パスの描画中だけ true）
     this.stats.ssr = 'off'; this._ssrActive = false; this._ssrTarget = null; this._ssrProgram = null;
+    // R6: PCSS（既定OFF。方向光の影だけ。_pcssOn のフレームだけ生深度サンプリング）
+    this.stats.pcss = 'off'; this._pcssOn = false; this._pcss = resolvePcssSettings();
     this._prevViewProjection = null; this._invViewProjection = mat4.create();
     // 解析環境（scene.environmentAuto）のキャッシュ。本格 IBL があれば使わない
     this._autoEnv = null; this._autoEnvKey = ''; this.stats.environment = 'analytic-shader'; this.stats.reflectionProbes = 0; this.stats.probeCaptures = 0;
@@ -783,7 +786,7 @@ void main(){
     const gl = this.gl, sh = caster.shadow, cam = base.cam, d = caster.direction, dl = Math.hypot(d[0], d[1], d[2]) || 1, L = [d[0] / dl, d[1] / dl, d[2] / dl];
     let fx = -camera._world[8], fy = -camera._world[9], fz = -camera._world[10]; const fl = Math.hypot(fx, fy, fz) || 1; fx /= fl; fy /= fl; fz /= fl;
     const aspect = this.canvas.width / Math.max(1, this.canvas.height), diag = Math.hypot(1, aspect) * Math.tan(camera.fov * Math.PI / 360), D = sh.distance > 0 ? sh.distance : sh.extent * 1.5;
-    const splits = [], mats = new Float32Array(64), sp = new Float32Array(4), sc = new Float32Array(4), sd = new Float32Array(4);
+    const splits = [], mats = new Float32Array(64), sp = new Float32Array(4), sc = new Float32Array(4), sd = new Float32Array(4), sf = new Float32Array(4), sdr = new Float32Array(4);
     for (let i = 0; i < nC; i++) splits.push(sh.cascadeSplits && sh.cascadeSplits[i] > 0 ? sh.cascadeSplits[i] : D * Math.pow((i + 1) / nC, 2));
     gl.bindFramebuffer(gl.FRAMEBUFFER, S.fbo); gl.viewport(0, 0, size, size); gl.colorMask(false, false, false, false);
     gl.depthMask(true); this._st.depthWrite = true; gl.enable(gl.DEPTH_TEST); this._st.depthTest = true; gl.disable(gl.BLEND); this._st.blend = false; gl.enable(gl.CULL_FACE); this._st.cull = true;
@@ -796,7 +799,7 @@ void main(){
       mat4.ortho(_lp, -r, r, -r, r, 0.01, r * 4.5 + D); mat4.multiply(_lvp, _lp, _lv); // D: 範囲外の光源側にある物体の影も落とす
       const cw = vec3.transformMat4(new Float64Array(3), c, _lvp), tx = cw[0] * 0.5 * size, ty = cw[1] * 0.5 * size; // テクセルスナップ（揺れ防止）
       _lvp[12] += (Math.round(tx) - tx) / (0.5 * size); _lvp[13] += (Math.round(ty) - ty) / (0.5 * size);
-      mat4.multiply(_sm, _bias, _lvp); mats.set(_sm, i * 16); sp[i] = f; sc[i] = Math.min(r / r0, Math.max(1, r / sh.extent * 1.5)); sd[i] = sc[i] * (r * 4.5) / (r * 4.5 + D); // バイアスはテクセル実寸に合わせて上限を付ける（影が離れるのを防ぐ）
+      mat4.multiply(_sm, _bias, _lvp); mats.set(_sm, i * 16); sp[i] = f; sc[i] = Math.min(r / r0, Math.max(1, r / sh.extent * 1.5)); sd[i] = sc[i] * (r * 4.5) / (r * 4.5 + D); sf[i] = r * 2; sdr[i] = r * 4.5 + D; // バイアスはテクセル実寸に合わせて上限を付ける（影が離れるのを防ぐ）。sf/sdr は R6 PCSS のワールド換算用
       gl.framebufferTextureLayer(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, S.tex, 0, i); gl.clear(gl.DEPTH_BUFFER_BIT); this._pass++;
       const sphere = [c[0], c[1], c[2], r * 1.75 + D], sctx = Object.assign({}, base, { vpF: Float32Array.from(_lvp) });
       for (const m of lists.meshes) {
@@ -808,9 +811,9 @@ void main(){
       }
       for (const m of lists.instanced) { if (m.castShadow && !m.material.transparent && m.geometry.mode === 'triangles') this._drawInstanced(m, sctx, true, sphere); }
     }
-    for (let i = nC; i < 4; i++) sp[i] = splits[nC - 1];
+    for (let i = nC; i < 4; i++) { sp[i] = splits[nC - 1]; sf[i] = sf[nC - 1]; sdr[i] = sdr[nC - 1]; }
     gl.disable(gl.POLYGON_OFFSET_FILL); gl.colorMask(true, true, true, true); gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-    Object.assign(base, { shadowOn: true, cascadeMatF: mats, cascadeSplits: sp, cascadeScale: sc, cascadeDepth: sd, cascades: nC, shadowSize: size, shadowBias: sh.bias, normalBias: sh.normalBias });
+    Object.assign(base, { shadowOn: true, cascadeMatF: mats, cascadeSplits: sp, cascadeScale: sc, cascadeDepth: sd, cascadeFrustum: sf, cascadeDepthRange: sdr, cascades: nC, shadowSize: size, shadowBias: sh.bias, normalBias: sh.normalBias });
   }
 
   /* ---------- 点光源・スポットの影（1枚の深度アトラス） ---------- */
@@ -897,6 +900,7 @@ void main(){
     const lut = (this._env && this._env.brdfLut) || (hasProbe && this._curProbes[0].probe.environment.brdfLut);
     return { INSTANCED: instanced, MAP: !!(mat.map), VCOLOR: !!(mat.vertexColors && geo.colors), UNLIT: mat.unlit || geo.mode === 'lines', ALPHATEST: mat.alphaTest > 0, SHADOW_RECV: !!(shadowRecv && mesh.receiveShadow && !mat.unlit), CSM: !!(shadowRecv && mesh.receiveShadow && !mat.unlit && this._csmN > 1), MORPH: !!(geo.morph && mesh.morphRange), FADE: mesh.fade !== undefined && mesh.fade !== null && !mat.transparent, FOG: !!(this._fog && !mesh.skipFog), PBR: !!(mat.pbr && !mat.unlit), NORMALMAP: normalMap, TANGENT: !!(normalMap && geo.tangents), IBL: !!((this._env || hasProbe) && mat.pbr && !mat.unlit && geo.mode !== 'lines'), BRDFLUT: !!(lut && mat.pbr && !mat.unlit), PROBE: hasProbe, PBRMAPS: !!(mat.pbr && !mat.unlit && (mat.roughnessMap || mat.metallicMap || mat.aoMap || mat.emissiveMap)), SURFACE: !!(mat.surface && !mat.unlit), GERSTNER: !!(mat.surface && mat.surface.type === 'water' && !mat.unlit && (mat.surface.settings.gerstnerStrength ?? 1) > 0 && (mat.surface.settings.waveAmplitude ?? 0.08) > 0), SPOT: !!(this._nSpot && !mat.unlit && geo.mode !== 'lines'), LSHADOW: !!(this._localOn && mesh.receiveShadow && !mat.unlit && geo.mode !== 'lines'), SUNDISC: !!(mat.sunDisc && mat.sunDisc.enabled),
       SSR_GBUFFER: !!this._ssrActive,
+      PCSS: !!(shadowRecv && mesh.receiveShadow && !mat.unlit && this._pcssOn),
       LINEAR: !!this._linear,
       MAP_SRGB: !!(this._linear && mat.map && mat.map.colorSpace !== 'linear'),
       EMISSIVE_SRGB: !!(this._linear && mat.emissiveMap && mat.emissiveMap.colorSpace !== 'linear') };
@@ -938,6 +942,18 @@ void main(){
     this._env = this._autoEnv;
     this.stats.environment = this._autoEnv.prefiltered ? 'analytic-auto-ggx' : 'analytic-auto';
   }
+  /** R6: 影テクスチャをユニット1へ。PCSS 時は生深度を読むため比較モードを切り、
+   *  NEAREST にする（手動PCFがフィルタを担う）。従来は比較モード+LINEAR（ハードウェアPCF）。
+   *  どちらも標準 WebGL2 の texParameteri のみ。 */
+  _bindShadowTex(array, pcss) {
+    const gl = this.gl, target = array ? gl.TEXTURE_2D_ARRAY : gl.TEXTURE_2D;
+    gl.activeTexture(gl.TEXTURE1); gl.bindTexture(target, this._shadow.tex); this._st.tex1 = null;
+    gl.texParameteri(target, gl.TEXTURE_COMPARE_MODE, pcss ? gl.NONE : gl.COMPARE_REF_TO_TEXTURE);
+    if (!pcss) gl.texParameteri(target, gl.TEXTURE_COMPARE_FUNC, gl.LEQUAL);
+    const filter = pcss ? gl.NEAREST : gl.LINEAR;
+    gl.texParameteri(target, gl.TEXTURE_MIN_FILTER, filter);
+    gl.texParameteri(target, gl.TEXTURE_MAG_FILTER, filter);
+  }
   _setFrame(p, ctx) {
     if (p.pass === this._pass) return; p.pass = this._pass; const gl = this.gl, L = (n) => this._loc(p, n);
     gl.uniformMatrix4fv(L('u_viewProj'), false, ctx.vpF); gl.uniform1f(L('u_time'), ctx.time);
@@ -966,10 +982,16 @@ void main(){
     if (p.flags.SHADOW_RECV) {
       gl.uniform1f(L('u_shadowSoft'), this._shadowSoft); gl.uniform1f(L('u_shadowDark'), this._shadowDark);
       gl.uniform1f(L('u_normalBias'), ctx.normalBias); gl.uniform1f(L('u_shadowTexel'), 1 / ctx.shadowSize); gl.uniform1f(L('u_shadowBias'), ctx.shadowBias);
+      if (p.flags.PCSS) gl.uniform4f(L('u_pcss'), this._pcss.lightSize, this._pcss.maxRadius, this._pcss.minRadius, 0);
       if (p.flags.CSM) {
         gl.uniformMatrix4fv(L('u_shadowMats'), false, ctx.cascadeMatF); gl.uniform4fv(L('u_cascadeSplits'), ctx.cascadeSplits); gl.uniform4fv(L('u_cascadeScale'), ctx.cascadeScale); gl.uniform4fv(L('u_cascadeDepth'), ctx.cascadeDepth); gl.uniform1i(L('u_numCascades'), ctx.cascades);
-        gl.uniform1i(L('u_shadowMap'), 1); gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D_ARRAY, this._shadow.tex); this._st.tex1 = null;
-      } else { gl.uniformMatrix4fv(L('u_shadowMat'), false, ctx.shadowMatF); gl.uniform1i(L('u_shadowMap'), 1); this._bindTex(1, this._shadow.tex); }
+        if (p.flags.PCSS) { gl.uniform4fv(L('u_cascadeFrustum'), ctx.cascadeFrustum); gl.uniform4fv(L('u_cascadeDepthRange'), ctx.cascadeDepthRange); }
+        gl.uniform1i(L('u_shadowMap'), 1); this._bindShadowTex(true, !!p.flags.PCSS);
+      } else {
+        gl.uniformMatrix4fv(L('u_shadowMat'), false, ctx.shadowMatF);
+        if (p.flags.PCSS) gl.uniform2f(L('u_shadowFrustum'), ctx.shadowFrustumWidth, ctx.shadowDepthRange);
+        gl.uniform1i(L('u_shadowMap'), 1); this._bindShadowTex(false, !!p.flags.PCSS);
+      }
     }
   }
   _setMaterial(p, mat, depth) {
@@ -1280,6 +1302,8 @@ void main(){
     const ss = scene.shadowSettings || {};
     this._shadowSoft = Number.isFinite(ss.softness) ? Math.max(0, Math.min(4, ss.softness)) : 1;
     this._shadowDark = Number.isFinite(ss.darkness) ? Math.max(0, Math.min(1, ss.darkness)) : 1;
+    // R6: PCSS 設定（scene.shadowSettings.pcss と方向光 shadow.pcss、ライト優先。既定OFF）
+    this._pcss = resolvePcssSettings(ss, caster ? caster.shadow : null);
 
     const base = { time: ctx.time || 0, cam, lodBias: ctx.lodBias || 1, vpF: new Float32Array(16), shadowOn: false };
     // 点光源・スポットの影（上限を超えた分は影なしで照らし、警告を出す）
@@ -1300,6 +1324,8 @@ void main(){
     const wk = warnings.join('|'); if (wk !== this._lightWarnKey) { this._lightWarnKey = wk; for (const w of warnings) console.warn('[MASSIVE] ' + w); }
     // 影パス
     const wantShadow = !!(ctx.shadows && caster && !this._shadowFailed); this._csmN = 0; if (!wantShadow) this.stats.shadowCascades = 0;
+    this._pcssOn = !!(wantShadow && this._pcss.enabled && this._pcss.lightSize > 0);
+    this.stats.pcss = this._pcssOn ? 'on' : (this._pcss.enabled ? 'unsupported (directional shadow off or lightSize 0)' : 'off');
     if (wantShadow) {
       const sh = caster.shadow, size = Math.min(sh.mapSize, ctx.shadowMapSize || sh.mapSize), nC = (sh.cascades | 0) > 1 && !this._csmFailed ? Math.min(4, sh.cascades | 0) : 1;
       let S = nC > 1 ? this._ensureShadowArray(size, nC) : null; if (!S) S = this._ensureShadow(size); // CSM が作れない環境は単一シャドウマップへ戻る
@@ -1326,7 +1352,7 @@ void main(){
         }
         for (const m of lists.instanced) { if (m.castShadow && !m.material.transparent && m.geometry.mode === 'triangles') this._drawInstanced(m, sctx, true, sphere); }
         gl.disable(gl.POLYGON_OFFSET_FILL); gl.colorMask(true, true, true, true); gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-        Object.assign(base, { shadowOn: true, shadowMatF: Float32Array.from(_sm), shadowSize: size, shadowBias: sh.bias, normalBias: sh.normalBias });
+        Object.assign(base, { shadowOn: true, shadowMatF: Float32Array.from(_sm), shadowSize: size, shadowBias: sh.bias, normalBias: sh.normalBias, shadowFrustumWidth: e * 2, shadowDepthRange: e * 4.5 - 0.01 });
       }
     }
     st.shadows = base.shadowOn;
