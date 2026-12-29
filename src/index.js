@@ -30,6 +30,7 @@ import * as WORLD from './world/index.js';
 import { RigidBodyWorld, BODY_STATIC, BODY_DYNAMIC, BODY_KINEMATIC, generateManifold, DistanceConstraint, BallSocketConstraint, HingeConstraint, SpringConstraint, FixedConstraint, SliderConstraint, ConeConstraint, GenericConstraint, computeLocalInertia } from './rigid/index.js';
 import { PostProcessPipeline, toneMapRGB, TONEMAP_MODES } from './postprocessing.js';
 import { EnvironmentMap, shBasis, shIrradiance, shConvolveIrradiance, encodeRGBE, decodeRGBE, ANALYTIC_ENV_DEFAULTS, normalizeAnalyticEnvironmentOptions, analyticSkyColor, analyticEnvironmentData, deriveAnalyticEnvironment, analyticEnvironmentKey, hammersley, importanceSampleGGX, sampleEquirect, prefilterEnvironmentGGX, computeBrdfLut, getSharedBrdfLutTexture } from './ibl.js';
+import { ReflectionProbe, normalizeReflectionProbeOptions, reflectionProbeWeightAt, boxProjectDirection, selectReflectionProbes, cubeFacesToEquirect, REFLECTION_PROBE_RESOLUTIONS, REFLECTION_PROBE_UPDATE_MODES, MAX_ACTIVE_REFLECTION_PROBES, REFLECTION_PROBE_STATUS } from './reflection-probe.js';
 import { NavigationGrid } from './navigation.js';
 import { CharacterController } from './character-controller.js';
 import { sunVector, sunAnglesFromVector, sunAnglesFromTime, sunLighting, SUN_AZIMUTH_RANGE, SUN_ELEVATION_RANGE } from './sun.js';
@@ -93,6 +94,10 @@ export { ANALYTIC_ENV_DEFAULTS, normalizeAnalyticEnvironmentOptions, analyticSky
 const IBL_GGX = { hammersley, importanceSampleGGX, sampleEquirect, prefilterEnvironmentGGX, computeBrdfLut, getSharedBrdfLutTexture };
 Object.assign(EXTRA, IBL_GGX);
 export { hammersley, importanceSampleGGX, sampleEquirect, prefilterEnvironmentGGX, computeBrdfLut, getSharedBrdfLutTexture };
+// 2026-12-29 R2: 反射プローブ
+const REFLECTION_PROBE = { ReflectionProbe, normalizeReflectionProbeOptions, reflectionProbeWeightAt, boxProjectDirection, selectReflectionProbes, cubeFacesToEquirect, REFLECTION_PROBE_RESOLUTIONS, REFLECTION_PROBE_UPDATE_MODES, MAX_ACTIVE_REFLECTION_PROBES, REFLECTION_PROBE_STATUS };
+Object.assign(EXTRA, REFLECTION_PROBE);
+export { ReflectionProbe, normalizeReflectionProbeOptions, reflectionProbeWeightAt, boxProjectDirection, selectReflectionProbes, cubeFacesToEquirect, REFLECTION_PROBE_RESOLUTIONS, REFLECTION_PROBE_UPDATE_MODES, MAX_ACTIVE_REFLECTION_PROBES, REFLECTION_PROBE_STATUS };
 const API = Object.freeze({
   create, Engine, isSupported, version: VERSION, ENGINE_VERSION, API_VERSION, isApiCompatible, parseVersion, formatVersion, ModuleManager, MODULE_STATE, Config, Logger, LOG_LEVELS, MassiveEngineError, Pool, JobQueue, Emitter, RingStat, mat4, quat, vec3, Frustum, Geometry, Texture, Material,
   Node, Group, Scene, Mesh, InstancedMesh, Light, AmbientLight, DirectionalLight, PointLight, SpotLight, Camera, PerspectiveCamera, OrthographicCamera, createGridHelper,

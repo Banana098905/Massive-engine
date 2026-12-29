@@ -119,14 +119,16 @@ export class Group extends Node { constructor(name) { super(name); this.type = '
 
 export class Scene extends Node {
   constructor() { super('Scene'); this.type = 'Scene'; this.background = [0.025, 0.045, 0.075]; }
-  collect(out = { lights: [], meshes: [], instanced: [] }) {
+  collect(out = { lights: [], meshes: [], instanced: [], probes: [] }) {
     out.lights.length = 0; out.meshes.length = 0; out.instanced.length = 0;
+    if (!out.probes) out.probes = []; else out.probes.length = 0;
     const walk = n => {
       if (!n.visible) return;
       switch (n.type) {
         case 'Mesh': out.meshes.push(n); break;
         case 'InstancedMesh': out.instanced.push(n); break;
         case 'AmbientLight': case 'DirectionalLight': case 'PointLight': case 'SpotLight': out.lights.push(n); break;
+        case 'ReflectionProbe': out.probes.push(n); break;
       }
       for (let i = 0; i < n.children.length; i++) walk(n.children[i]);
     };

@@ -1,0 +1,59 @@
+<!doctype html><html lang="ja"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>反射プローブだけ — MASSIVE ENGINE 実験場</title><style>html,body{margin:0;height:100%;background:#0b1220;color:#e8f0f8;font:14px system-ui}canvas{width:100vw;height:100vh;display:block}
+.panel{position:fixed;top:12px;left:12px;background:rgba(14,21,34,.92);border:1px solid #1d2b3f;border-radius:10px;padding:12px;width:300px}
+.panel h1{font-size:15px;margin:0 0 8px}.row{display:flex;gap:8px;align-items:center;margin:6px 0}
+.row label{flex:1;color:#9fb6cc;font-size:12px}input[type=range]{flex:1.2;accent-color:#5aa6e8}
+.val{width:44px;text-align:right;font-family:ui-monospace,monospace;font-size:12px}
+select,button{background:#16233a;color:#cfe2f5;border:1px solid #2a405f;border-radius:7px;padding:5px 8px;font-size:12px;cursor:pointer}
+a{color:#8fc3ff;font-size:12px}.note{color:#7f9ab5;font-size:11px;margin:8px 0}</style></head><body>
+<canvas id="view"></canvas>
+<div class="panel"><h1>反射プローブだけ</h1>
+<div class="row"><label>プローブ有効</label><input id="on" type="checkbox" checked></div>
+<div class="row"><label>球の位置 x（影響範囲の出入り）</label><input id="x" type="range" min="-9" max="9" step="0.1" value="0"><span class="val" id="xV">0</span></div>
+<div class="row"><label>影響範囲の幅</label><input id="size" type="range" min="4" max="24" step="0.5" value="12"><span class="val" id="sizeV">12</span></div>
+<div class="row"><label>ブレンド距離</label><input id="blend" type="range" min="0" max="10" step="0.1" value="3"><span class="val" id="blendV">3</span></div>
+<div class="row"><label>粗さ roughness</label><input id="rough" type="range" min="0.02" max="1" step="0.01" value="0.12"><span class="val" id="roughV">0.12</span></div>
+<div class="row"><label>解像度</label><select id="res"><option>64</option><option selected>128</option><option>256</option></select>
+<label>更新</label><select id="mode"><option value="once" selected>1回</option><option value="manual">手動</option><option value="interval">1秒ごと</option><option value="everyFrame">毎フレーム</option></select></div>
+<div class="row"><button id="recap">今すぐ捕捉し直す</button><span class="val" id="stat" style="flex:1"></span></div>
+<p class="note">主役は金属球1個と、その場所の映り込みだけ。左の赤い壁・右の青い壁は、プローブが周囲を捕まえたかを見るための最小限。プローブを切ると全体の空だけが映る。球を横へ動かすと影響範囲の外で空の映り込みへ戻る。ドラッグで回転。</p>
+<a href="../index.html">実験場トップへ戻る</a></div>
+<script type="module">
+import * as ME from '../src/index.js';
+const engine = new ME.Engine({ canvas: document.getElementById('view'), controls: true, defaultLights: false, background: '#9fc3e0', antialias: true, shadows: true });
+const scene = engine.scene;
+scene.environmentAuto = { intensity: 1.0 };
+scene.add(new ME.AmbientLight(0xdfeaf5, 0.35));
+const sun = new ME.DirectionalLight(0xffe2bd, 1.6, { direction: [-0.4, -0.8, -0.3], castShadow: true });
+scene.add(sun);
+// 捕捉対象は非PBR（プローブ捕捉はPBRと水・ガラス・鏡を描かない仕様）
+const floor = new ME.Mesh(ME.Geometry.box(40, 0.4, 26), new ME.Material({ color: '#565d63', roughness: 0.95 }), { receiveShadow: true });
+floor.setPosition(0, -0.2, 0); scene.add(floor);
+const red = new ME.Mesh(ME.Geometry.box(0.4, 9, 18), new ME.Material({ color: '#c62f22', roughness: 0.9 }));
+red.setPosition(-8, 4.5, 0); scene.add(red);
+const blue = new ME.Mesh(ME.Geometry.box(0.4, 9, 18), new ME.Material({ color: '#2456c8', roughness: 0.9 }));
+blue.setPosition(8, 4.5, 0); scene.add(blue);
+const hero = new ME.Mesh(ME.Geometry.sphere(1.5, 64, 44),
+  new ME.Material({ color: '#e8ecf2', pbr: true, metallic: 1, roughness: 0.12 }),
+  { castShadow: true, receiveShadow: true });
+hero.setPosition(0, 1.5, 2.5); scene.add(hero);
+const probe = new ME.ReflectionProbe({ size: [12, 8, 14], resolution: 128, blendDistance: 3, updateMode: 'once' });
+probe.setPosition(0, 2, 0);
+scene.add(probe);
+engine.camera.setPosition(0, 4.2, 14);
+engine.camera.lookAt(0, 1.4, 0);
+engine.postProcessing.setEffect('toneMapping', { enabled: true, mode: 'aces', exposure: 1.12 });
+const $ = id => document.getElementById(id);
+$('on').onchange = e => { probe.enabled = e.target.checked; if (probe.enabled) probe.invalidate(); };
+$('x').oninput = e => { hero.setPosition(+e.target.value, 1.5, 2.5); $('xV').textContent = e.target.value; };
+$('size').oninput = e => { probe.size = [+e.target.value, 8, 14]; $('sizeV').textContent = e.target.value; };
+$('blend').oninput = e => { probe.blendDistance = +e.target.value; $('blendV').textContent = e.target.value; };
+$('rough').oninput = e => { hero.material.roughness = +e.target.value; $('roughV').textContent = e.target.value; };
+$('res').onchange = e => { probe.resolution = +e.target.value; probe.invalidate(); };
+$('mode').onchange = e => { probe.updateMode = e.target.value; probe.invalidate(); };
+$('recap').onclick = () => probe.invalidate();
+engine.addUpdate(() => {
+  $('stat').textContent = probe.captureError ? '捕捉失敗' : (probe.environment ? `捕捉 ${probe.captureCount}回` : '捕捉待ち');
+});
+engine.start();
+</script></body></html>

@@ -20,6 +20,7 @@ a{color:#8fc3ff;font-size:12px}</style></head><body>
 <div class="row"><label>太陽の方位</label><input id="azim" type="range" min="-150" max="150" step="1" value="-55"><span class="val" id="azimV">-55°</span></div>
 <div class="row"><label>映り込みの強さ</label><input id="envI" type="range" min="0" max="2.5" step="0.05" value="1.15"><span class="val" id="envIV">1.15</span></div>
 <div class="row"><label>解析環境（空・地面・太陽）</label><input id="envOn" type="checkbox" checked></div>
+<div class="row"><label>反射プローブ（この場所の周囲）</label><input id="probeOn" type="checkbox"></div>
 <div class="row"><label>トーンマッピング＋ブルーム</label><input id="postOn" type="checkbox" checked></div>
 <p style="color:#7f9ab5;font-size:11px;margin:8px 0">この球がスライダー対象。解析環境はGGXで事前フィルタ済み（粗さごとに映り込みが正しく広がる）。切ると従来のシェーダ近似と比較できる。太陽を下げると夕方の映り込みになる。ドラッグで回転。</p>
 <a href="../index.html">実験場トップへ戻る</a></div>
@@ -46,6 +47,8 @@ for (const name of ['iron','chrome','gold','copper']) heroMats[name] = ME.Materi
 const hero = new ME.Mesh(ME.Geometry.sphere(1.35, 64, 44), heroMats.iron,
   { castShadow: true, receiveShadow: true });
 hero.setPosition(0, 1.35, 3.6); scene.add(hero);
+const probe = new ME.ReflectionProbe({ size: [14, 9, 14], resolution: 128, blendDistance: 3, updateMode: 'once', enabled: false });
+probe.setPosition(0, 2, 2); scene.add(probe);
 engine.camera.setPosition(0, 3.8, 12.5);
 engine.camera.lookAt(0, 1.0, -2.2);
 const pp = engine.postProcessing;
@@ -75,6 +78,7 @@ $('metal').oninput = e => { hero.material.metallic = +e.target.value; $('metalV'
 $('cc').oninput = e => { for (const m of Object.values(heroMats)) m.clearcoat = +e.target.value; $('ccV').textContent = e.target.value; };
 $('envI').oninput = e => { envAuto.intensity = +e.target.value; $('envIV').textContent = e.target.value; };
 $('envOn').onchange = e => { scene.environmentAuto = e.target.checked ? envAuto : false; };
+$('probeOn').onchange = e => { probe.enabled = e.target.checked; if (probe.enabled) probe.invalidate(); };
 $('postOn').onchange = e => applyPost(e.target.checked);
 $('presets').addEventListener('click', e => {
   const name = e.target.dataset && e.target.dataset.metal;

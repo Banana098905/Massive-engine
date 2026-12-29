@@ -5,6 +5,7 @@ import { RendererBackend } from './render/interface.js';
 import { sortTransparent, reflectionMatrix, reflectionPlaneForMesh, obliqueClipProjection } from './transparent.js';
 import { parseColor } from './util.js';
 import { EnvironmentMap, deriveAnalyticEnvironment, analyticEnvironmentKey } from './ibl.js';
+import { selectReflectionProbes } from './reflection-probe.js';
 import { normalizeAntialiasSettings, normalizeDepthOfFieldSettings, normalizeMotionBlurSettings, normalizeVignetteSettings, normalizeColorGradeSettings, normalizeBloomFinishSettings, resolveColorGrade } from './camera-finish.js';
 
 const WRAP = g => ({ repeat: g.REPEAT, clamp: g.CLAMP_TO_EDGE, mirror: g.MIRRORED_REPEAT });
@@ -20,7 +21,7 @@ export class WebGL2Renderer extends RendererBackend {
     const gl = canvas.getContext('webgl2', { antialias: opts.antialias !== false, alpha: false, powerPreference: opts.powerPreference || 'high-performance', stencil: false, preserveDrawingBuffer: !!opts.preserveDrawingBuffer });
     if (!gl) throw new MassiveEngineError('WebGL 2 を利用できません（ブラウザ/端末が非対応、またはキャンバスが別コンテキストで使用済み）。', 'E_WEBGL2_UNAVAILABLE');
     this.gl = gl; this.disposed = false; this.lost = false;
-    this._resources = new Set(); this.frustum = new Frustum(); this._lists = { lights: [], meshes: [], instanced: [] };
+    this._resources = new Set(); this.frustum = new Frustum(); this._lists = { lights: [], meshes: [], instanced: [], probes: [] }; this._probes = []; this._curProbes = []; this._capturingProbe = false;
     this._opaque = []; this._transp = []; this._frame = 0; this._pass = 0;
     this.stats = { drawCalls: 0, triangles: 0, instances: 0, visibleObjects: 0, culledObjects: 0, visibleChunks: 0, culledChunks: 0, shadowDrawCalls: 0, uploadMs: 0, uploadBytes: 0, vertices: 0, textureBytes: 0, visibilityCulled: 0, programs: 0, geometries: 0, textures: 0, gpuBytes: 0, shadows: false, shadowCascades: 0, gpuMs: null, gpuTimer: false };
     this._init();
@@ -53,7 +54,7 @@ export class WebGL2Renderer extends RendererBackend {
     this.stats.antialias = 'off'; this.stats.dof = 'off'; this.stats.motionBlur = 'off';
     this._prevViewProjection = null; this._invViewProjection = mat4.create();
     // 解析環境（scene.environmentAuto）のキャッシュ。本格 IBL があれば使わない
-    this._autoEnv = null; this._autoEnvKey = ''; this.stats.environment = 'analytic-shader';
+    this._autoEnv = null; this._autoEnvKey = ''; this.stats.environment = 'analytic-shader'; this.stats.reflectionProbes = 0; this.stats.probeCaptures = 0;
   }
   /** コンテキスト消失時: すべてのGPUハンドルを無効化（CPU側データは保持）。 */
   handleContextLost() {
@@ -723,7 +724,14 @@ void main(){
   }
   _flagsFor(mesh, geo, mat, instanced, shadowRecv) {
     const normalMap = !!(mat.normalMap && !mat.unlit);
-    return { INSTANCED: instanced, MAP: !!(mat.map), VCOLOR: !!(mat.vertexColors && geo.colors), UNLIT: mat.unlit || geo.mode === 'lines', ALPHATEST: mat.alphaTest > 0, SHADOW_RECV: !!(shadowRecv && mesh.receiveShadow && !mat.unlit), CSM: !!(shadowRecv && mesh.receiveShadow && !mat.unlit && this._csmN > 1), MORPH: !!(geo.morph && mesh.morphRange), FADE: mesh.fade !== undefined && mesh.fade !== null && !mat.transparent, FOG: !!(this._fog && !mesh.skipFog), PBR: !!(mat.pbr && !mat.unlit), NORMALMAP: normalMap, TANGENT: !!(normalMap && geo.tangents), IBL: !!(this._env && mat.pbr && !mat.unlit), BRDFLUT: !!(this._env && this._env.brdfLut && mat.pbr && !mat.unlit), PBRMAPS: !!(mat.pbr && !mat.unlit && (mat.roughnessMap || mat.metallicMap || mat.aoMap || mat.emissiveMap)), SURFACE: !!(mat.surface && !mat.unlit), SPOT: !!(this._nSpot && !mat.unlit && geo.mode !== 'lines'), LSHADOW: !!(this._localOn && mesh.receiveShadow && !mat.unlit && geo.mode !== 'lines'), SUNDISC: !!(mat.sunDisc && mat.sunDisc.enabled) };
+    // R2: このオブジェクト位置で効く反射プローブ（最大2つ）。捕捉中は無効（再帰防止）。
+    const probeTarget = !mat.unlit && geo.mode !== 'lines' && (mat.pbr || (mat.surface && mat.surface.type === 'glass'));
+    this._curProbes = (!this._capturingProbe && probeTarget && this._probes.length)
+      ? selectReflectionProbes(this._probes, [mesh._world[12], mesh._world[13], mesh._world[14]])
+      : [];
+    const hasProbe = this._curProbes.length > 0;
+    const lut = (this._env && this._env.brdfLut) || (hasProbe && this._curProbes[0].probe.environment.brdfLut);
+    return { INSTANCED: instanced, MAP: !!(mat.map), VCOLOR: !!(mat.vertexColors && geo.colors), UNLIT: mat.unlit || geo.mode === 'lines', ALPHATEST: mat.alphaTest > 0, SHADOW_RECV: !!(shadowRecv && mesh.receiveShadow && !mat.unlit), CSM: !!(shadowRecv && mesh.receiveShadow && !mat.unlit && this._csmN > 1), MORPH: !!(geo.morph && mesh.morphRange), FADE: mesh.fade !== undefined && mesh.fade !== null && !mat.transparent, FOG: !!(this._fog && !mesh.skipFog), PBR: !!(mat.pbr && !mat.unlit), NORMALMAP: normalMap, TANGENT: !!(normalMap && geo.tangents), IBL: !!((this._env || hasProbe) && probeTarget), BRDFLUT: !!(lut && mat.pbr && !mat.unlit), PROBE: hasProbe, PBRMAPS: !!(mat.pbr && !mat.unlit && (mat.roughnessMap || mat.metallicMap || mat.aoMap || mat.emissiveMap)), SURFACE: !!(mat.surface && !mat.unlit), SPOT: !!(this._nSpot && !mat.unlit && geo.mode !== 'lines'), LSHADOW: !!(this._localOn && mesh.receiveShadow && !mat.unlit && geo.mode !== 'lines'), SUNDISC: !!(mat.sunDisc && mat.sunDisc.enabled) };
   }
   /**
    * 環境の決定。優先順位: scene.environment（本格 IBL、段階2）>
@@ -766,10 +774,17 @@ void main(){
     if(p.flags.FOG){gl.uniform3fv(L('u_fogColor'),this._fog.color);gl.uniform2f(L('u_fogRange'),this._fog.near,this._fog.far);gl.uniform1f(L('u_fogDensity'),this._fog.density);gl.uniform1f(L('u_fogHeightFalloff'),this._fog.heightFalloff||0);gl.uniform1f(L('u_fogBaseHeight'),this._fog.baseHeight||0);}
     gl.uniform1i(L('u_numDir'), this._nDir); gl.uniform3fv(L('u_dirDir'), this._dirL); gl.uniform3fv(L('u_dirColor'), this._dirC);
     gl.uniform1i(L('u_numPoint'), this._nPt); gl.uniform3fv(L('u_pointPos'), this._ptP); gl.uniform4fv(L('u_pointColor'), this._ptC);
-    if (p.flags.IBL && this._env) {
-      gl.uniform1i(L('u_envMap'), 4); this._bindTex(4, this._tex(this._env.texture));
-      gl.uniform3fv(L('u_envSh'), this._env.sh); gl.uniform1f(L('u_envIntensity'), this._env.intensity); gl.uniform1f(L('u_envMipCount'), this._env.mipCount);
-      if (p.flags.BRDFLUT && this._env.brdfLut) { gl.uniform1i(L('u_brdfLut'), 13); this._bindTex(13, this._tex(this._env.brdfLut)); }
+    if (p.flags.IBL) {
+      // 全体環境が無くプローブだけの場合も、ダミーを張って強さ0にする（プローブ側で上書きされる）
+      const env = this._env;
+      gl.uniform1i(L('u_envMap'), 4); this._bindTex(4, env ? this._tex(env.texture) : this._whiteTex());
+      gl.uniform3fv(L('u_envSh'), env ? env.sh : new Float32Array(27));
+      gl.uniform1f(L('u_envIntensity'), env ? env.intensity : 0);
+      gl.uniform1f(L('u_envMipCount'), env ? env.mipCount : 1);
+      if (p.flags.BRDFLUT) {
+        const lut = (env && env.brdfLut) || (this._probes.find(pr => pr.environment && pr.environment.brdfLut) || {}).environment?.brdfLut;
+        if (lut) { gl.uniform1i(L('u_brdfLut'), 13); this._bindTex(13, this._tex(lut)); }
+      }
     }
     if (p.flags.SPOT) { gl.uniform1i(L('u_numSpot'), this._nSpot); gl.uniform4fv(L('u_spotPos'), this._spotP); gl.uniform4fv(L('u_spotDir'), this._spotD); gl.uniform4fv(L('u_spotColor'), this._spotC); gl.uniform4fv(L('u_spotParam'), this._spotX); }
     if (p.flags.LSHADOW) {
@@ -799,8 +814,93 @@ void main(){
     }
     if (p.flags.NORMALMAP) { gl.uniform1i(L('u_normalMap'), 2); gl.uniform1f(L('u_normalScale'), mat.normalScale); this._bindTex(2, this._tex(mat.normalMap)); }
     if (p.flags.SUNDISC) { const d = mat.sunDisc; gl.uniform3fv(L('u_sunDir'), d.dir); gl.uniform3fv(L('u_sunTint'), d.tint); gl.uniform4f(L('u_sunParam'), d.sizeDeg * Math.PI / 360, d.glow, d.intensity, d.visibility); }
+    if (p.flags.PROBE) this._setProbes(p);
     if (mat.map) { gl.uniform1i(L('u_map'), 0); this._bindTex(0, this._tex(mat.map)); }
     if (p.flags.SURFACE && mat.surface) this._setSurface(p, mat);
+  }
+  /* R2: 反射プローブの uniform。ユニット14/15、最大2プローブ。 */
+  _setProbes(p) {
+    const gl = this.gl, L = n => this._loc(p, n), sel = this._curProbes;
+    gl.uniform1i(L('u_probeCount'), sel.length);
+    const pos = new Float32Array(6), half = new Float32Array(6), param = new Float32Array(8), sh = new Float32Array(54);
+    for (let i = 0; i < sel.length; i++) {
+      const probe = sel[i].probe, env = probe.environment, c = probe.worldPosition();
+      pos.set(c, i * 3);
+      half.set([probe.size[0] / 2, probe.size[1] / 2, probe.size[2] / 2], i * 3);
+      param.set([probe.intensity * env.intensity, env.mipCount, probe.blendDistance, probe.boxProjection ? 1 : 0], i * 4);
+      sh.set(env.sh, i * 27);
+      gl.uniform1i(L(`u_probeMap[${i}]`), 14 + i);
+      this._bindTex(14 + i, this._tex(env.texture));
+    }
+    gl.uniform3fv(L('u_probePos[0]'), pos);
+    gl.uniform3fv(L('u_probeHalf[0]'), half);
+    gl.uniform4fv(L('u_probeParam[0]'), param);
+    gl.uniform3fv(L('u_probeSh[0]'), sh);
+  }
+  /**
+   * R2: プローブ位置から6方向を描画して環境を捕捉する。
+   * PBR材質と水・ガラス・鏡は描かない（自己映り込み・再帰防止。PARTIAL）。
+   * 読み戻しは LDR のため HDR の明点は潰れる（PARTIAL）。
+   * 1フレームの捕捉は最大2プローブまで（残りは次フレームへ）。
+   */
+  _captureProbes(scene, lists, base, bg) {
+    const gl = this.gl;
+    const due = this._probes.filter(pr => pr.shouldCapture(base.time));
+    if (!due.length) return;
+    const FACES = [
+      [[1, 0, 0], [0, 1, 0]], [[-1, 0, 0], [0, 1, 0]],
+      [[0, 1, 0], [0, 0, -1]], [[0, -1, 0], [0, 0, 1]],
+      [[0, 0, 1], [0, 1, 0]], [[0, 0, -1], [0, 1, 0]],
+    ];
+    const savedVp = base.vpF, savedShadow = base.shadowOn, savedCam = base.cam;
+    this._capturingProbe = true;
+    let captured = 0;
+    for (const probe of due) {
+      if (captured >= 2) break;
+      const t0 = now();
+      try {
+        const res = probe.resolution;
+        const target = this._ensureSurfaceTarget('_probeTarget', res, res);
+        if (!target) throw new Error('プローブ捕捉用フレームバッファを作成できませんでした');
+        const center = probe.worldPosition();
+        const proj = new Float64Array(16);
+        mat4.perspective(proj, Math.PI / 2, 1, probe.near, probe.far);
+        const faces = [];
+        for (const [fwd, up] of FACES) {
+          const view = new Float64Array(16);
+          mat4.lookAt(view, center, [center[0] + fwd[0], center[1] + fwd[1], center[2] + fwd[2]], up);
+          const vp = new Float64Array(16); mat4.multiply(vp, proj, view);
+          gl.bindFramebuffer(gl.FRAMEBUFFER, target.fbo); gl.viewport(0, 0, res, res); this._pass++;
+          base.vpF = Float32Array.from(vp); base.shadowOn = false; base.cam = center;
+          gl.clearColor(bg[0], bg[1], bg[2], 1); gl.depthMask(true); this._st.depthWrite = true;
+          gl.enable(gl.DEPTH_TEST); this._st.depthTest = true; gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+          for (const o of lists.meshes) {
+            if (o.material.surface || o.material.pbr) continue;
+            this._renderState(o.material, !!o.material.transparent);
+            this._drawMesh(o, base, false);
+          }
+          for (const o of lists.instanced) {
+            if (o.material.surface || o.material.pbr) continue;
+            this._renderState(o.material, !!o.material.transparent);
+            this._drawInstanced(o, base, false);
+          }
+          const raw = new Uint8Array(res * res * 4);
+          gl.readPixels(0, 0, res, res, gl.RGBA, gl.UNSIGNED_BYTE, raw);
+          // readPixels は下原点。cubeFacesToEquirect は上原点なので行を反転する
+          const img = new Uint8Array(res * res * 4);
+          for (let y = 0; y < res; y++) img.set(raw.subarray((res - 1 - y) * res * 4, (res - y) * res * 4), y * res * 4);
+          faces.push(img);
+        }
+        probe._acceptCapture(faces, base.time, now() - t0);
+        captured++; this.stats.probeCaptures++;
+      } catch (e) {
+        probe.captureError = String(e && e.message || e);
+        probe.needsUpdate = false; // 毎フレーム失敗し続けない
+        console.warn('[MASSIVE] 反射プローブ捕捉に失敗: ' + probe.captureError);
+      }
+    }
+    this._capturingProbe = false;
+    base.vpF = savedVp; base.shadowOn = savedShadow; base.cam = savedCam;
   }
   /* 段階3: 水・ガラス・鏡の uniform。設定は material.surface.settings（water/glass/mirror 系）。 */
   _setSurface(p, mat) {
@@ -950,6 +1050,8 @@ void main(){
       this._spotX.set([Math.max(Math.cos(outer * (1 - l.penumbra)), Math.cos(outer) + 1e-4), -1, 0, 0], k);
     }
     this._updateAutoEnvironment(scene, dirs[0] || null);
+    this._probes = (lists.probes || []).filter(pr => pr.enabled !== false);
+    this.stats.reflectionProbes = this._probes.filter(pr => pr.environment).length;
     const ss = scene.shadowSettings || {};
     this._shadowSoft = Number.isFinite(ss.softness) ? Math.max(0, Math.min(4, ss.softness)) : 1;
     this._shadowDark = Number.isFinite(ss.darkness) ? Math.max(0, Math.min(1, ss.darkness)) : 1;
@@ -1036,6 +1138,16 @@ void main(){
       for (const o of opaque) { if (excludeSurface && o.material.surface) continue; this._renderState(o.material, false); o.type === 'Mesh' ? this._drawMesh(o, base, false) : this._drawInstanced(o, base, false); }
       for (const o of transp) { if (excludeSurface && o.material.surface) continue; this._renderState(o.material, true); o.type === 'Mesh' ? this._drawMesh(o, base, false) : this._drawInstanced(o, base, false); }
     };
+    // R2: 反射プローブの捕捉（必要なプローブだけ。本パスの描画先は後で戻す）
+    if (this._probes.length && !ctx.disableProbes && this._probes.some(pr => pr.shouldCapture(base.time))) {
+      this._captureProbes(scene, lists, base, bg);
+      this.stats.reflectionProbes = this._probes.filter(pr => pr.environment).length;
+      if (needPost) { const t = this._ensurePostTarget(postW, postH, hdr); gl.bindFramebuffer(gl.FRAMEBUFFER, msaa ? msaa.fbo : t.fbo); }
+      else gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+      gl.viewport(0, 0, postW, postH); this._pass++;
+      gl.clearColor(bg[0], bg[1], bg[2], 1); gl.depthMask(true); this._st.depthWrite = true;
+      gl.enable(gl.DEPTH_TEST); this._st.depthTest = true; gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+    }
     // 段階3: 水・ガラス・鏡があるフレームだけ追加パス（無いシーンは従来どおり1パス）
     const surfaceMeshes = [...opaque, ...transp].filter(o => o.material.surface);
     this._sceneColorTex = null; this._reflectTex = null; this._reflectTexWater = null; this._reflectTexMirror = null; this._surfaceTime = base.time; this._surfaceW = postW; this._surfaceH = postH;
@@ -1145,7 +1257,7 @@ void main(){
       for (const r of Array.from(this._resources)) { if (r.positions) this._freeGeometry(r); else if (r.wrapS) this._freeTexture(r); else this._freeInstanced(r); }
       this._freeShadow(); this._freeLocal(); if (this._white) gl.deleteTexture(this._white);
       this._freePostTarget();if(this._postProgram)gl.deleteProgram(this._postProgram);if(this._postVao)gl.deleteVertexArray(this._postVao);
-      for (const t of [this._sceneColorTarget, this._reflectTarget, this._reflectTargetWater, this._reflectTargetMirror]) if (t) { gl.deleteFramebuffer(t.fbo); gl.deleteTexture(t.tex); gl.deleteRenderbuffer(t.depth); }
+      for (const t of [this._sceneColorTarget, this._reflectTarget, this._reflectTargetWater, this._reflectTargetMirror, this._probeTarget]) if (t) { gl.deleteFramebuffer(t.fbo); gl.deleteTexture(t.tex); gl.deleteRenderbuffer(t.depth); }
       for (const t of [this._bloomA, this._bloomB, this._aoA, this._aoB]) if (t) { gl.deleteFramebuffer(t.fbo); gl.deleteTexture(t.tex); }
       if (this._brightProgram) gl.deleteProgram(this._brightProgram.p); if (this._blurProgram) gl.deleteProgram(this._blurProgram.p); if (this._aoProgram) gl.deleteProgram(this._aoProgram.p); if (this._aoBlurProgram) gl.deleteProgram(this._aoBlurProgram.p);
       for (const p of this.programs.values()) gl.deleteProgram(p.program);
