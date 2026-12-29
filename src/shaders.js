@@ -110,7 +110,8 @@ int cubeFace(vec3 d){ vec3 a = abs(d); if (a.x >= a.y && a.x >= a.z) return d.x 
 ${f.SUNDISC ? 'uniform vec3 u_sunDir; uniform vec3 u_sunTint; uniform vec4 u_sunParam;' : ''}
 ${f.MAP ? 'uniform sampler2D u_map;' : ''}
 ${f.NORMALMAP ? 'uniform sampler2D u_normalMap; uniform float u_normalScale;' : ''}
-${f.PBR ? 'uniform float u_metallic; uniform float u_roughness; const float PI = 3.14159265359;' : ''}
+${f.PBR ? 'uniform float u_metallic; uniform float u_roughness; uniform float u_envIntensityMat; uniform float u_clearcoat; uniform float u_clearcoatRoughness; const float PI = 3.14159265359;' : ''}
+${f.PBRMAPS ? 'uniform sampler2D u_roughnessMap; uniform sampler2D u_metallicMap; uniform sampler2D u_aoMap; uniform sampler2D u_emissiveMap;' : ''}
 ${f.SHADOW_RECV && f.CSM ? `precision highp sampler2DArrayShadow;
 uniform sampler2DArrayShadow u_shadowMap; uniform mat4 u_shadowMats[4]; uniform vec4 u_cascadeSplits; uniform vec4 u_cascadeScale; uniform vec4 u_cascadeDepth; uniform int u_numCascades; uniform float u_shadowTexel; uniform float u_shadowBias; uniform float u_normalBias; uniform float u_shadowSoft; uniform float u_shadowDark;
 float cascadeShadow(vec3 N, int ci){
@@ -167,10 +168,13 @@ vec3 pbrLight(vec3 N, vec3 V, vec3 L, vec3 radiance, vec3 f0, vec3 diffCol, floa
   vec3 F = F_Schlick(f0, VoH);
   vec3 spec = D_GGX(NoH, a) * V_SmithGGXCorrelated(NoV, NoL, a) * F;
   vec3 diff = diffCol / PI * (vec3(1.0) - F);
-  return (diff + spec) * radiance * NoL;
+  vec3 base = (diff + spec) * radiance * NoL;
+${'  if (u_clearcoat > 0.0) { float ca = max(0.04, u_clearcoatRoughness * u_clearcoatRoughness); vec3 Fc = F_Schlick(vec3(0.04), VoH); vec3 cc = D_GGX(NoH, ca) * V_SmithGGXCorrelated(NoV, NoL, ca) * Fc; base = base * (1.0 - u_clearcoat * Fc) + cc * u_clearcoat * radiance * NoL; }'}
+  return base;
 }` : ''}
 ${f.IBL ? `
 uniform sampler2D u_envMap; uniform vec3 u_envSh[9]; uniform float u_envIntensity; uniform float u_envMipCount;
+${f.BRDFLUT ? 'uniform sampler2D u_brdfLut;' : ''}
 vec3 shEval(vec3 n) {
   return u_envSh[0] * 0.282095
     + u_envSh[1] * (0.488603 * n.y) + u_envSh[2] * (0.488603 * n.z) + u_envSh[3] * (0.488603 * n.x)
@@ -180,12 +184,12 @@ vec3 shEval(vec3 n) {
 vec2 envUV(vec3 d) { return vec2(atan(d.z, d.x) / 6.2831853 + 0.5, 1.0 - acos(clamp(d.y, -1.0, 1.0)) / 3.1415927); }
 vec3 envSample(vec3 d, float lod) { vec4 t = textureLod(u_envMap, envUV(d), lod); return t.rgb * (255.0 / 256.0) * exp2(t.a * 255.0 - 128.0); }
 vec3 envBRDF(vec3 f0, float rough, float NoV) {
-  const vec4 c0 = vec4(-1.0, -0.0275, -0.572, 0.022);
+${f.BRDFLUT ? '  vec2 AB = texture(u_brdfLut, vec2(clamp(NoV, 0.0, 1.0), clamp(rough, 0.0, 1.0))).rg; return f0 * AB.x + AB.y;' : `  const vec4 c0 = vec4(-1.0, -0.0275, -0.572, 0.022);
   const vec4 c1 = vec4(1.0, 0.0425, 1.04, -0.04);
   vec4 r = rough * c0 + c1;
   float a004 = min(r.x * r.x, exp2(-9.28 * NoV)) * r.x + r.y;
   vec2 AB = vec2(-1.04, 1.04) * a004 + r.zw;
-  return f0 * AB.x + AB.y;
+  return f0 * AB.x + AB.y;`}
 }` : ''}
 void main(){
   vec4 base = vec4(u_color * v_color, 1.0);
@@ -201,9 +205,12 @@ ${f.UNLIT ? '  outColor = vec4(base.rgb + u_emissive, alpha);' : `  vec3 N = nor
   if (!gl_FrontFacing) N = -N;
 ${f.NORMALMAP ? '  N = perturbNormal(N);' : ''}
   vec3 V = normalize(u_cam - v_world);
-${f.PBR ? `  float a = max(0.04, u_roughness * u_roughness);
-  vec3 F0 = mix(vec3(0.04), base.rgb, u_metallic);
-  vec3 diffCol = base.rgb * (1.0 - u_metallic);
+${f.PBR ? `  float metallicF = u_metallic; float roughnessF = u_roughness; float aoF = 1.0; vec3 emissiveF = u_emissive;
+${f.PBRMAPS ? '  roughnessF *= texture(u_roughnessMap, v_uv).g; metallicF *= texture(u_metallicMap, v_uv).b; aoF = texture(u_aoMap, v_uv).r; emissiveF *= texture(u_emissiveMap, v_uv).rgb;' : ''}
+  roughnessF = clamp(roughnessF, 0.0, 1.0); metallicF = clamp(metallicF, 0.0, 1.0);
+  float a = max(0.04, roughnessF * roughnessF);
+  vec3 F0 = mix(vec3(0.04), base.rgb, metallicF);
+  vec3 diffCol = base.rgb * (1.0 - metallicF);
   vec3 Lo = vec3(0.0);` : ''}
   vec3 light = u_ambient; vec3 spec = vec3(0.0);
   for (int i = 0; i < ${MAX_DIR}; i++) {
@@ -232,17 +239,17 @@ ${f.LSHADOW ? `    if (u_spotParam[i].y >= 0.0 && att > 0.0) att *= localShadow(
 ${f.PBR ? '    Lo += pbrLight(N, V, L, u_spotColor[i].rgb * att, F0, diffCol, a);' : `    light += u_spotColor[i].rgb * nl * att;
     if (nl > 0.0) spec += u_spotColor[i].rgb * att * pow(max(dot(N, normalize(L + V)), 0.0), u_shininess);`}
   }` : ''}
-${f.IBL ? '  { vec3 irr = max(shEval(N), vec3(0.0)) * u_envIntensity; Lo += diffCol / PI * irr; vec3 R = reflect(-V, N); vec3 pre = envSample(R, u_roughness * (u_envMipCount - 1.0)) * u_envIntensity; Lo += pre * envBRDF(F0, u_roughness, max(dot(N, V), 1e-4)); }' : ''}
-${f.PBR ? (f.IBL ? '  outColor = vec4(Lo + base.rgb * u_ambient * (1.0 - u_metallic) + u_emissive, alpha);' : `  { vec3 R = reflect(-V, N);
+${f.IBL ? '  { float envI = u_envIntensity * u_envIntensityMat; vec3 irr = max(shEval(N), vec3(0.0)) * envI; Lo += diffCol / PI * irr * aoF; vec3 R = reflect(-V, N); float NoV2 = max(dot(N, V), 1e-4); vec3 pre = envSample(R, roughnessF * (u_envMipCount - 1.0)) * envI; vec3 iblSpec = pre * envBRDF(F0, roughnessF, NoV2); if (u_clearcoat > 0.0) { vec3 preCc = envSample(R, u_clearcoatRoughness * (u_envMipCount - 1.0)) * envI; vec3 ccF = envBRDF(vec3(0.04), u_clearcoatRoughness, NoV2); iblSpec = iblSpec * (1.0 - u_clearcoat * ccF) + preCc * ccF * u_clearcoat; } Lo += iblSpec * aoF; }' : ''}
+${f.PBR ? (f.IBL ? '  outColor = vec4(Lo + base.rgb * u_ambient * (1.0 - metallicF) * aoF + emissiveF, alpha);' : `  { vec3 R = reflect(-V, N);
     vec3 sunD = u_numDir > 0 ? normalize(u_dirDir[0]) : normalize(vec3(0.4, 0.8, 0.3));
     vec3 sunC = u_numDir > 0 ? u_dirColor[0] : vec3(0.0);
     float horizon = clamp(R.y * 0.5 + 0.5, 0.0, 1.0);
     vec3 skyEnv = mix(u_ambient * 0.55, u_ambient * 1.9 + sunC * 0.35, pow(horizon, 1.6));
     skyEnv += sunC * pow(max(dot(R, sunD), 0.0), 24.0) * 0.9;
-    skyEnv = mix(skyEnv, u_ambient * 1.1, clamp(u_roughness, 0.0, 1.0) * 0.75);
+    skyEnv = mix(skyEnv, u_ambient * 1.1, clamp(roughnessF, 0.0, 1.0) * 0.75);
     float envF = pow(1.0 - max(dot(N, V), 0.0), 5.0);
-    vec3 envCol = skyEnv * (F0 + (vec3(1.0) - F0) * envF) * (0.35 + 0.65 * u_metallic + 0.25 * (1.0 - u_roughness));
-    outColor = vec4(Lo + envCol + base.rgb * u_ambient * (1.0 - u_metallic * 0.7) + u_emissive, alpha); }`) : '  outColor = vec4(base.rgb * light + spec * u_specular + u_emissive, alpha);'}`}
+    vec3 envCol = skyEnv * (F0 + (vec3(1.0) - F0) * envF) * (0.35 + 0.65 * metallicF + 0.25 * (1.0 - roughnessF)) * u_envIntensityMat * aoF;
+    outColor = vec4(Lo + envCol + base.rgb * u_ambient * (1.0 - metallicF * 0.7) * aoF + emissiveF, alpha); }`) : '  outColor = vec4(base.rgb * light + spec * u_specular + u_emissive, alpha);'}`}
 ${f.SURFACE ? `  {
     vec3 Vv = normalize(u_cam - v_world);
     vec3 Nn = normalize(v_normal); if (!gl_FrontFacing) Nn = -Nn;

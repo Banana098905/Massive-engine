@@ -29,7 +29,7 @@ import { Game, GameLoop, World as GameWorld, SparseSet, GameInput, normalizeSour
 import * as WORLD from './world/index.js';
 import { RigidBodyWorld, BODY_STATIC, BODY_DYNAMIC, BODY_KINEMATIC, generateManifold, DistanceConstraint, BallSocketConstraint, HingeConstraint, SpringConstraint, FixedConstraint, SliderConstraint, ConeConstraint, GenericConstraint, computeLocalInertia } from './rigid/index.js';
 import { PostProcessPipeline, toneMapRGB, TONEMAP_MODES } from './postprocessing.js';
-import { EnvironmentMap, shBasis, shIrradiance, shConvolveIrradiance, encodeRGBE, decodeRGBE, ANALYTIC_ENV_DEFAULTS, normalizeAnalyticEnvironmentOptions, analyticSkyColor, analyticEnvironmentData, deriveAnalyticEnvironment, analyticEnvironmentKey } from './ibl.js';
+import { EnvironmentMap, shBasis, shIrradiance, shConvolveIrradiance, encodeRGBE, decodeRGBE, ANALYTIC_ENV_DEFAULTS, normalizeAnalyticEnvironmentOptions, analyticSkyColor, analyticEnvironmentData, deriveAnalyticEnvironment, analyticEnvironmentKey, hammersley, importanceSampleGGX, sampleEquirect, prefilterEnvironmentGGX, computeBrdfLut, getSharedBrdfLutTexture } from './ibl.js';
 import { NavigationGrid } from './navigation.js';
 import { CharacterController } from './character-controller.js';
 import { sunVector, sunAnglesFromVector, sunAnglesFromTime, sunLighting, SUN_AZIMUTH_RANGE, SUN_ELEVATION_RANGE } from './sun.js';
@@ -89,6 +89,10 @@ export { ANTIALIAS_MODES, COLOR_GRADE_PRESET_NAMES, COLOR_GRADE_PRESETS, DEFAULT
 const IMPROVE_2026_12_28 = { ANALYTIC_ENV_DEFAULTS, normalizeAnalyticEnvironmentOptions, analyticSkyColor, analyticEnvironmentData, deriveAnalyticEnvironment, analyticEnvironmentKey, rainNearFade, rainStreakFade, rainStreakWidth, RAIN_FADE_BANDS, rainFadeBand, rainWindGust, rainSplashStyle, rainRippleStyle, clamp01, clampRange, fresnelF0FromIOR, fresnelFromIOR, surfacePlaneNormal, reflectionPlaneForMesh, obliqueClipProjection, panelEdgeFactor, waterReflectionWeight, waterShallowColor, sunGlitterFactor, waterFresnel, waterPhysicalFresnel, glassFresnel, glassReflectionWeight, glassEdgeFactor, mirrorEdgeFactor };
 Object.assign(EXTRA, IMPROVE_2026_12_28);
 export { ANALYTIC_ENV_DEFAULTS, normalizeAnalyticEnvironmentOptions, analyticSkyColor, analyticEnvironmentData, deriveAnalyticEnvironment, analyticEnvironmentKey, rainNearFade, rainStreakFade, rainStreakWidth, RAIN_FADE_BANDS, rainFadeBand, rainWindGust, rainSplashStyle, rainRippleStyle, clamp01, clampRange, fresnelF0FromIOR, fresnelFromIOR, surfacePlaneNormal, reflectionPlaneForMesh, obliqueClipProjection, panelEdgeFactor, waterReflectionWeight, waterShallowColor, sunGlitterFactor, waterFresnel, waterPhysicalFresnel, glassFresnel, glassReflectionWeight, glassEdgeFactor, mirrorEdgeFactor };
+// 2026-12-29: GGX事前フィルタIBL + BRDF LUT
+const IBL_GGX = { hammersley, importanceSampleGGX, sampleEquirect, prefilterEnvironmentGGX, computeBrdfLut, getSharedBrdfLutTexture };
+Object.assign(EXTRA, IBL_GGX);
+export { hammersley, importanceSampleGGX, sampleEquirect, prefilterEnvironmentGGX, computeBrdfLut, getSharedBrdfLutTexture };
 const API = Object.freeze({
   create, Engine, isSupported, version: VERSION, ENGINE_VERSION, API_VERSION, isApiCompatible, parseVersion, formatVersion, ModuleManager, MODULE_STATE, Config, Logger, LOG_LEVELS, MassiveEngineError, Pool, JobQueue, Emitter, RingStat, mat4, quat, vec3, Frustum, Geometry, Texture, Material,
   Node, Group, Scene, Mesh, InstancedMesh, Light, AmbientLight, DirectionalLight, PointLight, SpotLight, Camera, PerspectiveCamera, OrthographicCamera, createGridHelper,

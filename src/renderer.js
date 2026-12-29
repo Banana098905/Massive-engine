@@ -512,7 +512,12 @@ void main(){
     if (s.data) gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, tex.width, tex.height, 0, gl.RGBA, gl.UNSIGNED_BYTE, s.data instanceof Uint8Array ? s.data : new Uint8Array(s.data.buffer, s.data.byteOffset, s.data.length));
     else gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, s);
     const mip = tex.minFilter === 'mipmap';
-    if (mip) gl.generateMipmap(gl.TEXTURE_2D);
+    if (mip && tex.mipLevels && tex.mipLevels.length > 1) {
+      // 事前計算ミップ（GGX事前フィルタ等）をそのまま使う。level0 は上で転送済み。
+      for (let i = 1; i < tex.mipLevels.length; i++) { const lv = tex.mipLevels[i]; gl.texImage2D(gl.TEXTURE_2D, i, gl.RGBA, lv.width, lv.height, 0, gl.RGBA, gl.UNSIGNED_BYTE, lv.data); }
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_BASE_LEVEL, 0);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAX_LEVEL, tex.mipLevels.length - 1);
+    } else if (mip) { gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAX_LEVEL, 1000); gl.generateMipmap(gl.TEXTURE_2D); }
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, mip ? gl.LINEAR_MIPMAP_LINEAR : tex.minFilter === 'nearest' ? gl.NEAREST : gl.LINEAR);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, tex.magFilter === 'nearest' ? gl.NEAREST : gl.LINEAR);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, W[tex.wrapS] || gl.REPEAT); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, W[tex.wrapT] || gl.REPEAT);
@@ -718,7 +723,7 @@ void main(){
   }
   _flagsFor(mesh, geo, mat, instanced, shadowRecv) {
     const normalMap = !!(mat.normalMap && !mat.unlit);
-    return { INSTANCED: instanced, MAP: !!(mat.map), VCOLOR: !!(mat.vertexColors && geo.colors), UNLIT: mat.unlit || geo.mode === 'lines', ALPHATEST: mat.alphaTest > 0, SHADOW_RECV: !!(shadowRecv && mesh.receiveShadow && !mat.unlit), CSM: !!(shadowRecv && mesh.receiveShadow && !mat.unlit && this._csmN > 1), MORPH: !!(geo.morph && mesh.morphRange), FADE: mesh.fade !== undefined && mesh.fade !== null && !mat.transparent, FOG: !!(this._fog && !mesh.skipFog), PBR: !!(mat.pbr && !mat.unlit), NORMALMAP: normalMap, TANGENT: !!(normalMap && geo.tangents), IBL: !!(this._env && mat.pbr && !mat.unlit), SURFACE: !!(mat.surface && !mat.unlit), SPOT: !!(this._nSpot && !mat.unlit && geo.mode !== 'lines'), LSHADOW: !!(this._localOn && mesh.receiveShadow && !mat.unlit && geo.mode !== 'lines'), SUNDISC: !!(mat.sunDisc && mat.sunDisc.enabled) };
+    return { INSTANCED: instanced, MAP: !!(mat.map), VCOLOR: !!(mat.vertexColors && geo.colors), UNLIT: mat.unlit || geo.mode === 'lines', ALPHATEST: mat.alphaTest > 0, SHADOW_RECV: !!(shadowRecv && mesh.receiveShadow && !mat.unlit), CSM: !!(shadowRecv && mesh.receiveShadow && !mat.unlit && this._csmN > 1), MORPH: !!(geo.morph && mesh.morphRange), FADE: mesh.fade !== undefined && mesh.fade !== null && !mat.transparent, FOG: !!(this._fog && !mesh.skipFog), PBR: !!(mat.pbr && !mat.unlit), NORMALMAP: normalMap, TANGENT: !!(normalMap && geo.tangents), IBL: !!(this._env && mat.pbr && !mat.unlit), BRDFLUT: !!(this._env && this._env.brdfLut && mat.pbr && !mat.unlit), PBRMAPS: !!(mat.pbr && !mat.unlit && (mat.roughnessMap || mat.metallicMap || mat.aoMap || mat.emissiveMap)), SURFACE: !!(mat.surface && !mat.unlit), SPOT: !!(this._nSpot && !mat.unlit && geo.mode !== 'lines'), LSHADOW: !!(this._localOn && mesh.receiveShadow && !mat.unlit && geo.mode !== 'lines'), SUNDISC: !!(mat.sunDisc && mat.sunDisc.enabled) };
   }
   /**
    * 環境の決定。優先順位: scene.environment（本格 IBL、段階2）>
@@ -728,7 +733,7 @@ void main(){
    * 太陽・背景が変わったときだけ量子化キーで焼き直し、intensity は即時反映。
    */
   _updateAutoEnvironment(scene, sunLight) {
-    if (scene.environment) { this._env = scene.environment; this.stats.environment = 'ibl'; return; }
+    if (scene.environment) { this._env = scene.environment; this.stats.environment = scene.environment.prefiltered ? 'ibl-ggx' : 'ibl'; return; }
     const auto = scene.environmentAuto;
     if (!auto) { this._env = null; this.stats.environment = 'analytic-shader'; return; }
     let sunDirection = null;
@@ -751,7 +756,7 @@ void main(){
     }
     this._autoEnv.intensity = opts.intensity;
     this._env = this._autoEnv;
-    this.stats.environment = 'analytic-auto';
+    this.stats.environment = this._autoEnv.prefiltered ? 'analytic-auto-ggx' : 'analytic-auto';
   }
   _setFrame(p, ctx) {
     if (p.pass === this._pass) return; p.pass = this._pass; const gl = this.gl, L = (n) => this._loc(p, n);
@@ -764,6 +769,7 @@ void main(){
     if (p.flags.IBL && this._env) {
       gl.uniform1i(L('u_envMap'), 4); this._bindTex(4, this._tex(this._env.texture));
       gl.uniform3fv(L('u_envSh'), this._env.sh); gl.uniform1f(L('u_envIntensity'), this._env.intensity); gl.uniform1f(L('u_envMipCount'), this._env.mipCount);
+      if (p.flags.BRDFLUT && this._env.brdfLut) { gl.uniform1i(L('u_brdfLut'), 13); this._bindTex(13, this._tex(this._env.brdfLut)); }
     }
     if (p.flags.SPOT) { gl.uniform1i(L('u_numSpot'), this._nSpot); gl.uniform4fv(L('u_spotPos'), this._spotP); gl.uniform4fv(L('u_spotDir'), this._spotD); gl.uniform4fv(L('u_spotColor'), this._spotC); gl.uniform4fv(L('u_spotParam'), this._spotX); }
     if (p.flags.LSHADOW) {
@@ -784,7 +790,13 @@ void main(){
     gl.uniform3f(L('u_color'), mat.color[0], mat.color[1], mat.color[2]); gl.uniform1f(L('u_opacity'), mat.opacity);
     gl.uniform3f(L('u_emissive'), mat.emissive[0], mat.emissive[1], mat.emissive[2]);
     gl.uniform1f(L('u_specular'), mat.specular); gl.uniform1f(L('u_shininess'), mat.shininess); gl.uniform1f(L('u_alphaTest'), mat.alphaTest);
-    if (p.flags.PBR) { gl.uniform1f(L('u_metallic'), mat.metallic); gl.uniform1f(L('u_roughness'), mat.roughness); }
+    if (p.flags.PBR) { gl.uniform1f(L('u_metallic'), mat.metallic); gl.uniform1f(L('u_roughness'), mat.roughness); gl.uniform1f(L('u_envIntensityMat'), mat.envMapIntensity ?? 1); gl.uniform1f(L('u_clearcoat'), mat.clearcoat ?? 0); gl.uniform1f(L('u_clearcoatRoughness'), mat.clearcoatRoughness ?? 0.08); }
+    if (p.flags.PBRMAPS) {
+      // ユニット割当: 0 map / 1 shadow / 2 normal / 4 env / 5 upload / 6 scene / 7 reflect / 8 local / 9-12 材質マップ / 13 BRDF LUT
+      const bindMap = (unit, name, tex) => { gl.uniform1i(L(name), unit); this._bindTex(unit, tex ? this._tex(tex) : this._whiteTex()); };
+      bindMap(9, 'u_roughnessMap', mat.roughnessMap); bindMap(10, 'u_metallicMap', mat.metallicMap);
+      bindMap(11, 'u_aoMap', mat.aoMap); bindMap(12, 'u_emissiveMap', mat.emissiveMap);
+    }
     if (p.flags.NORMALMAP) { gl.uniform1i(L('u_normalMap'), 2); gl.uniform1f(L('u_normalScale'), mat.normalScale); this._bindTex(2, this._tex(mat.normalMap)); }
     if (p.flags.SUNDISC) { const d = mat.sunDisc; gl.uniform3fv(L('u_sunDir'), d.dir); gl.uniform3fv(L('u_sunTint'), d.tint); gl.uniform4f(L('u_sunParam'), d.sizeDeg * Math.PI / 360, d.glow, d.intensity, d.visibility); }
     if (mat.map) { gl.uniform1i(L('u_map'), 0); this._bindTex(0, this._tex(mat.map)); }

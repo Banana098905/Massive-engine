@@ -6,8 +6,10 @@
  *  - 拡散用の球面調和（SH 9 係数）による irradiance
  * を生成する。shader 側は mip チェーンを roughness で選ぶ近似スペキュラ + 解析 env BRDF。
  *
- * 制限: GGX で事前フィルタしたキューブマップではなく mip 近似。BRDF ルックアップテクスチャは使わない。
- * 実 GPU での見た目はブラウザテストで確認する（数値の正しさは単体テスト）。
+ * 2026-12-29: GGX 事前フィルタ（重要度サンプリング、CPU）と split-sum BRDF LUT を追加。
+ * EnvironmentMap({prefilter:true}) / EnvironmentMap.analytic() で有効。既定は従来の
+ * mip 近似のまま（互換維持）。キューブマップではなく equirect ミップチェーンへの
+ * 事前フィルタであり、極付近の歪みは残る（PARTIAL）。実 GPU の見た目は未確認。
  */
 import { Texture } from './texture.js';
 import { parseColor } from './util.js';
@@ -64,7 +66,7 @@ export class EnvironmentMap {
    * @param {{width:number,height:number,data?:Float32Array,rgbe?:Uint8Array}} hdr parseHDR の戻り値（または同等のデータ）
    * @param {{intensity?:number,name?:string}} [options]
    */
-  constructor(hdr, { intensity = 1, name = '' } = {}) {
+  constructor(hdr, { intensity = 1, name = '', prefilter = false, prefilterSamples = 128, prefilterLevels = 0 } = {}) {
     if (!hdr || !(hdr.width > 0) || !(hdr.height > 0)) throw new TypeError('EnvironmentMap: {width,height,data} が必要です。');
     const w = this.width = hdr.width | 0, h = this.height = hdr.height | 0;
     if (!hdr.data && !hdr.rgbe) throw new TypeError('EnvironmentMap: data（Float32Array RGB）または rgbe が必要です。');
@@ -78,7 +80,20 @@ export class EnvironmentMap {
     }
     this.mipCount = Math.floor(Math.log2(Math.max(w, h))) + 1;
     this.sh = this._project(hdr.data);
-    this.texture = new Texture({ data: this.rgbe, width: w, height: h }, { name: name || 'environment', minFilter: 'mipmap', magFilter: 'linear', wrapS: 'repeat', wrapT: 'clamp', flipY: false });
+    // GGX 事前フィルタ（任意）。data が無い（rgbe のみ）場合は復号してから焼く。
+    this.prefiltered = false; this.brdfLut = null; this.prefilterMs = 0;
+    let mipLevels = null;
+    if (prefilter) {
+      const t0 = Date.now();
+      const src = hdr.data || (() => { const d = new Float32Array(w * h * 3); for (let i = 0; i < w * h; i++) { const c = decodeRGBE(this.rgbe[i*4], this.rgbe[i*4+1], this.rgbe[i*4+2], this.rgbe[i*4+3]); d[i*3]=c[0]; d[i*3+1]=c[1]; d[i*3+2]=c[2]; } return d; })();
+      const levels = prefilterLevels > 0 ? Math.min(prefilterLevels, this.mipCount) : this.mipCount;
+      mipLevels = prefilterEnvironmentGGX(src, w, h, { levels, samples: prefilterSamples });
+      this.mipCount = levels;
+      this.prefiltered = true;
+      this.brdfLut = getSharedBrdfLutTexture();
+      this.prefilterMs = Date.now() - t0;
+    }
+    this.texture = new Texture({ data: this.rgbe, width: w, height: h }, { name: name || 'environment', minFilter: 'mipmap', magFilter: 'linear', wrapS: 'repeat', wrapT: 'clamp', flipY: false, mipLevels });
   }
   _project(data) {
     const w = this.width, h = this.height, proj = new Float32Array(27), b = new Float64Array(9);
@@ -106,7 +121,7 @@ export class EnvironmentMap {
    */
   static analytic(options = {}) {
     const { width, height, data, options: o } = analyticEnvironmentData(options);
-    const env = new EnvironmentMap({ width, height, data }, { intensity: o.intensity, name: 'analytic-env' });
+    const env = new EnvironmentMap({ width, height, data }, { intensity: o.intensity, name: 'analytic-env', prefilter: options.prefilter !== false, prefilterSamples: options.prefilterSamples || 48, prefilterLevels: options.prefilterLevels || 7 });
     env.analyticOptions = o;
     return env;
   }
@@ -316,4 +331,176 @@ export function analyticEnvironmentKey(o) {
     q(o.sunIntensity, 0.5), q(o.horizonGlow, 0.05), q(o.skyStructure, 0.05),
     o.width, o.height,
   ].join('|');
+}
+
+/* ============================================================
+ * GGX 事前フィルタ + split-sum BRDF LUT（2026-12-29 追加）
+ *
+ * 原理: 粗い面の反射は「反射方向を中心に GGX 分布で広がった環境の平均」。
+ * 従来の mip 近似（箱フィルタ）は広がり方が粗さと合わず、太陽のような
+ * 小さい強い光が粗い金属で正しく広がらなかった。ここでは roughness ごとに
+ * GGX 重要度サンプリング（Hammersley 列、決定的）で環境を畳み込み、
+ * ミップチェーンの各レベルに焼く。シェーダは従来どおり
+ * textureLod(env, R, roughness*(mipCount-1)) で読むだけなので互換。
+ *
+ * BRDF LUT: split-sum の第2項 ∫ BRDF(NoV, roughness) を (NoV, roughness)
+ * の2D表に事前計算する。従来の解析近似（Karis）より、特に粗い面と
+ * 浅い角度で正確。値は RG を RGBA8 に格納（0..1）。
+ *
+ * 制限（PARTIAL）: equirect への事前フィルタなので極付近でサンプル密度が
+ * 偏る。キューブマップ化は次段階。CPU 焼き込みのため大きい HDR では
+ * 時間がかかる（prefilterMs に記録）。WebGPU 側は未対応。
+ * ============================================================ */
+
+/** Hammersley 列の i 番目（決定的な低食い違い列）。 */
+export function hammersley(i, n) {
+  let bits = i >>> 0;
+  bits = ((bits << 16) | (bits >>> 16)) >>> 0;
+  bits = (((bits & 0x55555555) << 1) | ((bits & 0xAAAAAAAA) >>> 1)) >>> 0;
+  bits = (((bits & 0x33333333) << 2) | ((bits & 0xCCCCCCCC) >>> 2)) >>> 0;
+  bits = (((bits & 0x0F0F0F0F) << 4) | ((bits & 0xF0F0F0F0) >>> 4)) >>> 0;
+  bits = (((bits & 0x00FF00FF) << 8) | ((bits & 0xFF00FF00) >>> 8)) >>> 0;
+  return [i / n, (bits >>> 0) / 4294967296];
+}
+
+/** GGX 分布からハーフベクトルを重要度サンプリングする（N=+Z の接線空間）。 */
+export function importanceSampleGGX(xi, roughness) {
+  const a = Math.max(0.04, roughness * roughness);
+  const phi = 2 * Math.PI * xi[0];
+  const cosT = Math.sqrt((1 - xi[1]) / (1 + (a * a - 1) * xi[1]));
+  const sinT = Math.sqrt(Math.max(0, 1 - cosT * cosT));
+  return [sinT * Math.cos(phi), sinT * Math.sin(phi), cosT];
+}
+
+function tangentBasis(n) {
+  const up = Math.abs(n[1]) < 0.999 ? [0, 1, 0] : [1, 0, 0];
+  let tx = up[1] * n[2] - up[2] * n[1], ty = up[2] * n[0] - up[0] * n[2], tz = up[0] * n[1] - up[1] * n[0];
+  const l = Math.hypot(tx, ty, tz) || 1; tx /= l; ty /= l; tz /= l;
+  const bx = n[1] * tz - n[2] * ty, by = n[2] * tx - n[0] * tz, bz = n[0] * ty - n[1] * tx;
+  return [[tx, ty, tz], [bx, by, bz]];
+}
+
+/** equirect HDR データを方向 d で双線形サンプルする（経度はラップ、緯度はクランプ）。 */
+export function sampleEquirect(data, w, h, d) {
+  const u = Math.atan2(d[2], d[0]) / (2 * Math.PI) + 0.5;
+  const v = 1 - Math.acos(Math.max(-1, Math.min(1, d[1]))) / Math.PI;
+  const x = u * w - 0.5, y = v * h - 0.5;
+  const x0 = Math.floor(x), y0 = Math.floor(y), fx = x - x0, fy = y - y0;
+  const xi = ((x0 % w) + w) % w, xj = (xi + 1) % w;
+  const yi = Math.max(0, Math.min(h - 1, y0)), yj = Math.max(0, Math.min(h - 1, y0 + 1));
+  const out = [0, 0, 0];
+  const taps = [[xi, yi, (1 - fx) * (1 - fy)], [xj, yi, fx * (1 - fy)], [xi, yj, (1 - fx) * fy], [xj, yj, fx * fy]];
+  for (const [px, py, wt] of taps) { const o = (py * w + px) * 3; out[0] += data[o] * wt; out[1] += data[o + 1] * wt; out[2] += data[o + 2] * wt; }
+  return out;
+}
+
+/**
+ * 環境を GGX で事前フィルタし、RGBE ミップチェーン [{data,width,height}] を返す。
+ * level i の roughness は i/(levels-1)。level0 は元の RGBE（roughness 0）。
+ * samples はレベルごとのサンプル数（粗いレベルほど効く。既定128）。
+ */
+export function prefilterEnvironmentGGX(data, w, h, { levels = 0, samples = 128 } = {}) {
+  const maxLevels = Math.floor(Math.log2(Math.max(w, h))) + 1;
+  const L = Math.max(2, Math.min(levels > 0 ? levels : maxLevels, maxLevels));
+  const N = Math.max(8, Math.min(4096, samples | 0));
+  const out = [];
+  for (let level = 0; level < L; level++) {
+    const lw = Math.max(1, w >> level), lh = Math.max(1, h >> level);
+    const rgbe = new Uint8Array(lw * lh * 4);
+    const roughness = L === 1 ? 0 : level / (L - 1);
+    if (level === 0) {
+      for (let i = 0; i < w * h; i++) encodeRGBE(data[i * 3], data[i * 3 + 1], data[i * 3 + 2], rgbe.subarray(i * 4, i * 4 + 4));
+    } else {
+      // ハーフベクトル列はレベル内で共通なので先に作る（決定的・再利用）
+      const hs = new Float32Array(N * 3);
+      for (let i = 0; i < N; i++) { const hv = importanceSampleGGX(hammersley(i, N), roughness); hs[i*3]=hv[0]; hs[i*3+1]=hv[1]; hs[i*3+2]=hv[2]; }
+      for (let y = 0; y < lh; y++) {
+        const theta = (1 - (y + 0.5) / lh) * Math.PI, st = Math.sin(theta), ct = Math.cos(theta);
+        for (let x = 0; x < lw; x++) {
+          const phi = ((x + 0.5) / lw - 0.5) * 2 * Math.PI;
+          const nx = st * Math.cos(phi), ny = ct, nz = st * Math.sin(phi);
+          const [t, b] = tangentBasis([nx, ny, nz]);
+          let r = 0, g = 0, bl = 0, wsum = 0;
+          for (let i = 0; i < N; i++) {
+            const hvx = hs[i*3], hvy = hs[i*3+1], hvz = hs[i*3+2];
+            const hx = t[0]*hvx + b[0]*hvy + nx*hvz;
+            const hy = t[1]*hvx + b[1]*hvy + ny*hvz;
+            const hz = t[2]*hvx + b[2]*hvy + nz*hvz;
+            const VoH = hx*nx + hy*ny + hz*nz;
+            const lx = 2*VoH*hx - nx, ly = 2*VoH*hy - ny, lz = 2*VoH*hz - nz;
+            const NoL = lx*nx + ly*ny + lz*nz;
+            if (NoL <= 0) continue;
+            // equirect 双線形（割り当てなし版。sampleEquirect と同じ約束）
+            const u = Math.atan2(lz, lx) / (2*Math.PI) + 0.5;
+            const v = 1 - Math.acos(Math.max(-1, Math.min(1, ly))) / Math.PI;
+            const sx = u*w - 0.5, sy = v*h - 0.5;
+            const x0 = Math.floor(sx), y0 = Math.floor(sy), fx = sx-x0, fy = sy-y0;
+            const xi = ((x0 % w) + w) % w, xj = (xi+1) % w;
+            const yi = Math.max(0, Math.min(h-1, y0)), yj = Math.max(0, Math.min(h-1, y0+1));
+            const w00=(1-fx)*(1-fy), w10=fx*(1-fy), w01=(1-fx)*fy, w11=fx*fy;
+            const o00=(yi*w+xi)*3, o10=(yi*w+xj)*3, o01=(yj*w+xi)*3, o11=(yj*w+xj)*3;
+            r  += (data[o00]*w00 + data[o10]*w10 + data[o01]*w01 + data[o11]*w11) * NoL;
+            g  += (data[o00+1]*w00 + data[o10+1]*w10 + data[o01+1]*w01 + data[o11+1]*w11) * NoL;
+            bl += (data[o00+2]*w00 + data[o10+2]*w10 + data[o01+2]*w01 + data[o11+2]*w11) * NoL;
+            wsum += NoL;
+          }
+          const o = (y * lw + x) * 4;
+          if (wsum > 0) encodeRGBE(r / wsum, g / wsum, bl / wsum, rgbe.subarray(o, o + 4));
+        }
+      }
+    }
+    out.push({ data: rgbe, width: lw, height: lh });
+  }
+  return out;
+}
+
+/**
+ * split-sum BRDF LUT を計算する。戻り値 {size, data:Float32Array(RG), texture用RGBA8は別関数}。
+ * x = NoV、y = roughness。F = F0 + (1-F0)(1-VoH)^5 を F0*A + B に分離した A,B。
+ */
+export function computeBrdfLut(size = 128, samples = 256) {
+  const S = Math.max(8, Math.min(512, size | 0)), N = Math.max(16, Math.min(4096, samples | 0));
+  const data = new Float32Array(S * S * 2);
+  for (let y = 0; y < S; y++) {
+    const roughness = (y + 0.5) / S;
+    const a = Math.max(0.04, roughness * roughness), a2 = a * a;
+    for (let x = 0; x < S; x++) {
+      const NoV = (x + 0.5) / S;
+      const vx = Math.sqrt(1 - NoV * NoV), vy = 0, vz = NoV; // N=+Z
+      let A = 0, B = 0;
+      for (let i = 0; i < N; i++) {
+        const hv = importanceSampleGGX(hammersley(i, N), roughness);
+        const VoH = vx * hv[0] + vy * hv[1] + vz * hv[2];
+        const lx = 2 * VoH * hv[0] - vx, ly = 2 * VoH * hv[1] - vy, lz = 2 * VoH * hv[2] - vz;
+        const NoL = Math.max(lz, 0), NoH = Math.max(hv[2], 0);
+        if (NoL <= 0 || VoH <= 0) continue;
+        // Smith-GGX correlated visibility（シェーダと同じ式）
+        const lv = NoL * Math.sqrt(NoV * NoV * (1 - a2) + a2);
+        const ll = NoV * Math.sqrt(NoL * NoL * (1 - a2) + a2);
+        const Vis = 0.5 / Math.max(lv + ll, 1e-5);
+        const G = 4 * Vis * NoL * VoH / Math.max(NoH, 1e-5); // pdf=D*NoH/(4VoH) で割った重み
+        const Fc = Math.pow(1 - VoH, 5);
+        A += (1 - Fc) * G; B += Fc * G;
+      }
+      const o = (y * S + x) * 2;
+      data[o] = A / N; data[o + 1] = B / N;
+    }
+  }
+  return { size: S, data };
+}
+
+let _sharedBrdfLut = null;
+/** 共有 BRDF LUT テクスチャ（初回だけ計算。128x128 RGBA8、R=A, G=B）。 */
+export function getSharedBrdfLutTexture() {
+  if (_sharedBrdfLut) return _sharedBrdfLut;
+  const { size, data } = computeBrdfLut(128, 256);
+  const rgba = new Uint8Array(size * size * 4);
+  for (let i = 0; i < size * size; i++) {
+    rgba[i * 4] = Math.round(Math.max(0, Math.min(1, data[i * 2])) * 255);
+    rgba[i * 4 + 1] = Math.round(Math.max(0, Math.min(1, data[i * 2 + 1])) * 255);
+    rgba[i * 4 + 3] = 255;
+  }
+  _sharedBrdfLut = new Texture({ data: rgba, width: size, height: size },
+    { name: 'brdf-lut', minFilter: 'linear', magFilter: 'linear', wrapS: 'clamp', wrapT: 'clamp', flipY: false });
+  return _sharedBrdfLut;
 }

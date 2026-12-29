@@ -83,7 +83,7 @@ test('解析環境データ: 行の向き（上=空・下=地面）と太陽の�
 test('EnvironmentMap.analytic: SH 拡散も上が青く明るい', () => {
   const env = EnvironmentMap.analytic({ sunDirection: unit([0.4, 0.75, -0.53]), intensity: 1.3 });
   assert.equal(env.intensity, 1.3);
-  assert.equal(env.mipCount, 9); // 256x128
+  assert.equal(env.mipCount, 7); // GGX事前フィルタ既定7レベル（再生成コスト上限）
   const up = shIrradiance(env.sh, [0, 1, 0]);
   const down = shIrradiance(env.sh, [0, -1, 0]);
   assert.ok(up[2] > up[0], `上向き irradiance は青寄り ${up}`);
@@ -145,7 +145,7 @@ test('renderer: 本格 IBL > 解析環境 > シェーダ近似 の優先順位�
   const sun = { direction: new Float64Array([-0.4, -0.75, 0.53]), color: [1, 0.93, 0.82], intensity: 1.8 };
   const scene = { background: [0.6, 0.75, 0.88], environment: null, environmentAuto: { intensity: 1.15 } };
   r._updateAutoEnvironment(scene, sun);
-  assert.equal(r.stats.environment, 'analytic-auto');
+  assert.equal(r.stats.environment, 'analytic-auto-ggx');
   const first = r._env;
   assert.ok(first instanceof EnvironmentMap);
   // 同じ条件では焼き直さない。intensity だけの変更も焼き直さず即時反映
@@ -162,7 +162,7 @@ test('renderer: 本格 IBL > 解析環境 > シェーダ近似 の優先順位�
   scene.environment = real;
   r._updateAutoEnvironment(scene, sun2);
   assert.equal(r._env, real);
-  assert.equal(r.stats.environment, 'ibl');
+  assert.equal(r.stats.environment, 'ibl-ggx'); // analytic() は GGX事前フィルタ既定ON
   // どちらも無ければ従来のシェーダ近似に戻る
   scene.environment = null; scene.environmentAuto = false;
   r._updateAutoEnvironment(scene, sun2);

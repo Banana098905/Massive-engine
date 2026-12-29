@@ -18,6 +18,11 @@ export class Texture {
     this.version = 0;
     this.url = options.url || null;
     this.params = options.params || null; // 手続き型テクスチャの生成条件（シーンJSON用）
+    // 事前計算ミップチェーン（GGX事前フィルタIBL等）。[{data:Uint8Array,width,height},...]
+    // level0 は source と同寸法、以降は各辺が半分（1未満にしない）。renderer が
+    // generateMipmap の代わりに各レベルを直接アップロードする。
+    this.mipLevels = null;
+    if (options.mipLevels) this.setMipLevels(options.mipLevels);
     this.error = null;
     this.ready = false;
     this.loaded = Promise.resolve(this);
@@ -35,8 +40,22 @@ export class Texture {
     this.source = source; this.ready = !!source; this.version++;
     return this;
   }
+  setMipLevels(levels) {
+    if (!Array.isArray(levels) || levels.length < 2) throw new RangeError('Texture.setMipLevels: 2レベル以上の配列が必要です。');
+    let pw = 0, ph = 0;
+    this.mipLevels = levels.map((lv, i) => {
+      if (!lv || !(lv.data instanceof Uint8Array) || !(lv.width > 0) || !(lv.height > 0) || lv.data.length !== lv.width * lv.height * 4)
+        throw new RangeError(`Texture.setMipLevels: level ${i} は RGBA8 {data,width,height} が必要です。`);
+      if (i > 0 && (lv.width > pw || lv.height > ph)) throw new RangeError('Texture.setMipLevels: レベルが進むほど小さくしてください。');
+      pw = lv.width; ph = lv.height;
+      return { data: lv.data, width: lv.width, height: lv.height };
+    });
+    this.minFilter = 'mipmap';
+    this.version++;
+    return this;
+  }
   needsUpdate() { this.version++; return this; }
-  get byteSize() { return this.width * this.height * 4 * (this.minFilter === 'mipmap' ? 4 / 3 : 1); }
+  get byteSize() { if (this.mipLevels) return this.mipLevels.reduce((a, l) => a + l.width * l.height * 4, 0); return this.width * this.height * 4 * (this.minFilter === 'mipmap' ? 4 / 3 : 1); }
   dispose() { for (const r of Array.from(this._gpu.keys())) r._freeTexture(this); this._gpu.clear(); }
 
   /** URL から非同期読み込み。返り値はすぐ使える（読み込み完了までは白）。完了は texture.loaded (Promise)。 */

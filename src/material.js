@@ -40,6 +40,17 @@ export class Material {
     this.roughness = num01(o.roughness, 0.5);
     /** P3: 法線マップ（Texture）。TANGENT 属性があれば TBN、無ければ画面微分から近似。 */
     this.normalMap = o.normalMap || null;
+    // 2026-12-29: 材質マップ各スロット（PBR時のみ有効。glTF metallicRoughness は
+    // roughnessMap= G / metallicMap= B として同じテクスチャを両方に渡せる）
+    this.roughnessMap = o.roughnessMap || null;   // Gチャンネル × roughness
+    this.metallicMap = o.metallicMap || null;     // Bチャンネル × metallic
+    this.aoMap = o.aoMap || null;                 // Rチャンネル。間接光（IBL/ambient）のみに掛かる
+    this.emissiveMap = o.emissiveMap || null;     // RGB × emissive
+    /** 環境光（IBL）の強さ倍率 0..4。既定1。 */
+    this.envMapIntensity = (typeof o.envMapIntensity === 'number' && Number.isFinite(o.envMapIntensity)) ? Math.max(0, Math.min(4, o.envMapIntensity)) : 1;
+    /** クリアコート（塗装・車体等の透明な艶層）0..1 と、その粗さ 0..1。既定0=無効。 */
+    this.clearcoat = num01(o.clearcoat, 0);
+    this.clearcoatRoughness = num01(o.clearcoatRoughness, 0.08);
     this.normalScale = typeof o.normalScale === 'number' && Number.isFinite(o.normalScale) ? o.normalScale : 1;
     this.doubleSided = !!o.doubleSided;
     this.depthTest = o.depthTest !== false;
@@ -70,5 +81,15 @@ export class Material {
     });
   }
   clone() { const m = new Material(this); m.color = this.color.slice(); m.emissive = this.emissive.slice(); return m; }
+  /** 濡れた表面の近似: 色を暗くし粗さを下げ、環境反射を上げる（元の値は wetness=0 で戻せるよう保持しない単純版）。 */
+  applyWetness(wetness = 0.7) {
+    const w = Math.max(0, Math.min(1, wetness));
+    if (!this._dry) this._dry = { color: this.color.slice(), roughness: this.roughness, envMapIntensity: this.envMapIntensity };
+    const d = this._dry;
+    this.color = d.color.map(c => c * (1 - 0.45 * w));
+    this.roughness = d.roughness * (1 - 0.75 * w);
+    this.envMapIntensity = d.envMapIntensity * (1 + 0.8 * w);
+    return this;
+  }
   dispose() { /* マテリアル自体はGPUリソースを持たない。テクスチャは別途 dispose。 */ }
 }

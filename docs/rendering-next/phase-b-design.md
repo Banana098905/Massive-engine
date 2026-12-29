@@ -1,0 +1,111 @@
+# PHASE B 技術設計 — 次世代レンダリング
+
+作成: 2026-12-29。土台は PHASE A 3文書（実コード調査）。推測は「設計判断」と明記する。
+
+## 1. 設計原則
+
+1. **フォワード描画を維持する。** デファード/MRT化は全シェーダ・全パス
+   （影・Surface補助・ポスト）の書き換えになり、既存API互換と検証済み
+   テスト663件を壊す。WebGL2の帯域でもフォワード+選択的補助パスが妥当。
+   SSR/TAA等は「深度+色の補助テクスチャ」方式でフォワードのまま足す。
+2. **既定OFF・互換維持。** 新表現は明示的に有効化したときだけ効く。
+   既存シーンの見た目を変えない（段階1〜5の合格条件を継承）。
+3. **代替は代替と書く。** 6区分（IMPLEMENTED/PARTIAL/NOT IMPLEMENTED/
+   NOT VERIFIED/EXPERIMENTAL/DEPRECATED）で状態を管理する。
+4. **個別の枠で検証する。** 水だけ・金属だけ・ガラスだけの実験ページで
+   本人が実画面判断してから次へ進む。全部入りデモでごまかさない。
+5. **色空間の非リニア問題を先送りしないが、一度に直さない。**
+   現状はsRGB変換なしの表示値系でPBR/IBL/トーンマップが動いている。
+   リニア化は全素材・全ライト・空・水の色が変わるため、専用段階
+   （下記 R3）で切替フラグ付きで入れる。
+
+## 2. 段階計画（依存順）
+
+| 段階 | 内容 | 依存 | 状態 |
+|---|---|---|---|
+| R1 | GGX事前フィルタIBL + split-sum BRDF LUT + 材質マップ各スロット + クリアコート + envMapIntensity + 濡れ近似 | 既存IBL/PBR | **今回実装** |
+| R2 | 反射プローブ（場所ごとの環境、箱投影ブレンド）+ 空からの環境自動更新の品質 | R1 | 未着手 |
+| R3 | リニア色空間（sRGB入出力、切替フラグ、素材色の変換） | R1 | 未着手 |
+| R4 | 水の本物化: Gerstner波（頂点変位+法線解析）、シーンデプスによる水深色・岸泡、屈折のHDR化 | 深度テクスチャ配線 | 未着手 |
+| R5 | SSR（画面空間反射、深度レイマーチ）+ 濡れた地面への適用 | R3/R4の深度 | 未着手 |
+| R6 | PCSS（遮蔽距離で影半径可変）+ CSMブレンド改善 | 既存CSM | 未着手 |
+| R7 | TAA（ジッタ+履歴+速度再構成、物体速度は段階分け） | ポスト再構成 | 未着手 |
+| R8 | ボリュメトリクス本物化: レイマーチ霧・雲（品質段で切替）、水中フォグ+光芒 | R3 | 未着手 |
+| R9 | GI近似の拡張: プローブ格子（R2の発展）/ SSAO改善（直接光を暗くしない） | R2 | 未着手 |
+| R10 | 大気の物理化: Rayleigh/Mie積分（事前計算LUT）、月光、季節・天候連動の1本化 | R3 | 未着手 |
+| R11 | 材質プリセット拡充: 木/石/コンクリート/土/砂/雪/氷/プラスチック（手続きテクスチャ生成） | R1マップ | 未着手 |
+| R12 | 品質・性能: 品質段で反射/影/雲/ポストを一括制御、実GPU計測、スマホ実機 | 全体 | 未着手 |
+
+順番の理由: 映り込み（R1/R2）が金属・ガラス・水・濡れ地面すべての
+説得力を決める。色空間（R3）はそれらの色の正しさを決めるが影響範囲が
+最大なので、R1で土台を固めてから切替付きで入れる。水（R4）は参考画像の
+中心だが、深度配線がSSR（R5）と共通なのでまとめて設計する。
+
+## 3. R1 設計詳細（今回実装）
+
+### 3.1 GGX事前フィルタIBL
+
+- 従来: SH拡散 + 箱フィルタmip近似スペキュラ + 解析envBRDF（Karis）。
+  太陽のような小さい強い光が、粗い金属で正しい広がり方をしなかった。
+- 新: roughnessごとにGGX重要度サンプリング（Hammersley列、決定的）で
+  equirect環境を畳み込み、RGBEミップチェーンに焼く（`prefilterEnvironmentGGX`）。
+  シェーダは従来どおり `textureLod(env, R, roughness*(mipCount-1))`。
+- split-sum BRDF LUT（128×128、NoV×roughness）を数値積分で事前計算し、
+  共有テクスチャとして配る（`computeBrdfLut` / `getSharedBrdfLutTexture`）。
+  シェーダは `BRDFLUT` フラグ時のみLUT経路、無ければ従来の解析近似。
+- 有効化: `new EnvironmentMap(hdr, {prefilter:true})`。
+  `EnvironmentMap.analytic()` と `scene.environmentAuto` は既定ON
+  （7レベル・48サンプル、再生成コスト上限のため）。
+  従来挙動に戻すには `prefilter:false`。
+- 制限（PARTIAL）: equirectへの事前フィルタなので極付近で密度が偏る。
+  キューブマップ化はR2。CPU焼き込み（`env.prefilterMs` に記録。
+  解析環境256×128で実測 約140ms/再生成、初回はLUT計算込み）。
+  WebGPU側は未対応（従来経路のまま）。
+
+### 3.2 材質マップとクリアコート
+
+- `Material` に `roughnessMap`(G) / `metallicMap`(B) / `aoMap`(R) /
+  `emissiveMap`(RGB) / `envMapIntensity`(0..4) / `clearcoat`(0..1) /
+  `clearcoatRoughness`(0..1) を追加。glTF metallicRoughnessテクスチャは
+  同じTextureを roughnessMap と metallicMap の両方に渡せる。
+- AOは間接光（IBL拡散・IBLスペキュラ・ambient）にのみ掛かる。
+  直接光は暗くしない（従来SSAOの欠点と混同しない）。
+- クリアコートは第2のGGXローブ（F0=0.04）。下層は
+  `(1 - clearcoat*Fc)` で減衰。直接光とIBLの両方に適用。
+- `applyWetness(w)` : 濡れた表面の近似（色を暗く・粗さを下げ・
+  環境反射を上げる）。物理的な水膜モデルではない（PARTIAL）。
+- テクスチャユニット割当（メイン描画）:
+  0=map / 1=shadow / 2=normal / 4=env / 5=アップロード専用 /
+  6=sceneColor / 7=reflect / 8=localShadow / 9=roughnessMap /
+  10=metallicMap / 11=aoMap / 12=emissiveMap / 13=BRDF LUT。
+  WebGL2仕様の最小保証は16ユニット。状態キャッシュはunit0〜4のみ
+  （9〜13は毎回bind。材質切替が多いシーンでは負荷になる。R12で検討）。
+
+### 3.3 Texture事前計算ミップ
+
+- `Texture` に `mipLevels`（`setMipLevels`）を追加。rendererは
+  `generateMipmap` の代わりに各レベルを直接アップロードし、
+  `TEXTURE_MAX_LEVEL` を設定する。汎用機能としてIBL以外にも使える。
+
+## 4. GPU負荷・メモリ（設計見積り、実測ではない）
+
+- R1: 描画時の追加は材質マップ最大4サンプル + BRDF LUT 1サンプル。
+  事前フィルタはCPU焼き込みでGPU負荷なし。メモリは環境256×128 RGBE
+  ミップチェーン約175KB + LUT 64KB。
+- R4/R5: 深度テクスチャ常時保持（画面解像度×4B）+ SSRレイマーチ
+  （品質段でステップ数制御）。Surface補助ターゲットのHDR化は
+  RGBA16Fで帯域2倍。品質段（R12）で切れる形にする。
+- R7 TAA: 履歴バッファ2枚（HDR）+ ジッタ。MSAAとの併用は原則しない。
+- R8: レイマーチは解像度を落として合成（1/2〜1/4）し、品質段で切替。
+
+## 5. 互換性
+
+- 公開APIは追加のみ（`hammersley` 等6名、Material/Texture/EnvironmentMap
+  の任意オプション）。既存の呼び方は不変。
+- `stats.environment` の値が `analytic-auto`→`analytic-auto-ggx`、
+  `ibl`→`ibl-ggx` に変わる場合がある（事前フィルタ有効時）。
+  文字列で分岐している利用者は注意（現時点でエンジン内利用なし）。
+- `EnvironmentMap.analytic()` の `mipCount` は既定7（従来9）。
+  `lodForRoughness` の結果が変わる。
+- dist/ルートコピーはsrcより古い既知問題（PHASE A backend §）があり、
+  今回もsrcのみ更新。配布物の再生成はesbuild環境が要るため別作業。
