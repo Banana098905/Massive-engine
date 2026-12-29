@@ -5,6 +5,7 @@ import {
   ANTIALIAS_MODES, COLOR_GRADE_PRESET_NAMES
 } from './camera-finish.js';
 import { DEFAULT_SSR_SETTINGS } from './ssr.js';
+import { DEFAULT_TAA_SETTINGS } from './taa.js';
 const EFFECT_DEFAULTS = {
   posterize: { enabled: false, levels: 6 },
   dithering: { enabled: false, strength: 0.12 },
@@ -23,7 +24,9 @@ const EFFECT_DEFAULTS = {
   vignette: { ...DEFAULT_VIGNETTE_SETTINGS },
   colorGrade: { ...DEFAULT_COLOR_GRADE_SETTINGS },
   // R5: 画面空間反射（既定OFF。Material.ssr > 0 の面だけが反射を受ける）
-  ssr: { ...DEFAULT_SSR_SETTINGS }
+  ssr: { ...DEFAULT_SSR_SETTINGS },
+  // R7: 時間的アンチエイリアス（既定OFF。MSAAとは併用しない）
+  taa: { ...DEFAULT_TAA_SETTINGS }
 };
 
 export const TONEMAP_MODES = Object.freeze(['aces', 'reinhard', 'filmic']);
@@ -101,6 +104,12 @@ export class PostProcessPipeline {
       next.maxRoughness = clamp(finite(next.maxRoughness, 'maxRoughness'), 0, 1);
       next.edgeFade = clamp(finite(next.edgeFade, 'edgeFade'), 0, 0.5);
       next.resolutionScale = clamp(finite(next.resolutionScale, 'resolutionScale'), 0.25, 1);
+    }
+    if (name === 'taa') {
+      next.historyWeight = clamp(finite(next.historyWeight, 'historyWeight'), 0, 0.97);
+      next.jitterScale = clamp(finite(next.jitterScale, 'jitterScale'), 0, 1);
+      next.clampGamma = clamp(finite(next.clampGamma, 'clampGamma'), 0.25, 4);
+      next.maxVelocity = clamp(finite(next.maxVelocity, 'maxVelocity'), 1, 256);
     }
     if (name === 'colorGrade') {
       if (!COLOR_GRADE_PRESET_NAMES.includes(next.preset)) throw new RangeError('colorGrade.preset must be one of ' + COLOR_GRADE_PRESET_NAMES.join(', '));

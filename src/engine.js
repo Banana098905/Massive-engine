@@ -343,6 +343,8 @@ export class Engine extends Emitter {
     const ctx = { time: this._time, shadows: this._shadowsOn(), shadowMapSize: Math.max(256, Math.round(this.quality.shadowMapSize * (st.shadow || 1))), lodBias: this.quality.lodBias * st.lod, shadowCenter: this.controls ? Array.from(this.controls.target) : null, postProcessing: this.postProcessing, hdr: this.hdr, colorSpace: this.colorSpace };
     this.renderer.render(this.scene, this.camera, ctx); this.emit('afterRender', {});
   }
+  /** R7: TAA履歴を捨てる（カメラカット・シーン切替時）。WebGPU等では何もしない。 */
+  resetTaaHistory() { if (this.renderer && this.renderer.resetTaaHistory) this.renderer.resetTaaHistory(); return this; }
   /** 1フレームだけ手動で描画する（stop 中のスクリーンショット等）。 */
   renderOnce() { this._assertAlive(); if (this._contextLost) return false; this._renderFrame(); this._publishStats(); return true; }
   /** 1.3: 外部ループ（Game）から「更新だけ」を 1 フレーム進める（ジョブ・addUpdate・tween・アニメ・システム・Engine 側の物理）。描画は renderOnce()。 */

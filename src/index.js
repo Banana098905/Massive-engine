@@ -117,6 +117,11 @@ import { DEFAULT_PCSS_SETTINGS, PCSS_STATUS, normalizePcssSettings, resolvePcssS
 const PCSS_R6 = { DEFAULT_PCSS_SETTINGS, PCSS_STATUS, normalizePcssSettings, resolvePcssSettings, pcssBlockerAverage, pcssPenumbraRadiusTexels, pcssSeparationWorld };
 Object.assign(EXTRA, PCSS_R6);
 export { DEFAULT_PCSS_SETTINGS, PCSS_STATUS, normalizePcssSettings, resolvePcssSettings, pcssBlockerAverage, pcssPenumbraRadiusTexels, pcssSeparationWorld };
+// R7: 時間的アンチエイリアス（TAA）
+import { DEFAULT_TAA_SETTINGS, TAA_STATUS, normalizeTaaSettings, halton, TAA_JITTER_FRAMES, taaJitter, jitteredViewProjection, taaHistoryWeight, taaClampHistory, taaResolvePixel } from './taa.js';
+const TAA_R7 = { DEFAULT_TAA_SETTINGS, TAA_STATUS, normalizeTaaSettings, halton, TAA_JITTER_FRAMES, taaJitter, jitteredViewProjection, taaHistoryWeight, taaClampHistory, taaResolvePixel };
+Object.assign(EXTRA, TAA_R7);
+export { DEFAULT_TAA_SETTINGS, TAA_STATUS, normalizeTaaSettings, halton, TAA_JITTER_FRAMES, taaJitter, jitteredViewProjection, taaHistoryWeight, taaClampHistory, taaResolvePixel };
 const API = Object.freeze({
   create, Engine, isSupported, version: VERSION, ENGINE_VERSION, API_VERSION, isApiCompatible, parseVersion, formatVersion, ModuleManager, MODULE_STATE, Config, Logger, LOG_LEVELS, MassiveEngineError, Pool, JobQueue, Emitter, RingStat, mat4, quat, vec3, Frustum, Geometry, Texture, Material,
   Node, Group, Scene, Mesh, InstancedMesh, Light, AmbientLight, DirectionalLight, PointLight, SpotLight, Camera, PerspectiveCamera, OrthographicCamera, createGridHelper,

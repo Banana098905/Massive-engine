@@ -1,6 +1,6 @@
 # 状態・納品メモ（PHASE E 形式、段階ごとに更新）
 
-最終更新: 2026-12-29（R6 PCSS）
+最終更新: 2026-12-29（R7 TAA）
 
 ## labキャッシュ混在修正（2026-12-29）
 
@@ -29,7 +29,29 @@
 - 検証: ユニット697合格/1スキップ/失敗0。全labページをモックGLで
   起動し生成シェーダ全件をMesaで実コンパイル確認。実ブラウザ実描画は未確認。
 
-## 実装済み（今回 R6）
+## 実装済み（今回 R7）
+
+- 時間的アンチエイリアス TAA: `postProcessing.setEffect('taa',
+  {enabled, historyWeight, jitterScale, clampGamma, maxVelocity})`
+  （既定OFFで従来と完全同一）。Halton(2,3) 16フレームの投影ジッタ
+  （本パスだけ）+ 履歴バッファ2枚ピンポン（HDR時はRGBA16F）+
+  深度からのカメラ再投影。解決はトーンマップ前のシーン色に対して
+  行い、SSR合成・ブルーム・DOF・FXAAは解決後の色から計算する。
+- ゴースト対策: 近傍3x3の分散クリッピング（平均±clampGamma*標準偏差）
+  と画面速度による履歴重みの低下。再投影先が画面外・初回・解像度
+  変更・ジッタ量変更時は履歴を使わない。`engine.resetTaaHistory()`
+  で明示リセット（カメラカット・シーン切替時）。
+- MSAAとは併用しない（TAA有効フレームは明示MSAAもHDR既定MSAAも
+  止め、`stats.antialias` に 'taa (msaa disabled)' と出す）。
+  状態は `stats.taa` で公開。
+- 実験ページ: `lab/taa.html`（ギザギザだけ。斜めの細い棒と奥へ並ぶ
+  細い柱、動かせる棒1本で残像確認）。全labページの import map 版を
+  `20261229e` へ上げ、新モジュール `src/taa.js` を追加した。
+- 制限（PARTIAL）: 物体速度バッファなし。再投影はカメラ運動のみで、
+  動く物体・透明物・水面・パーティクルは残像が出得る（クリッピング
+  で抑える近似）。SSR自体のノイズは蓄積されない。WebGPU未対応。
+
+## 実装済み（R6）
 
 - PCSS（遮蔽距離で変わる影のぼけ）: `scene.shadowSettings.pcss`
   または方向光 `shadow.pcss`（ライト優先）で
@@ -144,7 +166,11 @@
 
 ## 検証
 
-- `npm test` 全件: **707 pass / 1 skip / 0 fail**（708件、R5+真っ黒修正時点698+新規9）。
+- `npm test` 全件: **716 pass / 1 skip / 0 fail**（717件、R6時点707+新規9）。
+  新規 `tests/unit/taa-r7.test.js` 9件: 設定既定OFF・クランプ、Halton
+  ジッタ（±0.5px・16フレーム循環・全て異なる位置）、ジッタ投影の
+  既知値、履歴重みの速度減衰、分散クリッピング、解決の収束、
+  パイプライン登録、レンダラ配線（本パスだけジッタ・MSAA停止）、公開API。
   新規 `tests/unit/pcss-r6.test.js` 9件: 設定既定OFF・クランプ・合成
   （ライト優先）、遮蔽物平均、半影半径（接触で最小・距離と光源サイズで
   単調増加・上限・ワールド一定）、シェーダ構造（PCSSは生深度、
@@ -173,7 +199,7 @@
 
 ## 未実装（次段階）
 
-R7 TAA / R8ボリュメトリクス本物化 / R9 GI近似拡張 /
+R8ボリュメトリクス本物化 / R9 GI近似拡張 /
 R10物理大気 / R11材質プリセット / R12品質・性能。詳細は `phase-b-design.md`。
 
 ## 制約・既知の問題
@@ -192,6 +218,10 @@ R10物理大気 / R11材質プリセット / R12品質・性能。詳細は `pha
 ## 動作確認方法（本人用、個別の枠）
 
 push後:
+- ギザギザだけ: https://banana098905.github.io/Massive-engine/lab/taa.html
+  斜めの細い棒と奥の細い柱で、縁の階段とちらつきがTAAで抑えられるか。
+  TAAを切ると階段が戻るか。履歴の重みを上げると滑らかになる代わり、
+  棒を動かしたとき残像が増えるか。残像の抑えを小さくすると残像が減るか。
 - 影だけ: https://banana098905.github.io/Massive-engine/lab/shadow.html
   同じ球3個の影で、地面に接した影の縁が鋭く、浮くほど広くぼけるか。
   PCSSを切ると全部同じぼけ方に戻るか。光源の大きさを上げると
@@ -219,6 +249,11 @@ push後:
 
 ## 変更ファイル（今回）
 
+R7: src/taa.js（新規）, src/postprocessing.js, src/renderer.js,
+src/engine.js, src/index.js, lab/taa.html（新規）, lab/*.html
+（import map版上げ+taa.js追加）, index.html,
+tests/unit/taa-r7.test.js（新規）, tests/unit/lab-pages.test.js（ページ一覧）,
+docs/rendering-next/ 3文書
 R6: src/pcss.js（新規）, src/shaders.js, src/renderer.js, src/node.js,
 src/index.js, lab/shadow.html（新規）, lab/*.html（import map版上げ+
 pcss.js追加）, index.html, tests/unit/pcss-r6.test.js（新規）,
