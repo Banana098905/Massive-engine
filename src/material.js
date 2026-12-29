@@ -25,6 +25,12 @@ export class Material {
     this.name = o.name || '';
     this.color = parseColor(o.color === undefined ? 0xffffff : o.color, [1, 1, 1]);
     this.emissive = parseColor(o.emissive === undefined ? 0x000000 : o.emissive, [0, 0, 0]);
+    // R3: color/emissive の色空間。'srgb'（既定、作者指定の表示色）か
+    // 'linear'（すでにリニア値。金属プリセットの測定F0はこちら）。
+    // engine の colorSpace:'linear' のときだけ変換に使われ、legacy では無視される。
+    if (o.colorSpace !== undefined && o.colorSpace !== 'srgb' && o.colorSpace !== 'linear')
+      throw new RangeError(`Material colorSpace は srgb / linear のいずれかです（受け取った値: ${String(o.colorSpace)}）`);
+    this.colorSpace = o.colorSpace || 'srgb';
     this.opacity = o.opacity === undefined ? 1 : o.opacity;
     this.transparent = o.transparent === undefined ? this.opacity < 1 : !!o.transparent;
     this.map = o.map || null;
@@ -75,7 +81,10 @@ export class Material {
       color: preset.color.slice(),
       roughness: preset.roughness,
       metallic: 1,
+      // プリセット色は測定F0（リニア値）。color を上書きした場合は
+      // 作者指定の表示色として sRGB 扱いにする（明示指定があればそちら）。
       ...opts,
+      colorSpace: opts.colorSpace || (opts.color !== undefined ? 'srgb' : 'linear'),
       pbr: true,
       metalPreset: name,
     });

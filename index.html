@@ -33,6 +33,7 @@ footer{max-width:1080px;margin:auto;padding:0 20px 36px;color:#7f9ab5;font-size:
 <a class="btn" href="lab/metal.html">金属</a>
 <a class="btn" href="lab/rain.html">雨</a>
 <a class="btn" href="lab/probe.html">反射プローブだけ</a>
+<a class="btn" href="lab/color.html">色だけ（リニア）</a>
 </div>
 <div style="color:#9fb6cc;font-size:12.5px;margin-top:6px">雨は筋をカメラ向きの細い四角形にして、太さと濃さが距離で変わる形に作り替えた（近くで1本だけ太くならない）。各枠の詳しい説明は下のカードに。</div>
 </div></div>
@@ -40,6 +41,9 @@ footer{max-width:1080px;margin:auto;padding:0 20px 36px;color:#7f9ab5;font-size:
 <section class="card"><h2>金属の光沢</h2><span class="badge exp">実験中</span>
 <p>金属の球1個だけを大きく置き、鉄・クローム・金・銅と粗さを切り替えて比べる。空の映り込み近似が既定で効く。本格的な環境マップ（段階2）は待ち。</p>
 <div class="links"><a class="btn" href="lab/metal.html">金属の実験へ</a><a class="btn" href="examples/pbr-demo.html">PBR比較</a></div></section>
+<section class="card"><h2>色（リニア色空間 R3）</h2><span class="badge exp">実験中</span>
+<p>灰色の段階と彩度の高い色の球だけ。従来（表示値のまま計算）とリニア（色を直してから光を計算し、最後に表示色へ戻す）を切り替えて比べる。映り込みの色の正しさもここで決まる。</p>
+<div class="links"><a class="btn" href="lab/color.html">色だけ</a></div></section>
 <section class="card"><h2>水</h2><span class="badge exp">実験中</span>
 <p>段階3。波の法線、平面反射、画面内屈折、深さの色、岸の泡、太陽の光の道、波紋。屈折は画面内のみ（部分実装）。</p>
 <div class="links"><a class="btn" href="lab/water.html">水だけ</a></div></section>

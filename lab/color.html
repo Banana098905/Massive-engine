@@ -1,0 +1,70 @@
+<!doctype html><html lang="ja"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>色の実験 — MASSIVE ENGINE 実験場</title><style>html,body{margin:0;height:100%;background:#0b1220;color:#e8f0f8;font:14px system-ui}canvas{width:100vw;height:100vh;display:block}
+.panel{position:fixed;top:12px;left:12px;background:rgba(14,21,34,.92);border:1px solid #1d2b3f;border-radius:10px;padding:12px;width:300px}
+.panel h1{font-size:15px;margin:0 0 8px}.row{display:flex;gap:8px;align-items:center;margin:6px 0}
+.row label{flex:1;color:#9fb6cc;font-size:12px}input[type=range]{flex:1.2;accent-color:#5aa6e8}
+.val{width:44px;text-align:right;font-family:ui-monospace,monospace;font-size:12px}
+.btns{display:flex;gap:6px;margin:8px 0}.btns button{flex:1;background:#16233a;color:#cfe2f5;border:1px solid #2a405f;border-radius:7px;padding:6px 0;cursor:pointer;font-size:12px}
+.btns button.on{background:#2b5f9e;border-color:#5aa6e8;color:#fff}
+a{color:#8fc3ff;font-size:12px}</style></head><body>
+<canvas id="view"></canvas>
+<div class="panel"><h1>色だけ（リニア色空間 R3）</h1>
+<div class="btns" id="mode">
+<button data-mode="legacy">従来 legacy</button><button data-mode="linear" class="on">リニア linear</button>
+</div>
+<div class="row"><label>トーンマッピング（ACES）</label><input id="toneOn" type="checkbox" checked></div>
+<div class="row"><label>露出 exposure</label><input id="expo" type="range" min="0.2" max="3" step="0.05" value="1.15"><span class="val" id="expoV">1.15</span></div>
+<div class="row"><label>太陽の強さ</label><input id="sunI" type="range" min="0" max="4" step="0.05" value="1.9"><span class="val" id="sunIV">1.9</span></div>
+<p style="color:#7f9ab5;font-size:11px;margin:8px 0">灰色の段階と彩度の高い色の球だけ。linear では色をリニアへ直してから光を計算し、最後に表示色へ戻す。中間調が締まり、赤・青が濁らず、明るい所の色が残るかを見る。legacy は従来どおり表示値のまま計算する。ドラッグで回転。</p>
+<p id="stat" style="color:#7f9ab5;font-size:11px;margin:8px 0;font-family:ui-monospace,monospace"></p>
+<a href="../index.html">実験場トップへ戻る</a></div>
+<script type="module">
+import * as ME from '../src/index.js';
+const engine = new ME.Engine({ canvas: document.getElementById('view'), controls: true, background: '#8fb4d4', antialias: true, colorSpace: 'linear' });
+const scene = engine.scene;
+scene.environmentAuto = { intensity: 0.9 };
+scene.add(new ME.AmbientLight(0xdfeaf5, 0.12));
+const sun = new ME.DirectionalLight(0xffe2bd, 1.9, { direction: [-0.5, -0.7, -0.4], castShadow: true });
+scene.add(sun);
+const floor = new ME.Mesh(ME.Geometry.box(30, 0.4, 18),
+  new ME.Material({ color: '#565d66', pbr: true, metallic: 0, roughness: 0.92 }),
+  { receiveShadow: true });
+floor.setPosition(0, -0.2, 0); scene.add(floor);
+// 色だけ: 灰色5段階（上段）と彩度の高い色5色（下段）。飾りは置かない
+const grays = ['#1a1a1a', '#404040', '#808080', '#c0c0c0', '#f2f2f2'];
+const hues = ['#d92323', '#e07b1f', '#e8c832', '#2e9e4f', '#2456d6'];
+grays.forEach((c, i) => {
+  const m = new ME.Mesh(ME.Geometry.sphere(0.85, 48, 32),
+    new ME.Material({ color: c, pbr: true, metallic: 0, roughness: 0.55 }),
+    { castShadow: true, receiveShadow: true });
+  m.setPosition((i - 2) * 2.1, 0.85, -1.6); scene.add(m);
+});
+hues.forEach((c, i) => {
+  const m = new ME.Mesh(ME.Geometry.sphere(0.85, 48, 32),
+    new ME.Material({ color: c, pbr: true, metallic: 0, roughness: 0.4 }),
+    { castShadow: true, receiveShadow: true });
+  m.setPosition((i - 2) * 2.1, 0.85, 1.4); scene.add(m);
+});
+engine.camera.setPosition(0, 4.2, 11.5);
+engine.camera.lookAt(0, 0.7, 0);
+const pp = engine.postProcessing;
+const $ = id => document.getElementById(id);
+function applyPost() {
+  pp.setEffect('toneMapping', { enabled: $('toneOn').checked, mode: 'aces', exposure: +$('expo').value });
+}
+applyPost();
+$('toneOn').onchange = applyPost;
+$('expo').oninput = e => { $('expoV').textContent = e.target.value; applyPost(); };
+$('sunI').oninput = e => { sun.intensity = +e.target.value; $('sunIV').textContent = e.target.value; };
+$('mode').addEventListener('click', e => {
+  const mode = e.target.dataset && e.target.dataset.mode;
+  if (!mode) return;
+  engine.setColorSpace(mode);
+  for (const btn of $('mode').children) btn.classList.toggle('on', btn.dataset.mode === mode);
+});
+engine.addUpdate(() => {
+  const st = engine.renderer.stats;
+  $('stat').textContent = 'colorSpace: ' + st.colorSpace + (st.colorSpaceReason ? '（' + st.colorSpaceReason + '）' : '') + ' / hdr: ' + st.hdr;
+});
+engine.start();
+</script></body></html>

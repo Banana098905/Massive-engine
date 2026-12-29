@@ -15,6 +15,12 @@ export class Texture {
     this.minFilter = options.minFilter || 'mipmap'; // 'nearest' | 'linear' | 'mipmap'
     this.magFilter = options.magFilter || 'linear'; // 'nearest' | 'linear'
     this.flipY = options.flipY !== false;
+    // R3: カラーテクスチャ（map / emissiveMap）の色空間。'srgb'（既定）か
+    // 'linear'（すでにリニア値の色データ）。法線・roughness等のデータ
+    // テクスチャは色ではないので変換対象外（この値は使われない）。
+    if (options.colorSpace !== undefined && options.colorSpace !== 'srgb' && options.colorSpace !== 'linear')
+      throw new RangeError(`Texture colorSpace は srgb / linear のいずれかです（受け取った値: ${String(options.colorSpace)}）`);
+    this.colorSpace = options.colorSpace || 'srgb';
     this.version = 0;
     this.url = options.url || null;
     this.params = options.params || null; // 手続き型テクスチャの生成条件（シーンJSON用）

@@ -22,6 +22,7 @@ import { ResourceManager } from './resources.js';
 import { DebugDraw } from './debug.js';
 import { RigidBodyWorld } from './rigid/world.js';
 import { PostProcessPipeline } from './postprocessing.js';
+import { normalizeColorSpace } from './color-space.js';
 import { SoftwareOcclusionCuller } from './occlusion.js';
 import { ParticleManager } from './gpu-particles.js';
 import { CullingManager } from './gpu-culling.js';
@@ -71,6 +72,9 @@ export class Engine extends Emitter {
     this.postProcessing = new PostProcessPipeline(o.postProcessing || {});
     /** P3: HDR（RGBA16F）描画。未対応環境では LDR に落ち、理由を stats に出す（偽装しない）。 */
     this.hdr = !!o.hdr;
+    /** R3: 色空間。'legacy'（既定・従来互換）| 'linear'（sRGB入出力、リニア照明）。
+     * 実行中は setColorSpace() / setOptions({colorSpace}) で切り替えられる。 */
+    this.colorSpace = normalizeColorSpace(o.colorSpace);
     this._errorHandler = (e, src) => this._reportError(e, src);
     this._onStats = typeof o.onStats === 'function' ? o.onStats : null;
     if (typeof o.onError === 'function') this.on('error', o.onError);
@@ -335,7 +339,7 @@ export class Engine extends Emitter {
     if (this._pendingBackend) throw new MassiveEngineError('WebGPU バックエンドの初期化が完了していません。await engine.initializeAsync() を先に呼んでください。', 'E_BACKEND_NOT_READY');
     this.resize(); this.emit('beforeRender', {});
     const st = ADAPTIVE_STEPS[this.adaptive.enabled ? this.adaptive.level : 0];
-    const ctx = { time: this._time, shadows: this._shadowsOn(), shadowMapSize: Math.max(256, Math.round(this.quality.shadowMapSize * (st.shadow || 1))), lodBias: this.quality.lodBias * st.lod, shadowCenter: this.controls ? Array.from(this.controls.target) : null, postProcessing: this.postProcessing, hdr: this.hdr };
+    const ctx = { time: this._time, shadows: this._shadowsOn(), shadowMapSize: Math.max(256, Math.round(this.quality.shadowMapSize * (st.shadow || 1))), lodBias: this.quality.lodBias * st.lod, shadowCenter: this.controls ? Array.from(this.controls.target) : null, postProcessing: this.postProcessing, hdr: this.hdr, colorSpace: this.colorSpace };
     this.renderer.render(this.scene, this.camera, ctx); this.emit('afterRender', {});
   }
   /** 1フレームだけ手動で描画する（stop 中のスクリーンショット等）。 */
@@ -408,6 +412,8 @@ export class Engine extends Emitter {
   add(...nodes) { this._assertAlive(); this.scene.add(...nodes); return this; }
   remove(...nodes) { this._assertAlive(); this.scene.remove(...nodes); return this; }
   setBackground(c) { parseColor(c, this.scene.background); return this; }
+  /** R3: 色空間を切り替える。'legacy'（既定）| 'linear'。次のフレームから効く。 */
+  setColorSpace(value) { this._assertAlive(); this.colorSpace = normalizeColorSpace(value); return this; }
   /** P3: IBL 用の環境マップを設定する（null で解除）。 */
   setEnvironment(env) { this._assertAlive(); this.scene.environment = env || null; return this; }
   addDefaultLights() {
@@ -487,6 +493,7 @@ export class Engine extends Emitter {
         case 'renderScale': case 'shadows': case 'lodBias': case 'shadowMapSize': this.setQuality({ [k]: k === 'shadows' ? !!o[k] : o[k] }); break;
         case 'adaptiveQuality': { const v = o[k]; this.adaptive.enabled = typeof v === 'object' ? v.enabled !== false : !!v; if (typeof v === 'object') { if (v.targetFps) this.adaptive.targetFps = v.targetFps; if (v.minScale) this.adaptive.minScale = v.minScale; } if (!this.adaptive.enabled) { this.adaptive.reset(); this.resize(true); } break; }
         case 'background': this.setBackground(o[k]); break;
+        case 'colorSpace': this.setColorSpace(o[k]); break;
         case 'maxPixelRatio': this._maxPixelRatio = o[k]; this.resize(true); break;
         case 'pauseWhenHidden': this._pauseWhenHidden = !!o[k]; break;
         case 'maxFrameDt': this._maxFrameDt = o[k]; break;

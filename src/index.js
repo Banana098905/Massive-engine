@@ -29,6 +29,7 @@ import { Game, GameLoop, World as GameWorld, SparseSet, GameInput, normalizeSour
 import * as WORLD from './world/index.js';
 import { RigidBodyWorld, BODY_STATIC, BODY_DYNAMIC, BODY_KINEMATIC, generateManifold, DistanceConstraint, BallSocketConstraint, HingeConstraint, SpringConstraint, FixedConstraint, SliderConstraint, ConeConstraint, GenericConstraint, computeLocalInertia } from './rigid/index.js';
 import { PostProcessPipeline, toneMapRGB, TONEMAP_MODES } from './postprocessing.js';
+import { COLOR_SPACE_MODES, COLOR_SPACE_STATUS, normalizeColorSpace, srgbToLinearValue, linearToSrgbValue, srgbToLinearRGB, linearToSrgbRGB } from './color-space.js';
 import { EnvironmentMap, shBasis, shIrradiance, shConvolveIrradiance, encodeRGBE, decodeRGBE, ANALYTIC_ENV_DEFAULTS, normalizeAnalyticEnvironmentOptions, analyticSkyColor, analyticEnvironmentData, deriveAnalyticEnvironment, analyticEnvironmentKey, hammersley, importanceSampleGGX, sampleEquirect, prefilterEnvironmentGGX, computeBrdfLut, getSharedBrdfLutTexture } from './ibl.js';
 import { ReflectionProbe, normalizeReflectionProbeOptions, reflectionProbeWeightAt, boxProjectDirection, selectReflectionProbes, cubeFacesToEquirect, REFLECTION_PROBE_RESOLUTIONS, REFLECTION_PROBE_UPDATE_MODES, MAX_ACTIVE_REFLECTION_PROBES, REFLECTION_PROBE_STATUS } from './reflection-probe.js';
 import { NavigationGrid } from './navigation.js';
@@ -98,6 +99,10 @@ export { hammersley, importanceSampleGGX, sampleEquirect, prefilterEnvironmentGG
 const REFLECTION_PROBE = { ReflectionProbe, normalizeReflectionProbeOptions, reflectionProbeWeightAt, boxProjectDirection, selectReflectionProbes, cubeFacesToEquirect, REFLECTION_PROBE_RESOLUTIONS, REFLECTION_PROBE_UPDATE_MODES, MAX_ACTIVE_REFLECTION_PROBES, REFLECTION_PROBE_STATUS };
 Object.assign(EXTRA, REFLECTION_PROBE);
 export { ReflectionProbe, normalizeReflectionProbeOptions, reflectionProbeWeightAt, boxProjectDirection, selectReflectionProbes, cubeFacesToEquirect, REFLECTION_PROBE_RESOLUTIONS, REFLECTION_PROBE_UPDATE_MODES, MAX_ACTIVE_REFLECTION_PROBES, REFLECTION_PROBE_STATUS };
+// 2026-12-29 R3: リニア色空間
+const COLOR_SPACE = { COLOR_SPACE_MODES, COLOR_SPACE_STATUS, normalizeColorSpace, srgbToLinearValue, linearToSrgbValue, srgbToLinearRGB, linearToSrgbRGB };
+Object.assign(EXTRA, COLOR_SPACE);
+export { COLOR_SPACE_MODES, COLOR_SPACE_STATUS, normalizeColorSpace, srgbToLinearValue, linearToSrgbValue, srgbToLinearRGB, linearToSrgbRGB };
 const API = Object.freeze({
   create, Engine, isSupported, version: VERSION, ENGINE_VERSION, API_VERSION, isApiCompatible, parseVersion, formatVersion, ModuleManager, MODULE_STATE, Config, Logger, LOG_LEVELS, MassiveEngineError, Pool, JobQueue, Emitter, RingStat, mat4, quat, vec3, Frustum, Geometry, Texture, Material,
   Node, Group, Scene, Mesh, InstancedMesh, Light, AmbientLight, DirectionalLight, PointLight, SpotLight, Camera, PerspectiveCamera, OrthographicCamera, createGridHelper,

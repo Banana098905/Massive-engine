@@ -1,4 +1,5 @@
 /* GLSL ES 3.00 シェーダ生成。プログラムは defines の組み合わせごとに遅延生成される。 */
+import { SRGB_DECODE_GLSL } from './color-space.js';
 export const MAX_DIR = 2, MAX_POINT = 8, MAX_SPOT = 4;
 /** 影を持てる点光源・スポットの上限。点光源は6タイル、スポットは1タイルを 4x4 のアトラスに使う。 */
 export const MAX_SHADOW_POINT = 2, MAX_SHADOW_SPOT = 2, LOCAL_TILES = 4;
@@ -74,6 +75,7 @@ precision highp sampler2DShadow;
 in vec3 v_normal; in vec3 v_world; in vec2 v_uv; in vec3 v_color;
 ${f.TANGENT ? 'in vec4 v_tangent;' : ''}
 out vec4 outColor;
+${f.LINEAR ? SRGB_DECODE_GLSL : ''}
 uniform vec3 u_color; uniform float u_opacity; uniform vec3 u_emissive;
 uniform float u_specular; uniform float u_shininess; uniform float u_alphaTest;
 ${f.SURFACE ? `uniform float u_timeF; uniform int u_surfType; uniform vec4 u_surfA; uniform vec4 u_surfB; uniform vec4 u_surfC;
@@ -228,8 +230,8 @@ ${f.BRDFLUT ? '  vec2 AB = texture(u_brdfLut, vec2(clamp(NoV, 0.0, 1.0), clamp(r
   return f0 * AB.x + AB.y;`}
 }` : ''}
 void main(){
-  vec4 base = vec4(u_color * v_color, 1.0);
-${f.MAP ? '  base *= texture(u_map, v_uv);' : ''}
+  vec4 base = vec4(u_color * ${f.LINEAR ? 'meSrgbToLinear(v_color)' : 'v_color'}, 1.0);
+${f.MAP ? (f.MAP_SRGB ? '  { vec4 mt = texture(u_map, v_uv); base *= vec4(meSrgbToLinear(mt.rgb), mt.a); }' : '  base *= texture(u_map, v_uv);') : ''}
 ${f.FADE ? '  { float th = bayer4(gl_FragCoord.xy); if (u_fadeOut > 0.5 ? (th < u_fade) : (th >= u_fade)) discard; }' : ''}
   float alpha = u_opacity * base.a;
 ${f.ALPHATEST ? '  if (alpha < u_alphaTest) discard;' : ''}
@@ -242,7 +244,7 @@ ${f.UNLIT ? '  outColor = vec4(base.rgb + u_emissive, alpha);' : `  vec3 N = nor
 ${f.NORMALMAP ? '  N = perturbNormal(N);' : ''}
   vec3 V = normalize(u_cam - v_world);
 ${f.PBR ? `  float metallicF = u_metallic; float roughnessF = u_roughness; float aoF = 1.0; vec3 emissiveF = u_emissive;
-${f.PBRMAPS ? '  roughnessF *= texture(u_roughnessMap, v_uv).g; metallicF *= texture(u_metallicMap, v_uv).b; aoF = texture(u_aoMap, v_uv).r; emissiveF *= texture(u_emissiveMap, v_uv).rgb;' : ''}
+${f.PBRMAPS ? `  roughnessF *= texture(u_roughnessMap, v_uv).g; metallicF *= texture(u_metallicMap, v_uv).b; aoF = texture(u_aoMap, v_uv).r; emissiveF *= ${f.EMISSIVE_SRGB ? 'meSrgbToLinear(texture(u_emissiveMap, v_uv).rgb)' : 'texture(u_emissiveMap, v_uv).rgb'};` : ''}
   roughnessF = clamp(roughnessF, 0.0, 1.0); metallicF = clamp(metallicF, 0.0, 1.0);
   float a = max(0.04, roughnessF * roughnessF);
   vec3 F0 = mix(vec3(0.04), base.rgb, metallicF);

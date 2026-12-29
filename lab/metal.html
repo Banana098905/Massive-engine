@@ -22,6 +22,7 @@ a{color:#8fc3ff;font-size:12px}</style></head><body>
 <div class="row"><label>解析環境（空・地面・太陽）</label><input id="envOn" type="checkbox" checked></div>
 <div class="row"><label>反射プローブ（この場所の周囲）</label><input id="probeOn" type="checkbox"></div>
 <div class="row"><label>トーンマッピング＋ブルーム</label><input id="postOn" type="checkbox" checked></div>
+<div class="row"><label>リニア色空間（R3）</label><input id="linearOn" type="checkbox"></div>
 <p style="color:#7f9ab5;font-size:11px;margin:8px 0">この球がスライダー対象。解析環境はGGXで事前フィルタ済み（粗さごとに映り込みが正しく広がる）。切ると従来のシェーダ近似と比較できる。太陽を下げると夕方の映り込みになる。ドラッグで回転。</p>
 <a href="../index.html">実験場トップへ戻る</a></div>
 <script type="module">
@@ -80,6 +81,7 @@ $('envI').oninput = e => { envAuto.intensity = +e.target.value; $('envIV').textC
 $('envOn').onchange = e => { scene.environmentAuto = e.target.checked ? envAuto : false; };
 $('probeOn').onchange = e => { probe.enabled = e.target.checked; if (probe.enabled) probe.invalidate(); };
 $('postOn').onchange = e => applyPost(e.target.checked);
+$('linearOn').onchange = e => engine.setColorSpace(e.target.checked ? 'linear' : 'legacy');
 $('presets').addEventListener('click', e => {
   const name = e.target.dataset && e.target.dataset.metal;
   if (!name || !heroMats[name]) return;
