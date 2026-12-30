@@ -7,10 +7,11 @@
   const VIDEO = q.get('video') === '1', OGP = q.get('ogp') === '1', CAPTION = q.get('caption') === '1', SHOT = q.get('shot') === '1';
   const ua = navigator.userAgent || '';
   const coarse = matchMedia('(pointer:coarse)').matches;
-  let tier = q.get('q'); // low | mid | high
+  let tier = q.get('q'); // low | mid | high | ultra
+  if (!['low', 'mid', 'high', 'ultra'].includes(tier)) tier = null;
   if (!tier) tier = (/Android|iPhone|iPad|iPod|Mobile/i.test(ua) || (coarse && Math.min(screen.width, screen.height) < 900)) ? 'low' : 'high';
-  const LOW = tier === 'low', MID = tier === 'mid';
-  const density = LOW ? 0.45 : MID ? 0.75 : 1;
+  const LOW = tier === 'low', MID = tier === 'mid', ULTRA = tier === 'ultra';
+  const density = LOW ? 0.45 : MID ? 0.75 : ULTRA ? 1.3 : 1;
   if (VIDEO || OGP) document.body.classList.add('clean');
   const setProg = (p, msg) => { $('barI').style.width = (p * 100) + '%'; if (msg) $('lmsg').textContent = msg; };
   const tick = () => new Promise(r => setTimeout(r, 0));
@@ -36,8 +37,9 @@
 
   // ---------------- 共有ユニフォーム（配列は参照のまま全マテリアルで共有） ----------------
   const SUN = [0, 0.1, -1], SUNCOL = [1.9, 1.0, 0.5];
-  const ENV = [0.0, 0.55, 0.0, LOW ? 20 : 34];   // x: sunElev(rad) y: 風 z: 時間 w: 反射レイマーチ段数
-  const SHARED = () => ({ sunDir: SUN, sunCol: SUNCOL, env: ENV });
+  const ENV = [0.0, 0.55, 0.0, LOW ? 20 : ULTRA ? 46 : 34];   // x: sunElev(rad) y: 風 z: 時間 w: 反射レイマーチ段数
+  const TUNE = [1.0, 1.0, 0.0, 0.0];   // x: 霧の量 y: 水の細波（HUDスライダー）
+  const SHARED = () => ({ sunDir: SUN, sunCol: SUNCOL, env: ENV, tune: TUNE });
   const mkCustom = (def, extra) => ({
     common: S.VCOMMON, fcommon: S.FCOMMON + (def.fcommon || ''), vertex: def.vertex, fragment: def.fragment,
     uniforms: Object.assign(SHARED(), extra || {})
@@ -63,7 +65,7 @@
 
   // ---------------- 地形メッシュ ----------------
   setProg(0.28, '地形メッシュを構築中…'); await tick();
-  const NXh = LOW ? 130 : 170, nAhead = LOW ? 220 : 320, nBehind = 54, XR = 1700, AHEAD = 2550, BEHIND = 330, ZC = 100;
+  const NXh = LOW ? 130 : ULTRA ? 195 : 170, nAhead = LOW ? 220 : ULTRA ? 370 : 320, nBehind = 54, XR = 1700, AHEAD = 2550, BEHIND = 330, ZC = 100;
   const xsA = [], zsA = [];
   for (let i = -NXh; i <= NXh; i++) { const u = i / NXh; xsA.push(XR * Math.sign(u) * Math.pow(Math.abs(u), 1.7)); }
   for (let j = nBehind; j >= 1; j--) zsA.push(ZC + BEHIND * Math.pow(j / nBehind, 1.7));
@@ -168,7 +170,7 @@
   const rnd = rngOf(777);
   const treeCustom = () => mkCustom(S.TREE, { swayAmp: 0.55 });
   const treeMat = new E.Material({ color: 0xffffff, vertexColors: true, doubleSided: true, specular: 0, custom: treeCustom() });
-  const treeHi = conifer({ seed: 11, H: 1, R: 0.24, layers: LOW ? 8 : 11, blades: LOW ? 9 : 14, segs: 3, droop: 0.34, trunkR: 0.022, trunkSeg: 6 });
+  const treeHi = conifer({ seed: 11, H: 1, R: 0.24, layers: LOW ? 8 : ULTRA ? 13 : 11, blades: LOW ? 9 : ULTRA ? 16 : 14, segs: 3, droop: 0.34, trunkR: 0.022, trunkSeg: 6 });
   const treeMd = conifer({ seed: 12, H: 1, R: 0.24, layers: 8, blades: 7, segs: 2, droop: 0.34, trunkR: 0.022, trunkSeg: 4 });
   const treeLo = conifer({ seed: 13, H: 1, R: 0.24, layers: 5, blades: 5, segs: 1, droop: 0.3, trunkR: 0.022, trunkSeg: 3 });
   const treeHero = conifer({ seed: 21, H: 1, R: 0.36, layers: LOW ? 14 : 20, blades: LOW ? 14 : 20, segs: 4, droop: 0.30, trunkR: 0.026, trunkSeg: 9 });
@@ -220,7 +222,7 @@
 
   // 草（手前に重点配置、風で揺れる）
   const grassMat = new E.Material({ color: 0xffffff, vertexColors: true, doubleSided: true, specular: 0, custom: mkCustom(S.GRASS, { swayAmp: 1.0 }) });
-  const grassGeo = grassClump(31, LOW ? 5 : 8), grassLod = grassClump(32, 3);
+  const grassGeo = grassClump(31, LOW ? 5 : ULTRA ? 10 : 8), grassLod = grassClump(32, 3);
   const grass = [];
   { const N = Math.round(26000 * density);
     for (let i = 0; i < N; i++) {
@@ -239,7 +241,7 @@
   const ambient = new E.AmbientLight(0x050608, 1); engine.add(ambient);
   const sunLight = new E.DirectionalLight(0xffa860, 1.4, {
     direction: [-0.3, -0.1, 0.9], castShadow: !LOW,
-    shadow: { mapSize: LOW ? 1024 : 2048, extent: 120, target: [0, 0, 60], bias: 0.0009, normalBias: 0.06 }
+    shadow: { mapSize: LOW ? 1024 : ULTRA ? 3072 : 2048, extent: 120, target: [0, 0, 60], bias: 0.0009, normalBias: 0.06 }
   });
   engine.add(sunLight);
   let todValue = parseFloat(q.get('t') || $('tod').value);
@@ -259,6 +261,8 @@
   }
   setTime(todValue);
   $('tod').oninput = e => setTime(parseFloat(e.target.value));
+  if ($('fog')) $('fog').oninput = e => { TUNE[0] = parseFloat(e.target.value); };
+  if ($('ripple')) $('ripple').oninput = e => { TUNE[1] = parseFloat(e.target.value); };
 
   // ---------------- ポストプロセス（ブルーム・太陽グロー・色調・ビネット） ----------------
   const GRADE = `
@@ -276,9 +280,10 @@
     float asp=uResolution.x/uResolution.y;
     vec3 c0=color.rgb; vec3 bl=vec3(0.);
     for(int i=0;i<12;i++){ float a=float(i)*.5236+.2; vec2 o=vec2(cos(a),sin(a))*px;
-      bl+=max(texture(uSource,uv+o*7.*rs).rgb-.66,0.)*1.0;
-      bl+=max(texture(uSource,uv+o*22.*rs).rgb-.62,0.)*.9;
-      bl+=max(texture(uSource,uv+o*60.*rs).rgb-.58,0.)*.7; }
+      vec3 b1=texture(uSource,uv+o*7.*rs).rgb, b2=texture(uSource,uv+o*22.*rs).rgb, b3=texture(uSource,uv+o*60.*rs).rgb;
+      bl+=b1*smoothstep(.52,.98,dot(b1,vec3(.34)))*1.0;
+      bl+=b2*smoothstep(.50,.95,dot(b2,vec3(.34)))*.9;
+      bl+=b3*smoothstep(.48,.92,dot(b3,vec3(.34)))*.7; }
     bl/=12.;
     vec2 sp=u_grade_sun.xy; float vis=u_grade_sun.z;
     float occ=smoothstep(.45,.9,dot(texture(uSource,clamp(sp,vec2(.01),vec2(.99))).rgb,vec3(.34)));
@@ -291,7 +296,11 @@
     color.rgb=mix(vec3(l),color.rgb,1.06);
     color.rgb*=mix(vec3(.93,.99,1.07),vec3(1.07,1.0,.91),smoothstep(.08,.75,l));
     color.rgb*=u_grade_p.z;
-    vec3 x=clamp(color.rgb,0.,1.); color.rgb=mix(color.rgb,x*x*(3.-2.*x),.30);
+    // ACES寄りのトーンカーブ（近似式）: ハイライトを潰さず肩で丸める。色収差は入れない
+    { vec3 ax=max(color.rgb,0.)*1.12;
+      vec3 aces=clamp((ax*(2.51*ax+.03))/(ax*(2.43*ax+.59)+.14),0.,1.);
+      color.rgb=mix(color.rgb,aces,.55); }
+    vec3 x=clamp(color.rgb,0.,1.); color.rgb=mix(color.rgb,x*x*(3.-2.*x),.22);
     vec2 qq=uv-.5; qq.x*=asp*.8; float vg=1.-dot(qq,qq)*.95; color.rgb*=mix(1.,clamp(vg,0.,1.),.85);
     float gn=fract(sin(dot(gl_FragCoord.xy+u_grade_p.w,vec2(12.9898,78.233)))*43758.5453); color.rgb+=(gn-.5)*(1.6/255.);`;
   const GP = [0.32, 1.0, 1.04, 0], GSUN = [0.5, 0.5, 0, 1];

@@ -1,4 +1,9 @@
-/* shaders.js — 景色デモ用のGLSL。MASSIVE ENGINE の Material.custom フック（本デモ用パッチ）に渡す。 */
+/* shaders.js — 景色デモ用のGLSL。MASSIVE ENGINE の Material.custom フック（本デモ用パッチ）に渡す。
+   2026-12-30 改良: R1〜R12＋水改良の知見を独自シェーダへ移植。
+   水=方向性細波＋斜面分散による反射ぼかし＋GGX太陽反射＋岸際フェード/泡＋浅瀬散乱＋波長別吸収。
+   空=Rayleigh/Mie近似の散乱＋夕焼け帯＋反対側の地球影/ビーナスベルト＋日没後の星＋雲縁の光。
+   霧=解析的な高度霧＋湖面の霧層＋前方散乱（単一の applyFog のみ。二重霧にしない）。
+   u_tune: x=霧の量 y=水の細波 z,w=未使用（landscape.js の HUD スライダーと共有）。 */
 (function (root) {
   'use strict';
   // ハイトマップ範囲（world→UV）。landscape.js と一致させる。
@@ -20,32 +25,67 @@ float fbm3(vec2 p){ float a=.5,s=0.; for(int i=0;i<3;i++){ s+=a*vn(p); p=p*2.03+
 float vn3(vec3 p){ return (vn(p.xz+p.y*1.7)+vn(p.yz*1.3+p.x*.9)+vn(p.xy*1.1+p.z*1.3))*.3333; }
 vec2 hmUV(vec2 xz){ return (xz-vec2(HX0,HZ0))/vec2(HW,HD); }
 float dayAmt(){ return smoothstep(-.07,.07,u_sunDir.y); }
+// Henyey-Greenstein 位相関数（Mie前方散乱・霧の前方散乱に使う単一散乱近似）
+float hgPhase(float mu,float g){ float g2=g*g; return (1.-g2)/pow(max(1.+g2-2.*g*mu,1e-4),1.5); }
 
 vec3 skyGrad(vec3 d){
   float sy=u_sunDir.y; float day=smoothstep(-.25,.12,sy);
+  float tw=smoothstep(-.3,.1,sy);
   float h=clamp(d.y,0.,1.);
-  vec3 zen=mix(vec3(.010,.020,.065),vec3(.075,.165,.36),day);
-  vec3 mid=mix(vec3(.045,.065,.15),vec3(.30,.44,.62),day);
-  vec3 hor=mix(vec3(.09,.09,.19),vec3(.62,.64,.72),day);
-  vec3 col=mix(hor,mid,smoothstep(0.,.2,h)); col=mix(col,zen,smoothstep(.1,.9,h));
   vec2 hd=normalize(d.xz+vec2(1e-4)); vec2 sd=normalize(u_sunDir.xz);
   float az=max(dot(hd,sd),0.);
-  float sdot=max(dot(d,u_sunDir),0.);
-  float tw=smoothstep(-.3,.1,sy);
+  float mu=dot(d,u_sunDir);
+  // 太陽高度で色が変わる大気: 低いほど透過光は赤く、天頂は深い青に沈む
+  float lowSun=pow(clamp(1.-max(sy,0.)*4.5,0.,1.),1.6);
+  vec3 zen=mix(vec3(.008,.016,.055),vec3(.070,.155,.35),day);
+  zen=mix(zen,vec3(.10,.13,.32),lowSun*day*.55);
+  vec3 mid=mix(vec3(.040,.058,.14),vec3(.28,.42,.60),day);
+  vec3 hor=mix(vec3(.085,.085,.185),vec3(.60,.62,.71),day);
+  vec3 col=mix(hor,mid,smoothstep(0.,.2,h)); col=mix(col,zen,smoothstep(.1,.9,h));
+  // Rayleigh散乱: (1+mu^2) の位相で太陽と直交方向が相対的に青く残る
+  float rayPh=.75+.25*mu*mu;
+  col+=vec3(.10,.20,.42)*rayPh*day*exp(-h*1.6)*.35;
+  // Mie前方散乱: 太陽周りの白〜橙のハロー（地平近くで強い）
+  float mie=hgPhase(max(mu,0.),.72);
+  vec3 mieCol=mix(vec3(.55,.20,.14),vec3(1.,.72,.44),tw);
+  col+=mieCol*mie*exp(-h*2.6)*(.028+.05*tw);
+  // 夕焼けの帯: 太陽が沈むほど帯の中心が少し上がる
   vec3 glowCol=mix(vec3(.50,.14,.13),vec3(1.,.56,.25),tw);
-  float belt=pow(az,2.6)*exp(-h*4.2)*(.30+.70*tw);
-  col+=glowCol*belt*.50;
-  col+=glowCol*pow(sdot,5.)*.26+vec3(1.,.78,.5)*pow(sdot,36.)*.30*tw;
-  float opp=pow(max(-dot(hd,sd),0.),2.)*exp(-h*5.)*tw;
-  col=mix(col,col*vec3(.9,.88,1.05)+vec3(.05,.03,.07)*opp,.6);
+  float beltH=clamp(.05-sy*.45,.02,.20);
+  float belt=pow(az,2.6)*exp(-abs(h-beltH)*5.2)*(.30+.70*tw);
+  col+=glowCol*belt*.52;
+  col+=glowCol*pow(max(mu,0.),5.)*.26+vec3(1.,.78,.5)*pow(max(mu,0.),36.)*.30*tw;
+  // 反対側: 地球影（青灰の帯）＋その上のビーナスベルト（薄紅）。薄明で最も出る
+  float oppAz=pow(max(-dot(hd,sd),0.),2.);
+  float twilight=smoothstep(-.28,-.06,sy)*(1.-smoothstep(.0,.16,sy));
+  float earthShadow=oppAz*exp(-h*7.)*twilight;
+  col=mix(col,vec3(.16,.20,.34),earthShadow*.55);
+  float venus=oppAz*exp(-abs(h-.17)*8.)*twilight;
+  col+=vec3(.42,.20,.26)*venus*.45;
   return col;
 }
 vec3 sunDisc(vec3 d){ float c=dot(d,u_sunDir); float s=smoothstep(.99988,.99995,c)*smoothstep(-.09,-.03,u_sunDir.y); return vec3(1.,.93,.78)*s*4.; }
+// 星: 日没後にだけ出る。方位角は整数周期で継ぎ目なし
+vec3 starField(vec3 d){
+  float night=1.-smoothstep(-.14,-.02,u_sunDir.y);
+  if(night<.01||d.y<.02) return vec3(0.);
+  vec2 uv=vec2(atan(d.z,d.x)*14.3239,asin(clamp(d.y,-1.,1.))*28.6479);
+  vec2 cell=floor(uv), f=fract(uv)-.5;
+  float h1=hash12(cell);
+  vec2 off=vec2(hash12(cell+7.3),hash12(cell+3.1))-.5;
+  float dist=length(f-off*.7);
+  float star=pow(h1,18.)*(1.-smoothstep(.02,.16,dist));
+  float twinkle=.75+.25*sin(u_env.z*(2.+h1*4.)+h1*40.);
+  float horizonFade=smoothstep(.02,.22,d.y);
+  vec3 tint=mix(vec3(.75,.82,1.),vec3(1.,.88,.72),hash12(cell+11.7));
+  return tint*star*twinkle*night*horizonFade*1.6;
+}
 vec4 cloudLayer(vec3 d, float lite){
   if(d.y<.012) return vec4(0.);
   vec2 uv=d.xz/(d.y+.14); uv*=vec2(.85,1.7); uv+=vec2(u_env.z*.0035,u_env.z*.0008);
   vec2 q=uv*1.25; float w=fbm3(uv*.7)*1.3;
   float n=fbm4(q+w);
+  if(lite<.5) n+=(fbm3(q*2.7+w)-.5)*.14;
   float cov=smoothstep(.50,.78,n);
   cov*=mix(.55,1.,fbm3(vec2(uv.x*2.,uv.y*5.5)+4.));
   cov*=smoothstep(.012,.13,d.y)*(1.-.4*smoothstep(.55,1.,d.y));
@@ -57,18 +97,36 @@ vec4 cloudLayer(vec3 d, float lite){
   vec3 shadowC=mix(vec3(.07,.07,.14),vec3(.40,.38,.50),day);
   vec3 litC=mix(vec3(.45,.17,.19),vec3(1.,.60,.34),tw)*(.75+.9*sn);
   vec3 cc=mix(shadowC,litC,clamp(edge*.65+sn*.55,0.,1.));
+  // 雲の縁の光（シルバーライニング）: 太陽側の縁だけ強く光る
+  cc+=vec3(1.,.62,.34)*pow(clamp(edge,0.,1.),3.)*sn*.55*tw;
+  // 雲底の陰: 厚い所ほど下側が暗く青みを帯びる
+  cc*=1.-.28*cov*(1.-clamp(edge,0.,1.));
+  cc=mix(cc,cc*vec3(.92,.95,1.08),.35*(1.-sn));
   return vec4(cc,cov*.82);
 }
 vec3 fogColorDir(vec3 dir){ return skyGrad(normalize(vec3(dir.x,max(dir.y,0.)*.25+.03,dir.z)))*vec3(.96,.98,1.); }
+// 高度霧の解析積分: 密度 rho(y)=rho0*exp(-y/H) を視線に沿って積分した光学的厚さ
+float heightFogTau(float rho0,float H,vec3 dir,float dist){
+  float camE=exp(-max(u_cam.y,0.)/H);
+  float k=dir.y/H;
+  float integ=abs(k)<1e-5?dist:(1.-exp(-k*dist))/k;
+  return rho0*camE*max(integ,0.);
+}
 vec3 applyFog(vec3 col, vec3 wp){
   vec3 v=wp-u_cam; float dist=length(v); vec3 dir=v/max(dist,1e-3);
-  float yAvg=(wp.y+u_cam.y)*.5;
-  float dens=.00050*exp(-max(yAvg,0.)*.0030);
-  dens+=.00085*exp(-max(yAvg,0.)/46.)*smoothstep(40.,700.,dist);
-  float f=1.-exp(-dist*dens);
+  float fogAmt=max(u_tune.x,0.);
+  // 基本の空気遠近（スケールハイト約170m）
+  float tau=heightFogTau(.00042*fogAmt,170.,dir,dist);
+  // 湖面近くの霧層（スケールハイト約13m）: 距離で育ち、場所で濃淡が付く
+  float mistTau=heightFogTau(.0016*fogAmt,13.,dir,dist)*smoothstep(30.,260.,dist);
+  vec2 midXZ=(u_cam.xz+wp.xz)*.5;
+  mistTau*=.72+.55*vn(midXZ*.004+vec2(u_env.z*.004,0.));
+  tau+=mistTau;
+  float f=1.-exp(-tau);
   vec3 fc=fogColorDir(dir);
+  // 太陽方向の前方散乱: 広いハロー＋狭い芯。霧が太陽側で暖かく光る
   float sd=max(dot(dir,u_sunDir),0.);
-  fc+=vec3(1.,.55,.26)*pow(sd,7.)*.12*dayAmt();
+  fc+=vec3(1.,.52,.24)*(pow(sd,6.)*.10+pow(sd,32.)*.24+hgPhase(sd,.62)*.012)*dayAmt();
   return mix(col,fc,clamp(f,0.,.96));
 }
 vec3 ambientAt(vec3 n){
@@ -91,6 +149,7 @@ vec3 windSway(vec3 wp, float hf, float amp){
     fragment: `
       vec3 d=normalize(v_world-u_cam);
       vec3 col=skyGrad(d);
+      col+=starField(d);
       vec4 cl=cloudLayer(d,0.);
       col=mix(col,cl.rgb,cl.a);
       col+=sunDisc(d)*(1.-cl.a*.85);
@@ -112,28 +171,40 @@ vec3 mountainColor(vec3 p, vec3 n, float forest){
   return alb*(u_sunCol*nl*dayAmt()+ambientAt(n)*1.05);
 }
 
-vec2 waveGrad(vec2 p, float dist){
-  float t=u_env.z; vec2 g=vec2(0.);
+// 方向性細波: 流れ方向（風下=岸へ向かう向き）を中心に波向きを集める。
+// 距離で帯域制限し、消えた細波のエネルギーは斜面分散として返して反射ぼかしに使う。
+// 戻り値: xy=勾配, z=斜面分散（粗さの素）
+vec3 waveGradVar(vec2 p, float dist){
+  float t=u_env.z; vec2 g=vec2(0.); float varr=0.;
+  vec2 flow=normalize(vec2(.72,.42));
   float fp=dist*.0011;
   for(int i=0;i<6;i++){
     float fi=float(i);
-    vec2 dir=normalize(vec2(cos(fi*1.91+.7),sin(fi*1.91+.7))+vec2(.55,-.25));
-    float k=.55*pow(1.62,fi); float lam=6.2831853/k;
-    float w=smoothstep(2.5*fp,7.5*fp,lam);
+    float spread=mix(.85,.26,fi/5.);
+    float ang=sin(fi*2.39+1.1)*spread;
+    float ca=cos(ang), sa=sin(ang);
+    vec2 dir=vec2(flow.x*ca-flow.y*sa,flow.x*sa+flow.y*ca);
+    float k=.50*pow(1.68,fi); float lam=6.2831853/k;
+    float w=smoothstep(2.2*fp,7.*fp,lam);
     float ph=dot(dir,p)*k-t*(.55+.09*fi)*sqrt(k)*1.4+fi*2.3;
-    float s=.024/(1.+.35*fi)*u_env.y;
+    float ampScale=mix(1.,u_tune.y,fi/5.);
+    float s=.026/(1.+.38*fi)*u_env.y*ampScale;
     g+=dir*cos(ph)*s*w;
+    varr+=s*s*(.35+.65*(1.-w));
   }
-  return g;
+  return vec3(g,varr);
 }
-vec3 waterShade(vec3 P, vec3 R, vec3 N){
+vec3 waterShade(vec3 P, vec3 R, float rough){
+  // 反射の縦ぼかし: 斜面分散ぶん、空の色を上下に平均した色へ寄せる
   vec3 skyc=skyGrad(R);
+  vec3 skyBlur=skyGrad(normalize(R+vec3(0.,.10+rough*.45,0.)));
+  skyc=mix(skyc,skyBlur,clamp(rough*1.7,0.,.65));
   vec4 cl=cloudLayer(R,1.);
-  skyc=mix(skyc,cl.rgb,cl.a);
-  skyc+=sunDisc(R)*(1.-cl.a*.8);
+  skyc=mix(skyc,cl.rgb,cl.a*(1.-rough*.5));
+  skyc+=sunDisc(R)*(1.-cl.a*.8)*(1.-rough*.75);
   // ハイトマップをレイマーチして山・岸の反射を得る
-  float t=14.; float pt=t; bool hit=false; vec3 hp=P;
-  for(int i=0;i<40;i++){
+  float t=14.; float pt=t; bool hit=false; vec3 hp=P; float hitT=0.;
+  for(int i=0;i<48;i++){
     if(float(i)>=u_env.w) break;
     vec3 p=P+R*t;
     if(p.y>HMAXV) break;
@@ -143,7 +214,7 @@ vec3 waterShade(vec3 P, vec3 R, vec3 N){
     if(dl<0.){
       float a=pt,b=t;
       for(int j=0;j<5;j++){ float m=(a+b)*.5; vec3 q=P+R*m; if(q.y<hmH(q.xz)) b=m; else a=m; }
-      hp=P+R*b; hit=true; break;
+      hp=P+R*b; hit=true; hitT=b; break;
     }
     pt=t; t+=max(5.,dl*.55+t*.05);
   }
@@ -154,32 +225,68 @@ vec3 waterShade(vec3 P, vec3 R, vec3 N){
     float forest=texture(u_map,hmUV(hp.xz)).b;
     vec3 mc=mountainColor(vec3(hp.x,hp.y+0.,hp.z),n,forest);
     mc=applyFog(mc,hp);
+    // 遠い山の反射ほど縦にぼけて空気の色へ溶ける（斜面分散の近似）
+    float blurAmt=clamp(rough*1.5,0.,.55)*smoothstep(80.,900.,hitT);
+    mc=mix(mc,fogColorDir(R),blurAmt*.6);
+    float lum=dot(mc,vec3(.299,.587,.114));
+    mc=mix(mc,vec3(lum),blurAmt*.25);
     outc=mc;
   }
   return outc;
 }`,
     fragment: `
       vec3 P=v_world; vec3 Vv=u_cam-P; float dist=length(Vv); Vv/=dist;
-      vec2 g=waveGrad(P.xz,dist);
-      // 微細さざ波（近距離のみ）
+      vec3 wv=waveGradVar(P.xz,dist);
+      vec2 g=wv.xy;
+      // 微細さざ波（近距離のみ、流れ方向に引き伸ばした異方性ノイズ）
       float nf=1.-smoothstep(20.,160.,dist);
-      vec2 mp=P.xz*1.9+vec2(u_env.z*.25,-u_env.z*.18);
-      g+=nf*.020*u_env.y*vec2(vn(mp)-vn(mp+vec2(.37,.0)),vn(mp)-vn(mp+vec2(.0,.37)))*3.;
+      vec2 flow=normalize(vec2(.72,.42)); vec2 perp=vec2(-flow.y,flow.x);
+      vec2 fp2=vec2(dot(P.xz,flow),dot(P.xz,perp));
+      vec2 mp=vec2(fp2.x*.55-u_env.z*.22,fp2.y*2.4+u_env.z*.05);
+      vec2 mg=vec2(vn(mp)-vn(mp+vec2(.37,.0)),vn(mp)-vn(mp+vec2(.0,.37)));
+      g+=(flow*mg.x+perp*mg.y)*nf*.020*u_env.y*u_tune.y*3.;
       vec3 N=normalize(vec3(-g.x,1.,-g.y));
+      float rough=clamp(.055+sqrt(wv.z)*1.35+.10*smoothstep(80.,900.,dist),.05,.42);
       float cosv=max(dot(N,Vv),0.);
       float F=.02+.98*pow(1.-cosv,5.);
       vec3 R=reflect(-Vv,N); R.y=abs(R.y)+.003;
-      vec3 refl=waterShade(P,R,N);
-      float sp=pow(max(dot(R,u_sunDir),0.),260.)*dayAmt();
-      refl+=vec3(1.,.72,.42)*sp*1.4+vec3(1.,.6,.3)*pow(max(dot(R,u_sunDir),0.),28.)*.10*dayAmt();
+      vec3 refl=waterShade(P,R,rough);
+      // GGX的な太陽の光の道: 粗さで広がって弱まる
+      vec3 Hv=normalize(Vv+u_sunDir);
+      float ndh=max(dot(N,Hv),0.); float ndl=max(dot(N,u_sunDir),0.);
+      float alpha=max(rough,.035); float a2=alpha*alpha;
+      float denom=ndh*ndh*(a2-1.)+1.;
+      float D=a2/(3.14159*denom*denom);
+      float kk=alpha*.5;
+      float G=(ndl/max(ndl*(1.-kk)+kk,1e-4))*(cosv/max(cosv*(1.-kk)+kk,1e-4));
+      float sunVis=smoothstep(-.06,.02,u_sunDir.y);
+      vec3 specSun=vec3(1.,.68,.40)*D*G*F/(4.*max(cosv,.03))*.55*sunVis;
+      specSun=specSun/(1.+specSun*.35);
+      refl+=specSun;
+      refl+=vec3(1.,.6,.3)*pow(max(dot(R,u_sunDir),0.),28.)*.08*dayAmt();
       vec4 hm=texture(u_map,hmUV(P.xz)); float depth=hm.g*WDEPTH;
-      vec3 deepC=vec3(.010,.045,.055), shalC=vec3(.075,.130,.115);
-      vec3 body=mix(shalC,deepC,1.-exp(-depth*.30));
+      // 波長別の吸収（Beer-Lambert）: 赤から先に消え、深いほど青緑が残る
+      vec3 deepC=vec3(.006,.035,.050), shalC=vec3(.075,.140,.120);
+      vec3 absorb=exp(-depth*vec3(.85,.38,.28));
+      vec3 body=deepC+(shalC-deepC)*absorb;
       body*=(.30+.70*dayAmt()); body+=ambientAt(vec3(0.,1.,0.))*.10;
+      // 浅瀬の散乱: 太陽側を見たとき水中の光が透けて青緑に光る
+      float fwdS=pow(max(dot(-Vv,u_sunDir),0.),3.);
+      body+=vec3(.02,.16,.14)*fwdS*exp(-depth*.55)*dayAmt()*smoothstep(0.,.4,depth);
       vec3 bed=vec3(.14,.125,.10)*(.4+.6*dayAmt())*(ambientAt(vec3(0.,1.,0.))*1.4+u_sunCol*.05);
-      body=mix(bed,body,1.-exp(-depth*1.6));
-      float F2=clamp(F,0.,1.);
+      bed*=exp(-depth*vec3(1.1,.55,.45));
+      body=mix(bed,body,1.-exp(-depth*1.2));
+      // 岸際フェード: 浅いほど反射を弱めて湖底を見せる
+      float shoreFade=smoothstep(.02,.9,depth);
+      float F2=clamp(F*mix(.25,1.,shoreFade),0.,1.);
       vec3 col=mix(body,refl,F2);
+      // 寄せては返す泡の帯: 水深の等高線に沿って岸へ進む帯＋縁の静かな泡
+      float foamBand=sin(depth*7.-u_env.z*1.4+vn(P.xz*.35)*4.5);
+      float foam=smoothstep(.55,.95,foamBand)*(1.-smoothstep(.15,1.1,depth))*smoothstep(0.,.05,depth);
+      foam+=(1.-smoothstep(0.,.12,depth))*.45;
+      foam*=clamp(.35+.65*vn(P.xz*1.7+u_env.z*.15),0.,1.);
+      vec3 foamC=vec3(.62,.60,.57)*(.30+.70*dayAmt())+vec3(1.,.6,.32)*fwdS*.10*dayAmt();
+      col=mix(col,foamC,clamp(foam,0.,1.)*.75);
       col=applyFog(col,P);
       outColor=vec4(col,1.);`
   };
@@ -199,21 +306,26 @@ vec3 waterShade(vec3 P, vec3 R, vec3 N){
       gr*=.82+.36*n2; gr=mix(gr,forestC,forest*.88);
       vec3 rockA=vec3(.30,.285,.275), rockB=vec3(.35,.275,.21);
       vec3 rk=mix(rockA,rockB,vn(P.xz*.21+P.y*.1)); rk*=.78+.44*vn(P.xz*3.1+P.y*.6);
+      rk*=.93+.07*sin(P.y*.5+vn(P.xz*.05)*6.);
       float rockAmt=smoothstep(.26,.5,slope+.18*(n1-.5)+.09*smoothstep(150.,600.,h)-.10*forest);
       float shore=1.-smoothstep(.0,.65,h+.25*(n2-.5));
       vec3 gravel=mix(vec3(.19,.175,.155),vec3(.28,.25,.22),n3)*(.8+.4*n2);
-      float wet=1.-smoothstep(-.1,.55,h);
+      float wet=1.-smoothstep(-.1,.55,h+.18*(n2-.5));
       vec3 alb=mix(gr,rk,rockAmt);
       alb=mix(alb,gravel,shore*(1.-rockAmt*.5));
-      alb*=mix(1.,.55,wet);
+      alb*=mix(1.,.50,wet);
       float snow=smoothstep(215.,330.,h+110.*(n1-.5)+40.*(n2-.5))*(1.-smoothstep(.40,.75,slope)*.70);
       alb=mix(alb,vec3(.82,.86,.92),snow);
       vec3 amb=ambientAt(Nn);
       vec3 col=alb*(light+amb);
-      col+=spec*(.05+.5*wet)*u_specGain;
+      col+=spec*(.04+.85*wet*wet)*u_specGain;
       vec3 Vv=normalize(u_cam-P);
       float rim=pow(1.-max(dot(Nn,Vv),0.),3.)*clamp(dot(Nn,u_sunDir)+.35,0.,1.)*dayAmt();
       col+=u_sunCol*rim*.07*(1.-snow*.5);
+      // 雪のきらめき: 近距離だけ、太陽の反射方向で結晶が光る
+      float glint=pow(hash12(floor(P.xz*14.)+floor(P.y*14.)*7.31),40.);
+      float glintDir=pow(max(dot(reflect(-u_sunDir,Nn),Vv),0.),6.);
+      col+=vec3(1.,.85,.65)*glint*glintDir*snow*dfade*dayAmt()*1.4;
       outColor=vec4(applyFog(col,P),1.);`
   };
 
@@ -240,7 +352,7 @@ vec3 waterShade(vec3 P, vec3 R, vec3 N){
       vec3 amb=ambientAt(Nn);
       vec3 col=alb*(light*ao+amb*(.7+.3*ao));
       float back=pow(max(dot(-Vv,u_sunDir),0.),2.5)*dayAmt();
-      col+=vec3(1.,.55,.22)*back*(trunk>.5?0.:.20)*tip*(.4+.6*ao)*(1.-smoothstep(60.,500.,dist)*.5);
+      col+=vec3(1.,.55,.22)*back*(trunk>.5?0.:.26)*tip*(.4+.6*ao)*(1.-smoothstep(60.,500.,dist)*.5);
       outColor=vec4(applyFog(col,P),1.);`
   };
 
@@ -256,8 +368,10 @@ vec3 waterShade(vec3 P, vec3 R, vec3 N){
       vec3 Vv=normalize(u_cam-P);
       vec3 amb=ambientAt(vec3(Nn.x*.4,1.,Nn.z*.4));
       vec3 col=alb*(light*.55+amb*(.55+.45*t));
+      // 逆光透過: 太陽を背にした葉先が透けて光る
       float back=pow(max(dot(-Vv,u_sunDir),0.),2.)*dayAmt();
-      col+=vec3(1.,.62,.28)*back*.42*t*t;
+      col+=vec3(1.,.62,.28)*back*.55*t*t;
+      col+=vec3(1.,.5,.2)*pow(max(dot(-Vv,u_sunDir),0.),8.)*.18*t*dayAmt();
       outColor=vec4(applyFog(col,P),1.);`
   };
 
@@ -277,13 +391,17 @@ vec3 waterShade(vec3 P, vec3 R, vec3 N){
       float up=clamp(Nn.y,0.,1.);
       float mossN=smoothstep(.30,.55,vn3(P*1.5+7.)+up*.40-.12);
       vec3 moss=mix(vec3(.080,.125,.045),vec3(.17,.21,.07),vn3(P*5.));
-      float crack=smoothstep(.035,.0,abs(vn3(P*2.6+2.)-.5))*df;
+      float crack=1.-smoothstep(0.,.035,abs(vn3(P*2.6+2.)-.5));
+      crack*=df;
       vec3 alb=mix(rock,moss,mossN*smoothstep(.30,.75,up)); alb*=1.-.55*crack;
       float wet=1.-smoothstep(.0,.8,P.y);
-      alb*=mix(1.,.5,wet);
+      alb*=mix(1.,.48,wet);
+      // 高い岩の上面に薄く積もる雪
+      float snowDust=smoothstep(.55,.9,up)*smoothstep(120.,260.,P.y);
+      alb=mix(alb,vec3(.80,.84,.90),snowDust*.8);
       vec3 amb=ambientAt(Nn);
       vec3 col=alb*(light+amb);
-      col+=spec*(.10+.9*wet)*u_specGain;
+      col+=spec*(.10+1.1*wet*wet)*u_specGain;
       float nv=max(dot(Nn,Vv),0.);
       float rim=pow(1.-nv,2.6)*clamp(dot(Nn,u_sunDir)+.30,0.,1.)*dayAmt();
       col+=u_sunCol*rim*.10;
