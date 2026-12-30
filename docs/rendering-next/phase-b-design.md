@@ -34,7 +34,7 @@
 | R9 | GI近似の拡張: プローブ格子（R2の発展）/ SSAO改善（直接光を暗くしない） | R2 | **実装済み（2026-12-30）** |
 | R10 | 大気の物理化: Rayleigh/Mie積分（事前計算LUT）、月光、季節・天候連動の1本化 | R3 | **実装済み（2026-12-30）** |
 | R11 | 材質プリセット拡充: 木/石/コンクリート/土/砂/雪/氷/プラスチック/濡れた地面（手続きテクスチャ生成） | R1マップ | **実装済み（2026-12-30）** |
-| R12 | 品質・性能: 品質段で反射/影/雲/ポストを一括制御、実GPU計測、スマホ実機 | 全体 | 未着手 |
+| R12 | 品質・性能: 品質段で反射/影/雲/ポストを一括制御、実GPU計測、スマホ実機 | 全体 | **実装済み（2026-12-30）** |
 
 順番の理由: 映り込み（R1/R2）が金属・ガラス・水・濡れ地面すべての
 説得力を決める。色空間（R3）はそれらの色の正しさを決めるが影響範囲が
@@ -388,3 +388,37 @@
   WebGPU未対応。
 - 次の入口（R12）: 品質・性能（品質段で反射/影/雲/ポストを一括制御、
   実GPU計測、スマホ実機）。
+
+## 3.15 R12 設計詳細（実装済み）
+
+- 品質段は「上限」として効く。`QUALITY_PRESETS`（low/medium/high/ultra）の
+  既存4項目（renderScale/shadows/shadowMapSize/lodBias）は値を変えず、
+  maxPixelRatio / reflectionResolution / probeResolution /
+  probeCapturesPerFrame / cloudQuality / rainQuality / fogQuality /
+  postResolutionScale / ssrSteps / ssrResolutionScale / volumetricQuality /
+  bloomIterations / aoEnabled / motionBlurSamples / antialiasSamples を追加。
+  手動設定は書き換えず、段より重い側だけ `capPostEffectSettings` で抑える
+  （段を上げ直せば手動値が戻る手動制御の出口）。AOだけ low と自動最適化の
+  深い段階で無効化する。
+- 配線: Engine が `getEffectiveQuality()`（自動最適化の段階まで
+  `effectiveQualitySettings` で合成）を ctx.quality で renderer へ渡す。
+  renderer は SSR/ボリュメトリクス/ブルーム/AO/MSAA/モーションブラーの
+  設定、ポスト解像度、平面反射解像度、プローブ捕捉解像度と1フレーム回数に
+  上限を適用する。雲・雨・霧はエンジン所有でないため
+  `engine.applyQualityToSystems({cloud, rain, fog, fogVolume})` で配る。
+- 自動最適化: 既存 AdaptiveQuality の段階（ADAPTIVE_STEPS）に
+  reflection/post の倍率と cloud/volumetric の段下げを追加。判断は
+  フレーム間隔とCPU時間（GPUタイマーがあればGPU時間も）。
+- fps計測: `engine.getPerformanceStats()` と `summarizeFrameStats`。
+  GPUタイマー拡張が無い環境は gpuMs=null で公開する（偽装しない）。
+- スマホ既定との整合: `recommendedQualityForDevice({mobile:true})` は
+  medium / maxPixelRatio 1.5 / 自動最適化（目標30fps・下限0.5）。
+  品質段を明示したときだけ段の maxPixelRatio が効き、明示指定が優先。
+  既定 high は従来どおり maxPixelRatio 2 で互換維持。
+- 実験ページ: `lab/quality.html`（品質だけ。fps大表示、品質段・自動最適化・
+  目標fps・負荷・効果切替、スマホ対応維持）。全labページの import map 版を
+  `20261230f` へ上げた。
+- 制限（PARTIAL）: 実GPUのfpsは端末依存で未計測。自動最適化は
+  GPUタイマーが無い環境ではGPU負荷を完全には検知できない。
+  WebGPU未対応。実描画・スマホ実機は未確認。
+- 納品: R1〜R12 の実装済み/未実装/制約/API は `delivery.md` にまとめた。

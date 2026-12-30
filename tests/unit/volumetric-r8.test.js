@@ -165,7 +165,7 @@ test('R8 pipeline: volumetric effect registered, default OFF, validated', () => 
 test('R8 renderer wiring: depth raymarch, shadow occlusion, pre-tonemap composite, stats', () => {
   const src = readFileSync(new URL('../../src/renderer.js', import.meta.url), 'utf8');
   assert.ok(src.includes('_renderVolumetric(t.depth, w, h, vol, hdr)'));
-  assert.ok(src.includes("normalizeVolumetricSettings(effect('volumetric'))"));
+  assert.ok(src.includes("normalizeVolumetricSettings(capPostEffectSettings('volumetric', effect('volumetric')")); // R12: 品質上限を通す
   // 合成はトーンマップ前: SSR 合成の直後、uToneMap 適用より前にある
   const composite = src.indexOf('c.rgb = c.rgb * texture(uVolTransmittance, uv).rgb + texture(uVolInscatter, uv).rgb;');
   const tonemap = src.indexOf('if (uToneMap == 1)');

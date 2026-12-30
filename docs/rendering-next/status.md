@@ -1,8 +1,39 @@
 # 状態・納品メモ（PHASE E 形式、段階ごとに更新）
 
-最終更新: 2026-12-30（R11 材質プリセット）
+最終更新: 2026-12-30（R12 品質・性能。R1〜R12完了、納品文書は delivery.md）
 
-## 実装済み（今回 R11）
+## 実装済み（今回 R12）
+
+- 品質段の一括制御: `QUALITY_PRESETS`（low/medium/high/ultra）を拡張し、
+  既存4項目（renderScale/shadows/shadowMapSize/lodBias、値は従来どおり）に
+  maxPixelRatio / reflectionResolution / probeResolution /
+  probeCapturesPerFrame / cloudQuality / rainQuality / fogQuality /
+  postResolutionScale / ssrSteps / ssrResolutionScale / volumetricQuality /
+  bloomIterations / aoEnabled / motionBlurSamples / antialiasSamples を追加。
+  品質段は「上限」として効き、手動設定は書き換えず重い側だけ抑える
+  （段を上げ直せば手動値が戻る）。AOだけ low と自動最適化の深い段階で無効化。
+- 配線: Engine が実効品質（自動最適化の段階まで合成）を ctx.quality で
+  renderer へ渡し、SSR/ボリュメトリクス/ブルーム/AO/MSAA/モーションブラー/
+  ポスト解像度/平面反射解像度/プローブ捕捉解像度と回数に上限が効く。
+  雲・雨・霧は `engine.applyQualityToSystems({cloud, rain, fog, fogVolume})`
+  で配る。`setQuality` / `setOptions` で個別項目も指定できる。
+- 自動最適化: 既存 AdaptiveQuality の段階に反射/ポスト/雲/ボリュメトリクス
+  の低下を追加（`effectiveQualitySettings` が純粋関数で合成）。
+- fps計測: `engine.getPerformanceStats()`（fps/frameMs/p50/p95/cpu/描画/
+  GPU時間/drawCalls/三角形数。GPUタイマーが無い環境は gpuMs=null で公開）。
+  `getStats()` にも quality / frameP50Ms / adaptive 状態を追加。
+- スマホ既定との整合: `recommendedQualityForDevice({mobile})` は
+  medium / maxPixelRatio 1.5 / 自動最適化（目標30fps・下限0.5）で、
+  実験場スマホ対応の既定と一致。品質段を明示したときだけ段の
+  maxPixelRatio が効き、明示 maxPixelRatio が優先（既定 high は従来どおり2）。
+- 実験ページ: `lab/quality.html`（品質だけ。fps大表示、品質段・自動最適化・
+  目標fps・負荷・SSR/霧と光/ブルーム/AO切替、スマホ対応維持）。
+  全labページの import map 版を `20261230f` へ上げた。
+- 制限（PARTIAL）: 実GPUのfpsは端末依存で、こちらでは未計測。
+  自動最適化はフレーム間隔とCPU時間で判断し、GPUタイマーが無い環境では
+  GPU負荷を完全には検知できない。WebGPU未対応。実描画・スマホ実機は未確認。
+
+## 実装済み（R11）
 
 - 材質プリセット: `createMaterialPreset(name, opts)` で木/石/
   コンクリート/土/砂/雪/氷/プラスチック/濡れた地面の Material を作る。
@@ -314,7 +345,13 @@
 
 ## 検証
 
-- `npm test` 全件: **759 pass / 1 skip / 0 fail**（760件、R10時点751+新規9）。
+- `npm test` 全件: **768 pass / 1 skip / 0 fail**（769件、R11時点759+新規9）。
+  新規 `tests/unit/quality-r12.test.js` 9件: 既存4項目の互換・段の単調性・
+  正規化クランプ・自動最適化の実効品質・ポスト上限（手動不変）・端末推奨・
+  fps要約と段階遷移・エンジン/レンダラ配線・公開API。シェーダは無変更のため
+  実コンパイル再実行なし（未宣言uniform回帰テストは全件に含まれ合格）。
+  起動スモーク: 品質ページ相当シーンをNodeで構築し品質段ごとに配って5フレーム。
+  （R11時点の記録）759 pass / 1 skip / 0 fail（760件）。
   新規 `tests/unit/material-presets-r11.test.js` 9件: 必須プリセットと
   不明名例外、生成オプションのクランプ、周期性（継ぎ目なし）と決定性、
   ORMパック共有と色空間、法線の単位性、材質ごとの性質差（粗さ・
@@ -386,9 +423,11 @@
 - **実描画・GLSL実コンパイル・実GPU・スマホは未確認（NOT VERIFIED）。**
   見た目の判断は本人の実画面。
 
-## 未実装（次段階）
+## 未実装（R1〜R12完了後）
 
-R12品質・性能。詳細は `phase-b-design.md`。
+納品文書 `delivery.md` に一覧。主なもの: WebGPU移植、キューブマップIBL、
+HDRプローブ捕捉、物体速度バッファ、動的GI、多重散乱、本物のCaustics、
+dist再生成、実GPU・スマホ実機検証（NOT VERIFIED）。
 
 ## 制約・既知の問題
 
@@ -406,6 +445,10 @@ R12品質・性能。詳細は `phase-b-design.md`。
 ## 動作確認方法（本人用、個別の枠）
 
 push後:
+- 品質だけ: https://banana098905.github.io/Massive-engine/lab/quality.html?v=20261230f
+  品質段を low→ultra と切り替えて fps と解像度・影・SSR上限が変わるか。
+  負荷を上げて自動最適化を入れると段階が下がって fps が目標へ寄るか。
+  スマホでは最初から medium・自動最適化ONか。
 - 材質だけ: https://banana098905.github.io/Massive-engine/lab/material.html?v=20261230e
   木・石・コンクリート・土・砂・雪・氷・プラスチック・濡れた地面を
   切り替えて、模様・凹凸・艶の違いが見えるか。マップを切ると単色に
@@ -457,6 +500,11 @@ push後:
 
 ## 変更ファイル（今回）
 
+R12: src/quality.js, src/engine.js, src/renderer.js, src/index.js,
+lab/quality.html（新規）, lab/*.html（import map版上げ）, index.html,
+tests/unit/quality-r12.test.js（新規）, tests/unit/lab-pages.test.js（ページ一覧）,
+tests/unit/volumetric-r8.test.js（配線期待値）, docs/rendering-next/ 4文書
+（delivery.md 新規）
 R11: src/material-presets.js（新規）, src/material.js, src/index.js,
 lab/material.html（新規）, lab/*.html（import map版上げ+
 material-presets.js追加）, index.html,

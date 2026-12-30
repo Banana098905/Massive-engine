@@ -14,6 +14,7 @@ import { resolvePcssSettings } from './pcss.js';
 import { normalizeTaaSettings, taaJitter, jitteredViewProjection } from './taa.js';
 import { normalizeVolumetricSettings } from './volumetric.js';
 import { normalizeAoSettings } from './gi.js';
+import { capPostEffectSettings, normalizeQualitySettings } from './quality.js';
 
 const WRAP = g => ({ repeat: g.REPEAT, clamp: g.CLAMP_TO_EDGE, mirror: g.MIRRORED_REPEAT });
 const _f32 = new Float32Array(16), _n9 = new Float32Array(9);
@@ -690,12 +691,12 @@ void main(){
     const gl = this.gl, t = this._postTarget; this._postVao = this._postVao || gl.createVertexArray();
     const pipe = pipeline || { effects: new Map(), customShaders: new Map(), revision: 0 };
     const effect = n => pipe.effects.get(n) || {};
-    const bloom = effect('bloom'), tone = effect('toneMapping');
+    const bloom = capPostEffectSettings('bloom', effect('bloom'), this._quality || 'high'), tone = effect('toneMapping');
     let bloomTex = null, aoTex = null; const ao = effect('ao');
     // 段階5: 設定は毎フレーム正規化して使う（コンストラクタ経由の未検証値でも範囲内に収める）
     const aa = normalizeAntialiasSettings(effect('antialias'));
     const dof = normalizeDepthOfFieldSettings(effect('depthOfField'));
-    const motion = normalizeMotionBlurSettings(effect('motionBlur'));
+    const motion = normalizeMotionBlurSettings(capPostEffectSettings('motionBlur', effect('motionBlur'), this._quality || 'high'));
     const vignette = normalizeVignetteSettings(effect('vignette'));
     const grade = normalizeColorGradeSettings(effect('colorGrade'));
     const gradeValues = resolveColorGrade(grade);
@@ -711,12 +712,12 @@ void main(){
     this.stats.dof = !dof.enabled ? 'off' : perspective ? 'on' : 'unsupported (perspective camera only)';
     this.stats.motionBlur = !motion.enabled ? 'off' : !perspective ? 'unsupported (perspective camera only)' : this._prevViewProjection ? 'on (camera only)' : 'warming up (first frame)';
     // R9: mode:'indirect' は主パスで間接光へ適用済み。ここでは最終色に掛けない。
-    const aoNorm = normalizeAoSettings(ao);
+    const aoNorm = normalizeAoSettings(capPostEffectSettings('ao', ao, this._quality || 'high'));
     if (!aoNorm.enabled) this.stats.ao = 'off';
     else if (aoNorm.mode === 'indirect') { if (!String(this.stats.ao).startsWith('on')) this.stats.ao = this._aoIndirectTex ? 'on (indirect)' : 'unsupported (perspective camera only)'; }
     else if (this._camera) { if (this._camera.fov) { aoTex = this._renderAO(t.depth, w, h, aoNorm, this._camera); this.stats.ao = 'on (final)'; } else this.stats.ao = 'unsupported (perspective camera only)'; }
     // R5: SSR（Gバッファが無いフレームでは実行しない。偽装しない）
-    const ssr = normalizeSsrSettings(effect('ssr'));
+    const ssr = normalizeSsrSettings(capPostEffectSettings('ssr', effect('ssr'), this._quality || 'high'));
     let ssrTex = null;
     this.stats.ssr = !ssr.enabled ? 'off'
       : !perspective ? 'unsupported (perspective camera only)'
@@ -725,7 +726,7 @@ void main(){
     if (ssr.enabled && perspective && t.gbuffer && ssr.intensity > 0)
       ssrTex = this._renderSSR(srcTex, t.depth, t.gbuffer, w, h, ssr, hdr);
     // R8: ボリュメトリクス（深度レイマーチ。影が無いフレームは遮蔽なしで動かし、その旨を出す）
-    const vol = normalizeVolumetricSettings(effect('volumetric'));
+    const vol = normalizeVolumetricSettings(capPostEffectSettings('volumetric', effect('volumetric'), this._quality || 'high'));
     let volTex = null;
     if (!vol.enabled) this.stats.volumetric = 'off';
     else if (!perspective) this.stats.volumetric = 'unsupported (perspective camera only)';
@@ -1449,10 +1450,10 @@ void main(){
     this._capturingProbe = true;
     let captured = 0;
     for (const probe of due) {
-      if (captured >= 2) break;
+      if (captured >= ((this._quality && this._quality.probeCapturesPerFrame) || 2)) break;
       const t0 = now();
       try {
-        const res = probe.resolution;
+        const res = Math.min(probe.resolution, (this._quality && this._quality.probeResolution) || probe.resolution);
         const target = this._ensureSurfaceTarget('_probeTarget', res, res);
         if (!target) throw new Error('プローブ捕捉用フレームバッファを作成できませんでした');
         const center = probe.worldPosition();
@@ -1652,6 +1653,9 @@ void main(){
     if (this.lost || gl.isContextLost()) return false;
     const st = this.stats; st.drawCalls = 0; st.triangles = 0; st.instances = 0; st.visibleObjects = 0; st.culledObjects = 0; st.visibleChunks = 0; st.culledChunks = 0; st.shadowDrawCalls = 0; st.uploadMs = 0; st.uploadBytes = 0; st.vertices = 0; st.visibilityCulled = 0;
     this._linear = normalizeColorSpace(ctx.colorSpace !== undefined ? ctx.colorSpace : this.opts.colorSpace) === 'linear';
+    // R12: 品質段の上限（ctx.quality が無い直接呼び出しでは high 相当で従来どおり）
+    this._quality = normalizeQualitySettings(ctx.quality || 'high');
+    this.stats.quality = this._quality.name;
     this._fog=scene.fog&&scene.fog.enabled?scene.fog:null;
     this._env = scene.environment || null;
     this._frame++;
@@ -1761,11 +1765,11 @@ void main(){
     const wantHdr = !!ctx.hdr || this._linear || !!(post && post.effects && (post.effects.get('toneMapping')?.enabled || post.effects.get('bloom')?.enabled)); let hdr = wantHdr && this.hdrSupported;
     this._camera = camera;
     // 段階5: antialias が msaa/both なら HDR でなくてもマルチサンプル描画先を使う
-    const aaSettings = post && post.effects ? normalizeAntialiasSettings(post.effects.get('antialias') || {}) : null;
+    const aaSettings = post && post.effects ? normalizeAntialiasSettings(capPostEffectSettings('antialias', post.effects.get('antialias') || {}, this._quality)) : null;
     const wantMsaa = !!(aaSettings && aaSettings.enabled && (aaSettings.mode === 'msaa' || aaSettings.mode === 'both')); // R7: TAA時は下で止める
     this.stats.antialias = 'off'; this.stats.dof = 'off'; this.stats.motionBlur = 'off';
     // R5: SSR は透視カメラ + ポスト経路でのみ Gバッファを書く（既定OFF互換）
-    const ssrSettings = post && post.effects ? normalizeSsrSettings(post.effects.get('ssr') || {}) : null;
+    const ssrSettings = post && post.effects ? normalizeSsrSettings(capPostEffectSettings('ssr', post.effects.get('ssr') || {}, this._quality)) : null;
     const ssrOn = !!(ssrSettings && ssrSettings.enabled && ssrSettings.intensity > 0 && camera.fov);
     this.stats.ssr = ssrOn ? 'on' : (ssrSettings && ssrSettings.enabled ? 'unsupported (perspective camera only)' : 'off');
     // R7: TAA（既定OFF。MSAAとは併用しない。有効フレームはMSAAを止める）
@@ -1775,7 +1779,7 @@ void main(){
     this.stats.taa = taaOn ? 'on' : 'off';
     if (!taaOn) { this._taaHistoryValid = false; this._taaKey = ''; }
     // R8: ボリュメトリクス（既定OFF。遮蔽は方向光の影1枚、CSM時は先頭カスケード）
-    const volSettings = post && post.effects ? normalizeVolumetricSettings(post.effects.get('volumetric') || {}) : null;
+    const volSettings = post && post.effects ? normalizeVolumetricSettings(capPostEffectSettings('volumetric', post.effects.get('volumetric') || {}, this._quality)) : null;
     this.stats.volumetric = volSettings && volSettings.enabled
       ? (camera.fov ? 'on' : 'unsupported (perspective camera only)') : 'off';
     this._volTime = ctx.time || 0;
@@ -1785,7 +1789,7 @@ void main(){
     let taaJitterPx = [0, 0];
     const needPost = !!(post || hdr || this._linear); // linear は出力エンコードのためポスト必須
     let postW=W,postH=H;
-    if(needPost){const scale=post?(post.resolutionScale||1):1;postW=Math.max(1,Math.round(W*scale));postH=Math.max(1,Math.round(H*scale));const t=this._ensurePostTarget(postW,postH,hdr,ssrOn);if(hdr&&!t.float){hdr=false;this.stats.hdrReason=this.hdrFallbackReason||'RGBA16F target unavailable';}var msaa=taaOn?null:(wantMsaa?this._ensureMsaa(postW,postH,aaSettings.samples,hdr,ssrOn):(hdr?this._ensureMsaa(postW,postH,4,true,ssrOn):null));gl.bindFramebuffer(gl.FRAMEBUFFER,msaa?msaa.fbo:t.fbo);gl.viewport(0,0,postW,postH);}
+    if(needPost){const scale=Math.min(post?(post.resolutionScale||1):1,this._quality.postResolutionScale);postW=Math.max(1,Math.round(W*scale));postH=Math.max(1,Math.round(H*scale));const t=this._ensurePostTarget(postW,postH,hdr,ssrOn);if(hdr&&!t.float){hdr=false;this.stats.hdrReason=this.hdrFallbackReason||'RGBA16F target unavailable';}var msaa=taaOn?null:(wantMsaa?this._ensureMsaa(postW,postH,aaSettings.samples,hdr,ssrOn):(hdr?this._ensureMsaa(postW,postH,4,true,ssrOn):null));gl.bindFramebuffer(gl.FRAMEBUFFER,msaa?msaa.fbo:t.fbo);gl.viewport(0,0,postW,postH);}
     else gl.bindFramebuffer(gl.FRAMEBUFFER,null);
     gl.viewport(0, 0, postW, postH); this._pass++;
     base.vpF = Float32Array.from(camera.viewProjection);
@@ -1841,7 +1845,7 @@ void main(){
       const waterMesh = surfaceMeshes.find(o => o.material.surface.type === 'water' && (o.material.surface.settings.reflectionStrength ?? 0.85) > 0 && (o.material.surface.settings.reflectionResolution ?? 512) > 0);
       if (mirrorMesh) reflMeshes.push(['_reflectTargetMirror', '_reflectTexMirror', mirrorMesh]);
       if (waterMesh) reflMeshes.push(['_reflectTargetWater', '_reflectTexWater', waterMesh]);
-      const surfRes = Math.max(256, Math.min(2048, Math.max(...surfaceMeshes.map(o => o.material.surface.settings.resolution || o.material.surface.settings.reflectionResolution || 512))));
+      const surfRes = Math.max(64, Math.min(2048, this._quality.reflectionResolution, Math.max(...surfaceMeshes.map(o => o.material.surface.settings.resolution || o.material.surface.settings.reflectionResolution || 512))));
       const sw = Math.max(1, Math.round(surfRes * postW / Math.max(postW, postH))), sh2 = Math.max(1, Math.round(surfRes * postH / Math.max(postW, postH)));
       const renderAux = (target, vpF, flip) => {
         gl.bindFramebuffer(gl.FRAMEBUFFER, target.fbo); gl.viewport(0, 0, target.w, target.h); this._pass++;
@@ -1901,7 +1905,7 @@ void main(){
     if (taaOn) base.vpF = Float32Array.from(jitteredViewProjection(camera.viewProjection, taaJitterPx, postW, postH));
     // R9: SSAO間接光化（既定OFF。mode:'indirect' のときだけ深度プリパスで
     // AOを先に計算し、主シェーダで間接光だけに掛ける。直接光は暗くしない）
-    const aoSettings = normalizeAoSettings(post && post.effects ? (post.effects.get('ao') || {}) : {});
+    const aoSettings = normalizeAoSettings(capPostEffectSettings('ao', post && post.effects ? (post.effects.get('ao') || {}) : {}, this._quality));
     this._aoIndirectTex = null;
     if (aoSettings.enabled && aoSettings.mode === 'indirect') {
       if (!camera.fov) this.stats.ao = 'unsupported (perspective camera only)';

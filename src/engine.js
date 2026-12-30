@@ -9,7 +9,7 @@ import { BackendManager } from './render/index.js';
 import { PhysicsWorld } from './physics.js';
 import { PhysicsWorkerClient } from './physics-worker-client.js';
 import { AssetManager } from './assets.js';
-import { AdaptiveQuality, ADAPTIVE_STEPS, QUALITY_PRESETS } from './quality.js';
+import { AdaptiveQuality, ADAPTIVE_STEPS, QUALITY_PRESETS, normalizeQualitySettings, effectiveQualitySettings, recommendedQualityForDevice, summarizeFrameStats } from './quality.js';
 import { raycast, rayFromCamera } from './raycast.js';
 import { serializeScene, deserializeScene } from './scene-io.js';
 import { ParticleField } from './presets.js';
@@ -120,9 +120,11 @@ export class Engine extends Emitter {
     this._updates = []; this._tweens = []; this._time = 0; this._lastStamp = 0; this._raf = 0;
     this.input = { keys: new Set(), pointer: { x: 0, y: 0, down: false }, isKeyDown: c => this.input.keys.has(c) };
     // 品質
-    this._maxPixelRatio = o.maxPixelRatio === undefined ? 2 : o.maxPixelRatio;
     const preset = QUALITY_PRESETS[o.quality || 'high']; if (!preset) throw new RangeError('quality は ' + Object.keys(QUALITY_PRESETS).join(' / ') + ' のいずれか。');
-    this.quality = Object.assign({}, preset); this.qualityName = o.quality || 'high';
+    this.quality = normalizeQualitySettings(o.quality || 'high'); delete this.quality.name; this.qualityName = o.quality || 'high';
+    // R12: maxPixelRatio は明示指定が優先。品質段を明示したときだけ段の上限を使う
+    // （既定 high は従来どおり 2。medium 明示で 1.5 になりスマホ既定と一致する）。
+    this._maxPixelRatio = o.maxPixelRatio === undefined ? this.quality.maxPixelRatio : o.maxPixelRatio;
     if (o.renderScale !== undefined) this.quality.renderScale = clamp(o.renderScale, 0.25, 2);
     if (o.shadows !== undefined) this.quality.shadows = !!o.shadows;
     if (o.lodBias !== undefined) this.quality.lodBias = o.lodBias;
@@ -336,11 +338,33 @@ export class Engine extends Emitter {
     p.endFrame();
   }
   _shadowsOn() { const s = ADAPTIVE_STEPS[this.adaptive.enabled ? this.adaptive.level : 0]; return this.quality.shadows && s.shadow > 0 && this.renderer.shadowSupported; }
+  /** R12: 自動最適化の段階まで合成した実効品質（反射/影/雲/ポストの上限）。 */
+  getEffectiveQuality() { return effectiveQualitySettings({ name: this.qualityName, ...this.quality }, this.adaptive.enabled ? this.adaptive.level : 0); }
+  /** R12: 雲・雨・霧システムへ品質段を配る（システムはエンジン所有でないため明示的に渡す）。 */
+  applyQualityToSystems(systems = {}) {
+    const q = this.getEffectiveQuality();
+    if (systems.cloud && systems.cloud.setOptions) systems.cloud.setOptions({ quality: q.cloudQuality });
+    if (systems.rain && systems.rain.setOptions) systems.rain.setOptions({ quality: q.rainQuality });
+    if (systems.fog && systems.fog.setOptions) systems.fog.setOptions({ quality: q.fogQuality });
+    if (systems.fogVolume && systems.fogVolume.setOptions) systems.fogVolume.setOptions({ quality: q.fogQuality });
+    return q;
+  }
+  /** R12: fps 計測の要約（表示用）。gpuMs はタイマー拡張が無い環境では null。 */
+  getPerformanceStats() {
+    const r = this.renderer.stats || {};
+    return summarizeFrameStats({
+      fps: this._fps, frameMs: this._frameMs, cpuMs: this._cpuMs, updateMs: this._updateMs, renderMs: this._renderMs,
+      gpuMs: r.gpuTimer ? r.gpuMs : null,
+      frameP50Ms: this._frameStat.percentile(0.5), frameP95Ms: this._frameStat.percentile(0.95), frameMaxMs: this._frameStat.max(),
+      drawCalls: r.drawCalls, triangles: r.triangles
+    });
+  }
   _renderFrame() {
     if (this._pendingBackend) throw new MassiveEngineError('WebGPU バックエンドの初期化が完了していません。await engine.initializeAsync() を先に呼んでください。', 'E_BACKEND_NOT_READY');
     this.resize(); this.emit('beforeRender', {});
     const st = ADAPTIVE_STEPS[this.adaptive.enabled ? this.adaptive.level : 0];
-    const ctx = { time: this._time, shadows: this._shadowsOn(), shadowMapSize: Math.max(256, Math.round(this.quality.shadowMapSize * (st.shadow || 1))), lodBias: this.quality.lodBias * st.lod, shadowCenter: this.controls ? Array.from(this.controls.target) : null, postProcessing: this.postProcessing, hdr: this.hdr, colorSpace: this.colorSpace };
+    const effQ = this.getEffectiveQuality();
+    const ctx = { time: this._time, shadows: this._shadowsOn(), shadowMapSize: effQ.shadowMapSize, lodBias: effQ.lodBias, shadowCenter: this.controls ? Array.from(this.controls.target) : null, postProcessing: this.postProcessing, hdr: this.hdr, colorSpace: this.colorSpace, quality: effQ };
     this.renderer.render(this.scene, this.camera, ctx); this.emit('afterRender', {});
   }
   /** R7: TAA履歴を捨てる（カメラカット・シーン切替時）。WebGPU等では何もしない。 */
@@ -405,6 +429,7 @@ export class Engine extends Emitter {
       rigidBodies: this.rigid ? this.rigid.stats.bodies : 0, rigidStepMs: this.rigid ? this.rigid.stats.stepMs : 0,
       bodies: p.bodies || 0, physicsSubsteps: p.substeps || 0, physicsDroppedTime: p.droppedTime || 0, physicsOnWorker: !!(this.physics && this.physics.isWorker),
       renderScale: this.quality.renderScale * ADAPTIVE_STEPS[this.adaptive.enabled ? this.adaptive.level : 0].scale, qualityLevel: this.adaptive.level, canvasWidth: this.canvas.width, canvasHeight: this.canvas.height,
+      quality: this.qualityName, frameP50Ms: this._frameStat.percentile(0.5), adaptiveEnabled: this.adaptive.enabled, adaptiveTargetFps: this.adaptive.targetFps,
       initMs: this._initMs, frames: this._frameCount, jobsPending: this.jobs.pending,
       uploadBytes: r.uploadBytes, vertices: r.vertices, textureBytes: r.textureBytes, visibilityCulled: r.visibilityCulled
     };
@@ -481,10 +506,10 @@ export class Engine extends Emitter {
   /* ---------------- 設定 ---------------- */
   setQuality(q) {
     this._assertAlive();
-    if (typeof q === 'string') { if (!QUALITY_PRESETS[q]) throw new RangeError('未知の品質プリセット: ' + q); Object.assign(this.quality, QUALITY_PRESETS[q]); this.qualityName = q; }
-    else if (q && typeof q === 'object') { for (const k of Object.keys(q)) { if (!(k in this.quality)) throw new RangeError('未知の品質項目: ' + k); this.quality[k] = q[k]; } this.qualityName = 'custom'; }
+    if (typeof q === 'string') { if (!QUALITY_PRESETS[q]) throw new RangeError('未知の品質プリセット: ' + q); const n = normalizeQualitySettings(q); delete n.name; this.quality = n; this.qualityName = q; this._maxPixelRatio = n.maxPixelRatio; }
+    else if (q && typeof q === 'object') { for (const k of Object.keys(q)) { if (!(k in this.quality)) throw new RangeError('未知の品質項目: ' + k); } const n = normalizeQualitySettings({ name: this.qualityName, ...this.quality, ...q }); delete n.name; this.quality = n; this.qualityName = 'custom'; if (q.maxPixelRatio !== undefined) this._maxPixelRatio = n.maxPixelRatio; }
     else throw new TypeError('setQuality: 文字列かオブジェクトが必要です。');
-    this.quality.renderScale = clamp(this.quality.renderScale, 0.25, 2); this.resize(true); this.emit('quality', { level: this.adaptive.level, quality: Object.assign({}, this.quality) }); return this;
+    this.resize(true); this.emit('quality', { level: this.adaptive.level, quality: Object.assign({}, this.quality) }); return this;
   }
   getQuality() { return Object.assign({ name: this.qualityName, adaptiveLevel: this.adaptive.level, adaptiveEnabled: this.adaptive.enabled }, this.quality); }
   /** 実行時の設定変更。未知のキーは RangeError。 */
@@ -493,7 +518,7 @@ export class Engine extends Emitter {
     for (const k of Object.keys(o)) {
       switch (k) {
         case 'quality': this.setQuality(o[k]); break;
-        case 'renderScale': case 'shadows': case 'lodBias': case 'shadowMapSize': this.setQuality({ [k]: k === 'shadows' ? !!o[k] : o[k] }); break;
+        case 'renderScale': case 'shadows': case 'lodBias': case 'shadowMapSize': case 'reflectionResolution': case 'probeResolution': case 'cloudQuality': case 'rainQuality': case 'fogQuality': case 'postResolutionScale': case 'ssrSteps': case 'ssrResolutionScale': case 'volumetricQuality': case 'bloomIterations': case 'aoEnabled': case 'motionBlurSamples': case 'antialiasSamples': this.setQuality({ [k]: (k === 'shadows' || k === 'aoEnabled') ? !!o[k] : o[k] }); break;
         case 'adaptiveQuality': { const v = o[k]; this.adaptive.enabled = typeof v === 'object' ? v.enabled !== false : !!v; if (typeof v === 'object') { if (v.targetFps) this.adaptive.targetFps = v.targetFps; if (v.minScale) this.adaptive.minScale = v.minScale; } if (!this.adaptive.enabled) { this.adaptive.reset(); this.resize(true); } break; }
         case 'background': this.setBackground(o[k]); break;
         case 'colorSpace': this.setColorSpace(o[k]); break;

@@ -137,6 +137,11 @@ import { ATMOSPHERE_PHYSICS, PHYSICAL_ATMOSPHERE_DEFAULTS, PHYSICAL_ATMOSPHERE_S
 const ATMOSPHERE_R10 = { ATMOSPHERE_PHYSICS, PHYSICAL_ATMOSPHERE_DEFAULTS, PHYSICAL_ATMOSPHERE_STATUS, normalizePhysicalAtmosphereSettings, rayleighPhase, miePhase, atmosphereDensityAt, opticalDepthToTop, atmosphereTransmittance, buildTransmittanceLut, sampleTransmittanceLut, moonDirection, moonIllumination, skyRadiance, atmosphereLighting, SEASON_PRESETS, SEASON_NAMES, sunDirectionFromTimeSeason, WEATHER_PRESETS, WEATHER_NAMES, resolveWeather, applyWeatherToSystems };
 Object.assign(EXTRA, ATMOSPHERE_R10);
 export { ATMOSPHERE_PHYSICS, PHYSICAL_ATMOSPHERE_DEFAULTS, PHYSICAL_ATMOSPHERE_STATUS, normalizePhysicalAtmosphereSettings, rayleighPhase, miePhase, atmosphereDensityAt, opticalDepthToTop, atmosphereTransmittance, buildTransmittanceLut, sampleTransmittanceLut, moonDirection, moonIllumination, skyRadiance, atmosphereLighting, SEASON_PRESETS, SEASON_NAMES, sunDirectionFromTimeSeason, WEATHER_PRESETS, WEATHER_NAMES, resolveWeather, applyWeatherToSystems };
+// R12: 品質・性能（品質段で反射/影/雲/ポストを一括制御、自動最適化、fps計測）
+import { QUALITY_NAMES, QUALITY_STATUS, ADAPTIVE_STEPS, normalizeQualitySettings, effectiveQualitySettings, capPostEffectSettings, recommendedQualityForDevice, summarizeFrameStats } from './quality.js';
+const QUALITY_R12 = { QUALITY_NAMES, QUALITY_STATUS, ADAPTIVE_STEPS, normalizeQualitySettings, effectiveQualitySettings, capPostEffectSettings, recommendedQualityForDevice, summarizeFrameStats };
+Object.assign(EXTRA, QUALITY_R12);
+export { QUALITY_NAMES, QUALITY_STATUS, ADAPTIVE_STEPS, normalizeQualitySettings, effectiveQualitySettings, capPostEffectSettings, recommendedQualityForDevice, summarizeFrameStats };
 // R11: 材質プリセット（手続きテクスチャ生成、R1材質マップへ接続）
 import { MATERIAL_PRESETS, MATERIAL_PRESET_NAMES, MATERIAL_PRESET_STATUS, normalizeMaterialPresetOptions, sampleMaterialPreset, generateMaterialPresetMaps, createMaterialPreset, clearMaterialPresetCache } from './material-presets.js';
 const MATERIAL_R11 = { MATERIAL_PRESETS, MATERIAL_PRESET_NAMES, MATERIAL_PRESET_STATUS, normalizeMaterialPresetOptions, sampleMaterialPreset, generateMaterialPresetMaps, createMaterialPreset, clearMaterialPresetCache };
