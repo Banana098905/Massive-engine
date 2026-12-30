@@ -1,4 +1,6 @@
-/* landscape.js — 夕方の山岳湖。MASSIVE ENGINE（massive-engine.js）で描画。外部ライブラリ・CDN・外部画像なし。 */
+/* landscape.js — 夕方の山岳湖。MASSIVE ENGINE（massive-engine.js）で描画。外部ライブラリ・CDN・外部画像なし。
+   2026-12-30: 木・岩・草の飾りを全部消し、地形だけを主役にした。浮いた描画予算は
+   地形メッシュの密度と、凹凸の陰（AO）・夕日の山影のベイクへ回した。 */
 (async function () {
   'use strict';
   const E = window.MassiveEngine, T = window.Terrain, S = window.Shaders;
@@ -11,7 +13,6 @@
   if (!['low', 'mid', 'high', 'ultra'].includes(tier)) tier = null;
   if (!tier) tier = (/Android|iPhone|iPad|iPod|Mobile/i.test(ua) || (coarse && Math.min(screen.width, screen.height) < 900)) ? 'low' : 'high';
   const LOW = tier === 'low', MID = tier === 'mid', ULTRA = tier === 'ultra';
-  const density = LOW ? 0.45 : MID ? 0.75 : ULTRA ? 1.3 : 1;
   if (VIDEO || OGP) document.body.classList.add('clean');
   const setProg = (p, msg) => { $('barI').style.width = (p * 100) + '%'; if (msg) $('lmsg').textContent = msg; };
   const tick = () => new Promise(r => setTimeout(r, 0));
@@ -41,35 +42,69 @@
   const TUNE = [1.0, 1.0, 0.0, 0.0];   // x: 霧の量 y: 水の細波（HUDスライダー）
   const SHARED = () => ({ sunDir: SUN, sunCol: SUNCOL, env: ENV, tune: TUNE });
   const mkCustom = (def, extra) => ({
-    common: S.VCOMMON, fcommon: S.FCOMMON + (def.fcommon || ''), vertex: def.vertex, fragment: def.fragment,
+    common: '', fcommon: S.FCOMMON + (def.fcommon || ''), vertex: def.vertex, fragment: def.fragment,
     uniforms: Object.assign(SHARED(), extra || {})
   });
 
-  // ---------------- ハイトマップ（反射レイマーチ・水深・森密度） ----------------
+  // ---------------- ハイトマップ（反射レイマーチ・水深・凹凸の陰・夕日の山影） ----------------
+  // R=高さ G=水深 B=凹凸の陰（AO） A=夕日の山影（太陽方位への地平線からベイク。方位は固定、
+  // 高度は夕方の近似で、シェーダ側で太陽が高いほど弱める）
   setProg(0.05, '地形を生成中…'); await tick();
-  const HMW = 640, HMH = 576, HM = S.HM;
-  const hmData = new Uint8Array(HMW * HMH * 4);
+  const HMW = LOW ? 480 : ULTRA ? 768 : 640, HMH = Math.round(HMW * 0.9), HM = S.HM;
+  const hmHgt = new Float32Array(HMW * HMH);
   for (let j = 0; j < HMH; j++) {
     for (let i = 0; i < HMW; i++) {
       const x = HM.x0 + (i + 0.5) / HMW * HM.w, z = HM.z0 + (j + 0.5) / HMH * HM.d;
-      const h = H(x, z), o = (j * HMW + i) * 4;
+      hmHgt[j * HMW + i] = H(x, z);
+    }
+    if ((j & 31) === 0) { setProg(0.05 + 0.16 * j / HMH); await tick(); }
+  }
+  const hmSample = (x, z) => {
+    const fx = clamp((x - HM.x0) / HM.w * HMW - 0.5, 0, HMW - 1.001), fz = clamp((z - HM.z0) / HM.d * HMH - 0.5, 0, HMH - 1.001);
+    const ix = fx | 0, iz = fz | 0, tx = fx - ix, tz = fz - iz, o = iz * HMW + ix;
+    const a = hmHgt[o], b = hmHgt[o + 1], c = hmHgt[o + HMW], d = hmHgt[o + HMW + 1];
+    return (a + (b - a) * tx) * (1 - tz) + (c + (d - c) * tx) * tz;
+  };
+  setProg(0.22, '山影と凹凸の陰を焼いています…'); await tick();
+  const hmData = new Uint8Array(HMW * HMH * 4);
+  const sunAz = T.SUN_XZ;
+  for (let j = 0; j < HMH; j++) {
+    for (let i = 0; i < HMW; i++) {
+      const x = HM.x0 + (i + 0.5) / HMW * HM.w, z = HM.z0 + (j + 0.5) / HMH * HM.d;
+      const h = hmHgt[j * HMW + i], o = (j * HMW + i) * 4;
       hmData[o] = clamp(h, 0, HM.hmax) / HM.hmax * 255;
       hmData[o + 1] = clamp(-h, 0, HM.wdepth) / HM.wdepth * 255;
-      const sl = T.slopeAt(x, z, 6);
-      hmData[o + 2] = clamp(T.forestDensity(x, z, h, sl) * 1.0, 0, 1) * 255;
-      hmData[o + 3] = 255;
+      // AO: 周囲より低い（凹んだ）所ほど暗い。半径2段の凹み量から
+      let conc = 0;
+      for (const r of [14, 46]) {
+        const avg = (hmSample(x + r, z) + hmSample(x - r, z) + hmSample(x, z + r) + hmSample(x, z - r)) * 0.25;
+        conc += clamp((avg - h) / (r * 0.55), -0.6, 1);
+      }
+      hmData[o + 2] = clamp(1 - conc * 0.34, 0.32, 1) * 255;
+      // 夕日の山影: 太陽方位へ地平線の仰角を測り、太陽高度約6.5°で遮られるか
+      let horizon = -1;
+      for (let k = 0; k < 26; k++) {
+        const dist = 14 * Math.pow(1.22, k);
+        const sx = x + sunAz[0] * dist, sz = z + sunAz[1] * dist;
+        if (sx < HM.x0 || sx > HM.x0 + HM.w || sz < HM.z0 || sz > HM.z0 + HM.d) break;
+        const hh = hmSample(sx, sz);
+        const ang = (hh - h) / dist;
+        if (ang > horizon) horizon = ang;
+      }
+      const sunTan = Math.tan(6.5 * D2R);
+      hmData[o + 3] = clamp(1 - sstep(sunTan - 0.035, sunTan + 0.055, horizon), 0, 1) * 255;
     }
-    if ((j & 31) === 0) { setProg(0.05 + 0.2 * j / HMH); await tick(); }
+    if ((j & 31) === 0) { setProg(0.22 + 0.1 * j / HMH); await tick(); }
   }
   const hmTex = new E.Texture({ data: hmData, width: HMW, height: HMH }, { minFilter: 'linear', magFilter: 'linear', wrapS: 'clamp', wrapT: 'clamp', flipY: false });
 
   // ---------------- 地形メッシュ ----------------
   setProg(0.28, '地形メッシュを構築中…'); await tick();
-  const NXh = LOW ? 130 : ULTRA ? 195 : 170, nAhead = LOW ? 220 : ULTRA ? 370 : 320, nBehind = 54, XR = 1700, AHEAD = 2550, BEHIND = 330, ZC = 100;
+  const NXh = LOW ? 150 : ULTRA ? 280 : 230, nAhead = LOW ? 260 : ULTRA ? 540 : 440, nBehind = 70, XR = 1700, AHEAD = 2550, BEHIND = 330, ZC = 100;
   const xsA = [], zsA = [];
-  for (let i = -NXh; i <= NXh; i++) { const u = i / NXh; xsA.push(XR * Math.sign(u) * Math.pow(Math.abs(u), 1.7)); }
+  for (let i = -NXh; i <= NXh; i++) { const u = i / NXh; xsA.push(XR * Math.sign(u) * Math.pow(Math.abs(u), 1.55)); }
   for (let j = nBehind; j >= 1; j--) zsA.push(ZC + BEHIND * Math.pow(j / nBehind, 1.7));
-  for (let j = 0; j <= nAhead; j++) zsA.push(ZC - AHEAD * Math.pow(j / nAhead, 1.75));
+  for (let j = 0; j <= nAhead; j++) zsA.push(ZC - AHEAD * Math.pow(j / nAhead, 1.6));
   const NX = xsA.length, NZ = zsA.length;
   const tpos = new Float32Array(NX * NZ * 3);
   for (let r = 0; r < NZ; r++) {
@@ -91,157 +126,12 @@
   const water = new E.Mesh(E.Geometry.plane(3300, 3300, 1, 1), waterMat, { name: 'water', frustumCulled: false });
   water.setPosition(0, 0, -900); engine.add(water);
 
-  // ---------------- 低レベルのジオメトリ生成ヘルパー ----------------
-  const rngOf = T.mulberry;
-  function GB() { return { P: [], N: [], UV: [], C: [], I: [], v(x, y, z, nx, ny, nz, u, vv, c0, c1, c2) { const l = Math.hypot(nx, ny, nz) || 1; this.P.push(x, y, z); this.N.push(nx / l, ny / l, nz / l); this.UV.push(u, vv); this.C.push(c0, c1, c2); return this.P.length / 3 - 1; },
-    tri(a, b, c) { this.I.push(a, b, c); }, build() { return new E.Geometry({ positions: new Float32Array(this.P), normals: new Float32Array(this.N), uvs: new Float32Array(this.UV), colors: new Float32Array(this.C), indices: new Uint32Array(this.I) }); } }; }
-
-  // 針葉樹: 幹 + 多層の枝（垂れた羽状の枝、手続き的なギザギザ縁は fragment 側）
-  function conifer(o) {
-    const g = GB(), rnd = rngOf(o.seed), H0 = o.H, R = o.R;
-    const ts = o.trunkSeg || 6, tr = o.trunkR, rings = 4;
-    for (let k = 0; k < rings; k++) { const f = k / (rings - 1), y = H0 * 0.96 * f, r = tr * (1 - 0.88 * f);
-      for (let s = 0; s <= ts; s++) { const a = s / ts * Math.PI * 2, cx = Math.cos(a), sz = Math.sin(a); g.v(cx * r, y, sz * r, cx, 0.15, sz, s / ts, f, 0.55, y / H0, 1); } }
-    for (let k = 0; k < rings - 1; k++) for (let s = 0; s < ts; s++) { const a = k * (ts + 1) + s, b = a + 1, c = a + ts + 1, d = c + 1; g.tri(a, c, b); g.tri(b, c, d); }
-    const L = o.layers, S_ = o.segs;
-    for (let k = 0; k < L; k++) {
-      const f = k / (L - 1), y0 = H0 * (0.10 + 0.88 * f), Rk = R * Math.pow(1 - f, 0.82) * (0.8 + 0.4 * rnd()) + R * 0.07;
-      const nb = Math.max(4, Math.round(o.blades * (1 - f * 0.65))), off = rnd() * 6.28;
-      for (let j = 0; j < nb; j++) {
-        const a = off + (j + (rnd() - 0.5) * 0.7) / nb * Math.PI * 2, ca = Math.cos(a), sa = Math.sin(a);
-        const Lb = Rk * (0.72 + 0.5 * rnd()), droop = Lb * (o.droop + 0.22 * rnd()), w0 = Lb * (0.38 + 0.20 * rnd()), lift = Lb * 0.10 * (rnd() + 0.3), yb = y0 + (rnd() - 0.5) * H0 * 0.03;
-        const base = g.P.length / 3;
-        for (let s = 0; s <= S_; s++) {
-          const t = s / S_, rr = 0.03 * R + t * Lb, yy = yb + lift * Math.sin(t * 2.4) - droop * t * t, hw = w0 * (1 - 0.82 * t) * (0.55 + 0.45 * Math.sin(Math.min(1, t * 3 + 0.4) * 1.57));
-          const px = ca * rr, pz = sa * rr, tx = -sa, tz = ca, cup = hw * 0.30, ao = 0.38 + 0.62 * t, hf = yy / H0;
-          const nx = ca * 0.55, ny = 0.82, nz = sa * 0.55;
-          g.v(px - tx * hw, yy + cup, pz - tz * hw, nx, ny, nz, -1, t, ao, hf, 0);
-          g.v(px + tx * hw, yy + cup, pz + tz * hw, nx, ny, nz, 1, t, ao, hf, 0);
-        }
-        for (let s = 0; s < S_; s++) { const a0 = base + s * 2; g.tri(a0, a0 + 1, a0 + 2); g.tri(a0 + 1, a0 + 3, a0 + 2); }
-      }
-    }
-    return g.build();
-  }
-  // 草の株
-  function grassClump(seed, blades) {
-    const g = GB(), rnd = rngOf(seed);
-    for (let b = 0; b < blades; b++) {
-      const a = rnd() * 6.28, r = Math.sqrt(rnd()) * 0.16, bx = Math.cos(a) * r, bz = Math.sin(a) * r, ha = rnd() * 6.28, hx = Math.cos(ha), hz = Math.sin(ha);
-      const h = 0.22 + rnd() * 0.5, w = 0.020 + rnd() * 0.012, lean = (0.06 + rnd() * 0.22) * h, base = g.P.length / 3, S_ = 3;
-      for (let s = 0; s <= S_; s++) { const t = s / S_, x = bx + hx * lean * t * t * 2.2, z = bz + hz * lean * t * t * 2.2, y = h * t, hw = w * (1 - t * 0.92), px = -hz, pz = hx;
-        g.v(x - px * hw, y, z - pz * hw, hx * 0.3, 0.9, hz * 0.3, -1, t, 0.9 + rnd() * 0.3, t, 1); g.v(x + px * hw, y, z + pz * hw, hx * 0.3, 0.9, hz * 0.3, 1, t, 0.9 + rnd() * 0.3, t, 1); }
-      for (let s = 0; s < S_; s++) { const a0 = base + s * 2; g.tri(a0, a0 + 1, a0 + 2); g.tri(a0 + 1, a0 + 3, a0 + 2); }
-    }
-    return g.build();
-  }
-  // 岩: 二十面体を細分し、ノイズ + 平面カットで角の取れた自然な形に
-  function rockGeo(seed, sub) {
-    const rnd = rngOf(seed), t = (1 + Math.sqrt(5)) / 2;
-    let V = [[-1, t, 0], [1, t, 0], [-1, -t, 0], [1, -t, 0], [0, -1, t], [0, 1, t], [0, -1, -t], [0, 1, -t], [t, 0, -1], [t, 0, 1], [-t, 0, -1], [-t, 0, 1]].map(v => { const l = Math.hypot(...v); return v.map(c => c / l); });
-    let F = [[0, 11, 5], [0, 5, 1], [0, 1, 7], [0, 7, 10], [0, 10, 11], [1, 5, 9], [5, 11, 4], [11, 10, 2], [10, 7, 6], [7, 1, 8], [3, 9, 4], [3, 4, 2], [3, 2, 6], [3, 6, 8], [3, 8, 9], [4, 9, 5], [2, 4, 11], [6, 2, 10], [8, 6, 7], [9, 8, 1]];
-    for (let s = 0; s < sub; s++) { const cache = new Map(), nF = [];
-      const mid = (a, b) => { const k = a < b ? a + '_' + b : b + '_' + a; if (cache.has(k)) return cache.get(k); const m = V[a].map((c, i) => (c + V[b][i]) / 2), l = Math.hypot(...m); V.push(m.map(c => c / l)); cache.set(k, V.length - 1); return V.length - 1; };
-      for (const [a, b, c] of F) { const ab = mid(a, b), bc = mid(b, c), ca = mid(c, a); nF.push([a, ab, ca], [b, bc, ab], [c, ca, bc], [ab, bc, ca]); } F = nF; }
-    const planes = []; const np = 5 + (rnd() * 3 | 0);
-    for (let i = 0; i < np; i++) { const a = rnd() * 6.28, y = rnd() * 2 - 0.7, l = Math.sqrt(1 - Math.min(0.95, y * y)); planes.push([Math.cos(a) * l, y, Math.sin(a) * l, 0.72 + rnd() * 0.22]); }
-    const ox = rnd() * 50, oy = rnd() * 50, oz = rnd() * 50;
-    const pos = new Float32Array(V.length * 3);
-    V.forEach((v, i) => {
-      let r = 1 + 0.30 * (T.pnoise(v[0] * 1.4 + ox, v[1] * 1.4 + oy) + T.pnoise(v[2] * 1.4 + oz, v[0] * 1.4)) + 0.10 * T.pnoise(v[0] * 4 + oy, v[2] * 4 + ox);
-      let cut = 9; for (const p of planes) { const d = v[0] * p[0] + v[1] * p[1] + v[2] * p[2]; if (d > 0.05) cut = -Math.log(Math.exp(-cut * 7) + Math.exp(-(p[3] / d) * 7)) / 7; }
-      r = -Math.log(Math.exp(-r * 9) + Math.exp(-cut * 9)) / 9;
-      pos[i * 3] = v[0] * r; pos[i * 3 + 1] = v[1] * r; pos[i * 3 + 2] = v[2] * r; });
-    const geo = new E.Geometry({ positions: pos, indices: new Uint32Array(F.flat()) }); geo.computeNormals(); return geo;
-  }
-
-  // ---------------- インスタンス配置 ----------------
-  function qEuler(x, y, z) { const cx = Math.cos(x / 2), sx = Math.sin(x / 2), cy = Math.cos(y / 2), sy = Math.sin(y / 2), cz = Math.cos(z / 2), sz = Math.sin(z / 2);
-    return [sx * cy * cz + cx * sy * sz, cx * sy * cz - sx * cy * sz, cx * cy * sz - sx * sy * cz, cx * cy * cz + sx * sy * sz]; }
-  function fillInstances(mesh, list) {
-    list.sort((a, b) => (a.cell - b.cell)); mesh.setCount(list.length);
-    for (let i = 0; i < list.length; i++) { const it = list[i]; mesh.setTRSAt(i, [it.x, it.y, it.z], qEuler(it.rx || 0, it.yaw || 0, it.rz || 0), [it.sx, it.sy, it.sz]); mesh.setColorAt(i, it.tint, 1, 1); }
-    mesh.markInstancesDirty();
-  }
-  const spread = v => { v &= 0xffff; v = (v | (v << 8)) & 0x00ff00ff; v = (v | (v << 4)) & 0x0f0f0f0f; v = (v | (v << 2)) & 0x33333333; v = (v | (v << 1)) & 0x55555555; return v; };
-  const cellOf = (x, z) => spread(Math.floor(x / 40 + 200)) | (spread(Math.floor(z / 40 + 200)) << 1);
-
-  setProg(0.45, '森を植えています…'); await tick();
-  const rnd = rngOf(777);
-  const treeCustom = () => mkCustom(S.TREE, { swayAmp: 0.55 });
-  const treeMat = new E.Material({ color: 0xffffff, vertexColors: true, doubleSided: true, specular: 0, custom: treeCustom() });
-  const treeHi = conifer({ seed: 11, H: 1, R: 0.24, layers: LOW ? 8 : ULTRA ? 13 : 11, blades: LOW ? 9 : ULTRA ? 16 : 14, segs: 3, droop: 0.34, trunkR: 0.022, trunkSeg: 6 });
-  const treeMd = conifer({ seed: 12, H: 1, R: 0.24, layers: 8, blades: 7, segs: 2, droop: 0.34, trunkR: 0.022, trunkSeg: 4 });
-  const treeLo = conifer({ seed: 13, H: 1, R: 0.24, layers: 5, blades: 5, segs: 1, droop: 0.3, trunkR: 0.022, trunkSeg: 3 });
-  const treeHero = conifer({ seed: 21, H: 1, R: 0.36, layers: LOW ? 14 : 20, blades: LOW ? 14 : 20, segs: 4, droop: 0.30, trunkR: 0.026, trunkSeg: 9 });
-  const treeHeroB = conifer({ seed: 22, H: 1, R: 0.32, layers: LOW ? 13 : 18, blades: LOW ? 12 : 17, segs: 4, droop: 0.38, trunkR: 0.024, trunkSeg: 9 });
-
-  const forest = [];
-  {
-    const cs = LOW ? 8 : 6;
-    for (let cx = -760; cx < 760; cx += cs) for (let cz = -820; cz < 230; cz += cs) {
-      const x = cx + rnd() * cs, z = cz + rnd() * cs, h = H(x, z); if (h < 2.0) continue;
-      const sl = T.slopeAt(x, z, 4), fd = T.forestDensity(x, z, h, sl); if (rnd() > fd * 0.62 * (LOW ? 0.8 : 1)) continue;
-      const dist = Math.hypot(x, z - 100); if (dist < 22) continue;
-      const hs = 7 + Math.pow(rnd(), 1.6) * 15 + (h < 30 ? 2 : 0) - sstep(150, 330, h) * 6, ws = hs * (0.30 + rnd() * 0.10);
-      forest.push({ x, y: h - 0.2, z, yaw: rnd() * 6.28, rx: (rnd() - 0.5) * 0.05, rz: (rnd() - 0.5) * 0.05, sx: ws / 0.24 * 0.24 * 1, sy: hs, sz: ws / 0.24 * 0.24, tint: 0.8 + rnd() * 0.4, cell: cellOf(x, z) });
-    }
-  }
-  // 木のジオメトリは R=0.24 を基準にしているので、横幅は hs*0.24*k になるよう sx を調整
-  forest.forEach(t => { const w = t.sy * (0.32 + (t.tint - 0.8) * 0.1); t.sx = w; t.sz = w; });
-  const treesMesh = new E.InstancedMesh(treeHi, treeMat, { chunkSize: 64, castShadow: !LOW, name: 'trees' });
-  treesMesh.addLOD(treeMd, 100); treesMesh.addLOD(treeLo, 260);
-  fillInstances(treesMesh, forest); engine.add(treesMesh);
-
-  // 前景の大きな木（画面の両端を縁取る）
-  const heroTrees = [
-    { g: treeHero, x: -15.5, z: 72, hs: 30, w: 0.34, yaw: 0.4 }, { g: treeHeroB, x: 18, z: 69, hs: 33, w: 0.33, yaw: 2.2 },
-    { g: treeHeroB, x: -46, z: 52, hs: 24, w: 0.30, yaw: 4.0 }, { g: treeHero, x: 41, z: 58, hs: 20, w: 0.31, yaw: 1.1 },
-    { g: treeHeroB, x: 9.5, z: 61, hs: 9, w: 0.34, yaw: 3.1 }, { g: treeHero, x: -10.5, z: 63, hs: 7, w: 0.34, yaw: 5.2 }
-  ];
-  for (const t of heroTrees) {
-    const m = new E.Mesh(t.g, treeMat, { castShadow: !LOW, name: 'hero-tree' });
-    const y = H(t.x, t.z) - 0.3; m.setPosition(t.x, y, t.z); m.setScale(t.hs * t.w, t.hs, t.hs * t.w); m.setRotationEuler(0, t.yaw, 0); engine.add(m);
-  }
-
-  setProg(0.6, '岩と草を配置中…'); await tick();
-  // 岩
-  const rockMat = new E.Material({ color: 0xffffff, specular: 1, shininess: 40, custom: mkCustom(S.ROCK, { specGain: 1.0 }) });
-  const rockGeos = [rockGeo(5, 3), rockGeo(9, 3), rockGeo(14, 3), rockGeo(23, 2)];
-  const rockLists = rockGeos.map(() => []);
-  const addRock = (k, x, z, s, o) => { o = o || {}; const y = H(x, z) - s * (o.sink === undefined ? 0.22 : o.sink);
-    rockLists[k].push({ x, y, z, yaw: rnd() * 6.28, rx: (rnd() - 0.5) * 0.3, rz: (rnd() - 0.5) * 0.3, sx: s * (o.sx || 1.15), sy: s * (o.sy || (0.72 + rnd() * 0.3)), sz: s * (o.sz || 1.0), tint: 0.85 + rnd() * 0.3, cell: cellOf(x, z) }); };
-  // 前景の主役の岩（左右の下隅）
-  [[-4.8, 89.5, 3.6, 0], [5.8, 90.5, 4.0, 1], [-11.5, 86, 3.2, 2], [13, 87, 3.4, 0], [-1.6, 94.5, 1.7, 3], [2.6, 82, 1.3, 3], [-8.5, 79, 1.7, 3], [9, 77, 1.9, 3], [-18, 79, 2.8, 1], [20, 80, 3.0, 2], [-3.5, 74, 1.1, 3], [-24, 92, 3.4, 0], [26, 94, 3.0, 1]]
-    .forEach(([x, z, s, k]) => addRock(k, x, z, s));
-  // 岸の石（濡れ縁・ゴロ石）
-  for (let i = 0; i < (LOW ? 140 : 320); i++) { const x = (rnd() - 0.5) * 90, z = 56 + rnd() * 56, h = H(x, z); if (h < -0.35 || h > 2.4) continue; addRock(3 + 0, x, z, 0.12 + Math.pow(rnd(), 2.2) * 0.7, { sink: 0.35 }); rockLists[3][rockLists[3].length - 1].sy *= 1; }
-  // 中景〜山腹の岩
-  for (let i = 0; i < (LOW ? 160 : 420); i++) { const x = (rnd() - 0.5) * 900, z = -380 + (rnd() - 0.2) * 700, h = H(x, z); if (h < 0.3) continue; const sl = T.slopeAt(x, z, 4); if (rnd() > 0.25 + sl * 1.3) continue; addRock((rnd() * 3) | 0, x, z, 1.2 + Math.pow(rnd(), 2) * 6, { sink: 0.3 }); }
-  rockLists.forEach((lst, k) => { if (!lst.length) return; const m = new E.InstancedMesh(rockGeos[k], rockMat, { chunkSize: 128, castShadow: !LOW, receiveShadow: false, name: 'rocks' + k }); fillInstances(m, lst); engine.add(m); });
-
-  // 草（手前に重点配置、風で揺れる）
-  const grassMat = new E.Material({ color: 0xffffff, vertexColors: true, doubleSided: true, specular: 0, custom: mkCustom(S.GRASS, { swayAmp: 1.0 }) });
-  const grassGeo = grassClump(31, LOW ? 5 : ULTRA ? 10 : 8), grassLod = grassClump(32, 3);
-  const grass = [];
-  { const N = Math.round(26000 * density);
-    for (let i = 0; i < N; i++) {
-      // 手前ほど高密度: 距離 r の分布を偏らせる
-      const u = Math.pow(rnd(), 1.9), a = (rnd() - 0.5) * 2.4, r = 3.5 + u * 90, x = Math.sin(a) * r * 0.9, z = 108 - Math.cos(a) * r * 0.7;
-      const h = H(x, z); if (h < 0.28 || h > 14) continue; if (T.slopeAt(x, z, 2) > 0.7) continue;
-      const patch = 0.35 + 0.65 * (0.5 + 0.5 * T.fbm(x * 0.12 + 3, z * 0.12, 2)); if (rnd() > patch) continue;
-      const sc = (0.6 + rnd() * 0.9) * (1 + (h < 1.2 ? -0.3 : 0.1));
-      grass.push({ x, y: h - 0.03, z, yaw: rnd() * 6.28, sx: sc, sy: sc * (0.8 + rnd() * 0.6), sz: sc, tint: 0.8 + rnd() * 0.5, cell: cellOf(x, z) });
-    } }
-  const grassMesh = new E.InstancedMesh(grassGeo, grassMat, { chunkSize: 256, maxDistance: LOW ? 110 : 160, name: 'grass' });
-  grassMesh.addLOD(grassLod, 24); fillInstances(grassMesh, grass); engine.add(grassMesh);
-
   // ---------------- ライト ----------------
-  setProg(0.78, 'ライティング…'); await tick();
+  setProg(0.62, 'ライティング…'); await tick();
   const ambient = new E.AmbientLight(0x050608, 1); engine.add(ambient);
   const sunLight = new E.DirectionalLight(0xffa860, 1.4, {
     direction: [-0.3, -0.1, 0.9], castShadow: !LOW,
-    shadow: { mapSize: LOW ? 1024 : ULTRA ? 3072 : 2048, extent: 120, target: [0, 0, 60], bias: 0.0009, normalBias: 0.06 }
+    shadow: { mapSize: LOW ? 1024 : ULTRA ? 3072 : 2048, extent: 170, target: [0, 0, 40], bias: 0.0009, normalBias: 0.08 }
   });
   engine.add(sunLight);
   let todValue = parseFloat(q.get('t') || $('tod').value);
@@ -388,6 +278,6 @@
   await tick(); await tick();
   engine.renderOnce();
   $('loading').classList.add('off'); setTimeout(() => { $('loading').style.display = 'none'; }, 1000);
-  window.__landscape = { engine, setTime, view, stats: () => engine.getStats(), forestCount: forest.length, grassCount: grass.length, tier, simT: () => simT };
+  window.__landscape = { engine, setTime, view, stats: () => engine.getStats(), terrainVerts: NX * NZ, tier, simT: () => simT };
   window.__ready = true;
 })().catch(e => { console.error(e); const l = document.getElementById('loading'); if (l) l.style.display = 'none'; const er = document.getElementById('err'); er.style.display = 'flex'; document.getElementById('errd').textContent = String(e && e.message || e); window.__error = String(e && e.stack || e); });
