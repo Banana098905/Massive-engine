@@ -72,6 +72,8 @@ export class Material {
     this.blending = o.blending === 'additive' ? 'additive' : 'normal';
     /** Material.metal 経由のときのプリセット名。それ以外は null。 */
     this.metalPreset = typeof o.metalPreset === 'string' && METAL_PRESETS[o.metalPreset] ? o.metalPreset : null;
+    /** R11: createMaterialPreset 経由のときの材質プリセット名。それ以外は null。 */
+    this.materialPreset = typeof o.materialPreset === 'string' ? o.materialPreset : null;
   }
   setColor(c) { parseColor(c, this.color); return this; }
   /**

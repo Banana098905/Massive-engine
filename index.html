@@ -50,6 +50,7 @@ footer{max-width:1080px;margin:auto;padding:0 20px 36px;color:#7f9ab5;font-size:
 <a class="btn" href="lab/volumetric.html">霧と光だけ（ボリュメトリクス）</a>
 <a class="btn" href="lab/gi.html">間接光だけ（GI）</a>
 <a class="btn" href="lab/sky.html">空だけ（物理大気）</a>
+<a class="btn" href="lab/material.html">材質だけ（プリセット）</a>
 </div>
 <div style="color:#9fb6cc;font-size:12.5px;margin-top:6px">雨は筋をカメラ向きの細い四角形にして、太さと濃さが距離で変わる形に作り替えた（近くで1本だけ太くならない）。各枠の詳しい説明は下のカードに。</div>
 </div></div>
@@ -81,6 +82,9 @@ footer{max-width:1080px;margin:auto;padding:0 20px 36px;color:#7f9ab5;font-size:
 <section class="card"><h2>空（物理大気 R10）</h2><span class="badge exp">実験中</span>
 <p>Rayleigh/Mie単一散乱＋透過率LUTで空を計算する。朝・昼・夕・夜、濁り、観測高度、月齢、季節の太陽軌道、天候連動の入口。従来の近似パレットと切り替えて比べる。多重散乱は近似（部分実装）。</p>
 <div class="links"><a class="btn" href="lab/sky.html">空だけ</a></div></section>
+<section class="card"><h2>材質（プリセット R11）</h2><span class="badge exp">実験中</span>
+<p>木・石・コンクリート・土・砂・雪・氷・プラスチック・濡れた地面を手続き生成し、色・法線・粗さ・金属度・AO・発光のマップへ接続する。材質1つを大きく切り替えて比べる。写真素材ではなく、異方性反射もない（部分実装）。</p>
+<div class="links"><a class="btn" href="lab/material.html">材質だけ</a></div></section>
 <section class="card"><h2>ガラス</h2><span class="badge exp">実験中</span>
 <p>段階3。屈折率と厚み、色ガラス、すり・水滴の代替表現、縁のフレネル。後ろの物がずれて見えるかを見る枠。</p>
 <div class="links"><a class="btn" href="lab/glass.html">ガラスだけ</a></div></section>

@@ -1,8 +1,37 @@
 # 状態・納品メモ（PHASE E 形式、段階ごとに更新）
 
-最終更新: 2026-12-30（R10 物理大気）
+最終更新: 2026-12-30（R11 材質プリセット）
 
-## 実装済み（今回 R10）
+## 実装済み（今回 R11）
+
+- 材質プリセット: `createMaterialPreset(name, opts)` で木/石/
+  コンクリート/土/砂/雪/氷/プラスチック/濡れた地面の Material を作る。
+  `generateMaterialPresetMaps()` でテクスチャ一式だけ、
+  `sampleMaterialPreset()` で1点の場も取れる。既存の Material 生成は
+  不変で、プリセットを使わなければ従来と完全同一。
+- 手続き生成: 周期バリューノイズFBM・周期ボロノイ・粒ハッシュ・
+  周期サイン波で、アルベド/高さ/粗さ倍率/AO/発光の場を作る。
+  模様はすべて周期関数で継ぎ目なくタイルでき、同じ seed では同じ絵。
+  生成条件は size（32〜512、既定256）/ seed / scale / contrast /
+  normalStrength。同じ条件はキャッシュ共有。
+- R1マップ接続: map（アルベド sRGB）、normalMap（高さ場Sobel）、
+  ormMap（R=AO絶対値/G=粗さ倍率/B=金属度倍率）を roughnessMap・
+  metallicMap・aoMap の3スロットへ共有、emissiveMap（雪のきらめき・
+  氷のひびだけ弱く光る）。Material 側の roughness/metallic は上限値、
+  color/emissive は倍率（glTF factor×texture と同じ約束）で、
+  個別上書き・スロット外し・`maps:false` の出口がある。
+- 濡れた地面は水たまり部分だけ粗さほぼ0＋SSRマスク0.9＋クリアコートで
+  R5 SSRと組み合わさる。氷・プラスチックはクリアコート付き。
+- 実験ページ: `lab/material.html`（材質だけ。球/箱/板、模様の細かさ・
+  粗さ上限・凹凸・太陽の高さ、マップON/OFF、SSR、リニア切替、
+  スマホ対応維持）。全labページの import map 版を `20261230e` へ上げ、
+  新モジュール `src/material-presets.js` を追加した。
+- 制限（PARTIAL）: 2D手続き模様で写真素材ではない。異方性反射なし。
+  UVタイリング倍率が無いため模様の細かさは生成時 scale（整数段）で
+  決める。生成は256pxで1材質約0.1秒（Node実測）。WebGPU未対応。
+  実描画・実GPU・スマホ実機は未確認。
+
+## 実装済み（R10）
 
 - 物理大気: `AtmosphereSky` に `physical:{enabled, turbidity,
   rayleighScale, mieG, sunIntensity, moonIntensity, moonPhase, altitude,
@@ -285,7 +314,17 @@
 
 ## 検証
 
-- `npm test` 全件: **750 pass / 1 skip / 0 fail**（751件、R9時点739+新規12）。
+- `npm test` 全件: **759 pass / 1 skip / 0 fail**（760件、R10時点751+新規9）。
+  新規 `tests/unit/material-presets-r11.test.js` 9件: 必須プリセットと
+  不明名例外、生成オプションのクランプ、周期性（継ぎ目なし）と決定性、
+  ORMパック共有と色空間、法線の単位性、材質ごとの性質差（粗さ・
+  明るさ・濡れ・艶・AO）、個別上書きの出口、キャッシュ、シェーダ構造、
+  公開API。シェーダ実コンパイル: フラグ単体・全ペア・代表フル＋
+  R11代表（PBR+PBRMAPS+NORMALMAP+MAP）等497組み合わせ×頂点/断片=
+  994件を Mesa（llvmpipe、GL 4.5）で実コンパイルし失敗0（シェーダ自体は
+  無変更）。起動スモーク: 9材質の球をSceneへ構築し5フレーム相当。
+  全labページ使用API機械走査: 欠落0。
+  （R10時点の記録）750 pass / 1 skip / 0 fail（751件）。
   新規 `tests/unit/atmosphere-r10.test.js` 12件: 設定既定OFF・クランプ、
   位相関数、透過率（天頂は青から減る・地平線で赤だけ・地球の影で0）、
   LUTと直接積分の一致・単調性、空放射（昼の天頂の青・夕方の太陽側の赤・
@@ -349,7 +388,7 @@
 
 ## 未実装（次段階）
 
-R11材質プリセット / R12品質・性能。詳細は `phase-b-design.md`。
+R12品質・性能。詳細は `phase-b-design.md`。
 
 ## 制約・既知の問題
 
@@ -367,6 +406,11 @@ R11材質プリセット / R12品質・性能。詳細は `phase-b-design.md`。
 ## 動作確認方法（本人用、個別の枠）
 
 push後:
+- 材質だけ: https://banana098905.github.io/Massive-engine/lab/material.html?v=20261230e
+  木・石・コンクリート・土・砂・雪・氷・プラスチック・濡れた地面を
+  切り替えて、模様・凹凸・艶の違いが見えるか。マップを切ると単色に
+  戻るか。濡れた地面で水たまり部分に赤・青の形が映るか（SSRを切ると
+  消えるか）。模様の細かさを上げても継ぎ目が出ないか。
 - 空だけ: https://banana098905.github.io/Massive-engine/lab/sky.html?v=20261230d
   時刻を夕方（17〜18時）へ寄せると太陽側だけ赤く、反対側は青紫に沈むか。
   物理大気を切ると従来の近似パレットに戻るか。濁りを上げると太陽周りが
@@ -413,6 +457,11 @@ push後:
 
 ## 変更ファイル（今回）
 
+R11: src/material-presets.js（新規）, src/material.js, src/index.js,
+lab/material.html（新規）, lab/*.html（import map版上げ+
+material-presets.js追加）, index.html,
+tests/unit/material-presets-r11.test.js（新規）,
+tests/unit/lab-pages.test.js（ページ一覧）, docs/rendering-next/ 3文書
 R10: src/atmosphere.js（新規）, src/sky-atmosphere.js, src/shaders.js,
 src/renderer.js, src/index.js, lab/sky.html（新規）, lab/*.html
 （import map版上げ+atmosphere.js追加）, index.html,

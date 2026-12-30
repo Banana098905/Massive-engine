@@ -137,6 +137,11 @@ import { ATMOSPHERE_PHYSICS, PHYSICAL_ATMOSPHERE_DEFAULTS, PHYSICAL_ATMOSPHERE_S
 const ATMOSPHERE_R10 = { ATMOSPHERE_PHYSICS, PHYSICAL_ATMOSPHERE_DEFAULTS, PHYSICAL_ATMOSPHERE_STATUS, normalizePhysicalAtmosphereSettings, rayleighPhase, miePhase, atmosphereDensityAt, opticalDepthToTop, atmosphereTransmittance, buildTransmittanceLut, sampleTransmittanceLut, moonDirection, moonIllumination, skyRadiance, atmosphereLighting, SEASON_PRESETS, SEASON_NAMES, sunDirectionFromTimeSeason, WEATHER_PRESETS, WEATHER_NAMES, resolveWeather, applyWeatherToSystems };
 Object.assign(EXTRA, ATMOSPHERE_R10);
 export { ATMOSPHERE_PHYSICS, PHYSICAL_ATMOSPHERE_DEFAULTS, PHYSICAL_ATMOSPHERE_STATUS, normalizePhysicalAtmosphereSettings, rayleighPhase, miePhase, atmosphereDensityAt, opticalDepthToTop, atmosphereTransmittance, buildTransmittanceLut, sampleTransmittanceLut, moonDirection, moonIllumination, skyRadiance, atmosphereLighting, SEASON_PRESETS, SEASON_NAMES, sunDirectionFromTimeSeason, WEATHER_PRESETS, WEATHER_NAMES, resolveWeather, applyWeatherToSystems };
+// R11: 材質プリセット（手続きテクスチャ生成、R1材質マップへ接続）
+import { MATERIAL_PRESETS, MATERIAL_PRESET_NAMES, MATERIAL_PRESET_STATUS, normalizeMaterialPresetOptions, sampleMaterialPreset, generateMaterialPresetMaps, createMaterialPreset, clearMaterialPresetCache } from './material-presets.js';
+const MATERIAL_R11 = { MATERIAL_PRESETS, MATERIAL_PRESET_NAMES, MATERIAL_PRESET_STATUS, normalizeMaterialPresetOptions, sampleMaterialPreset, generateMaterialPresetMaps, createMaterialPreset, clearMaterialPresetCache };
+Object.assign(EXTRA, MATERIAL_R11);
+export { MATERIAL_PRESETS, MATERIAL_PRESET_NAMES, MATERIAL_PRESET_STATUS, normalizeMaterialPresetOptions, sampleMaterialPreset, generateMaterialPresetMaps, createMaterialPreset, clearMaterialPresetCache };
 const API = Object.freeze({
   create, Engine, isSupported, version: VERSION, ENGINE_VERSION, API_VERSION, isApiCompatible, parseVersion, formatVersion, ModuleManager, MODULE_STATE, Config, Logger, LOG_LEVELS, MassiveEngineError, Pool, JobQueue, Emitter, RingStat, mat4, quat, vec3, Frustum, Geometry, Texture, Material,
   Node, Group, Scene, Mesh, InstancedMesh, Light, AmbientLight, DirectionalLight, PointLight, SpotLight, Camera, PerspectiveCamera, OrthographicCamera, createGridHelper,
