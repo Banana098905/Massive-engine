@@ -6,6 +6,9 @@
    同日後半: 木・岩・草を消し、地形だけを主役にした。地形=多段の法線細部（距離で帯域制限）＋
    草原/礫（スクリー）/地層のある岩/雪（斜度と方位）/濡れた岸の材質ブレンド＋
    ハイトマップへ焼いた凹凸の陰（AO）と夕日の山影。
+   その後: 地形はそのままに、木と岩を前よりリアルにして戻した。木=針葉の房の
+   アルファ切り抜き（縁のギザギザと隙間、距離で帯域制限）・枝の中心の陰・樹皮の縦割れ・
+   逆光透過・風揺れ。岩=割れ目・地層・地衣類・苔・濡れ帯・窪みの陰。草は前景に最小限。
    u_tune: x=霧の量 y=水の細波 z,w=未使用（landscape.js の HUD スライダーと共有）。 */
 (function (root) {
   'use strict';
@@ -364,5 +367,173 @@ vec3 waterShade(vec3 P, vec3 R, float rough){
       outColor=vec4(applyFog(col,P),1.);`
   };
 
-  root.Shaders = { HM, FCOMMON, SKY, WATER, TERRAIN };
+  // ---------------- 頂点側共通（風揺れ） ----------------
+  // hf は a_color.g（木: 高さの割合 / 草: 葉の割合）。根元は動かさず、先ほど揺れる。
+  // 突風（ゆっくりしたうねり）と細かい震えを重ねる。amp はワールド単位の最大変位の目安。
+  const VCOMMON = `
+vec3 windSway(vec3 wp, float hf, float amp){
+  float t=u_env.z;
+  float gust=.55+.45*sin(t*.37+wp.x*.021+wp.z*.017)*sin(t*.23-wp.z*.013);
+  float ph=t*1.35+wp.x*.14+wp.z*.10;
+  float sw=(sin(ph)+.5*sin(ph*2.37+1.7)+.22*sin(ph*4.3+wp.x*.6))*u_env.y*gust;
+  float bend=hf*hf*(.65+.35*hf);
+  return vec3(sw*amp*bend, -abs(sw)*amp*bend*.18, cos(ph*.83+1.2)*sw*amp*.55*bend);
+}
+`;
+
+  // ---------------- 針葉樹 ----------------
+  // v_color: r=枝の陰(AO)×個体差, g=高さの割合, b=0:葉 1:樹皮 2:枯れ木
+  // v_uv: 葉は x=-1..1（枝の横）, y=0..1（枝の付け根→先）。幹は x=周方向, y=高さの割合
+  const TREE = {
+    vertex: `
+      { wp.xyz += windSway(wp.xyz, a_color.g, u_swayAmp); }`,
+    fragment: `
+      vec3 P=v_world; float hf=v_color.g; float kind=v_color.b;
+      vec3 Nn=normalize(v_normal); if(!gl_FrontFacing) Nn=-Nn;
+      vec3 Vv=normalize(u_cam-P); float dist=length(P-u_cam);
+      float tip=v_uv.y;
+      float detail=1.-smoothstep(55.,210.,dist);
+      if(kind<.5){
+        // 針葉の房: 縁をギザギザに切り、房の中にも隙間を開けて空が透けるようにする。
+        // 遠くでは切り抜きを弱め、ちらつきと痩せを防ぐ（帯域制限）。
+        float ax=abs(v_uv.x);
+        float teeth=abs(fract(tip*8.+ax*1.7+vn(P.xz*.8+P.y*.5)*.6)-.5)*2.;
+        float edge=1.04-.30*teeth*smoothstep(.15,.95,tip)-.16*smoothstep(.8,1.,tip);
+        float clump=vn(vec2(v_uv.x*2.6+vn(P.xz*.35)*4.,tip*11.+P.y*.35));
+        float hole=(smoothstep(.45,1.,ax)*.42+smoothstep(.72,1.,tip)*.30)*detail;
+        if(ax>edge || clump<hole*.55) discard;
+      }
+      vec3 alb; float ao; float transl=0.;
+      if(kind<.5){
+        // 葉: 奥は青みのある深い緑、先と上の房ほど暖かい緑。房ごとの濃淡を付ける
+        float cl=vn(P.xz*.55+P.y*.45);
+        float cl2=vn(P.xz*2.4-P.y*1.1);
+        vec3 deep=vec3(.030,.062,.048), mid=vec3(.062,.108,.058), lit=vec3(.135,.165,.075);
+        alb=mix(deep,mid,clamp(hf*1.15+.35*(cl-.5),0.,1.));
+        alb=mix(alb,lit,clamp(tip*.55+hf*.35-.25+.3*(cl2-.5),0.,1.));
+        alb*=.72+.55*v_color.r;
+        alb*=.86+.28*cl2;
+        // 枝の中心線の陰（中心の軸が暗く、両側の針葉が光を受ける）
+        alb*=1.-.34*(1.-smoothstep(0.,.30,abs(v_uv.x)))*detail;
+        // 法線を房の粒で乱し、平らな板に見せない
+        float e=.22; float b0=vn(P.xz*2.2+P.y*1.4);
+        Nn=normalize(Nn+vec3(b0-vn(P.xz*2.2+vec2(e,0.)+P.y*1.4),.35*(cl2-.5),b0-vn(P.xz*2.2+vec2(0.,e)+P.y*1.4))*(1.5*detail+.35));
+        ao=clamp(.30+.70*tip,0.,1.)*clamp(.45+.65*hf,0.,1.);
+        transl=tip*(.35+.65*ao);
+        // 上の房に薄く積もる雪（高い所だけ）
+        float snowD=smoothstep(.55,.92,Nn.y)*smoothstep(90.,190.,P.y)*smoothstep(.4,.9,hf);
+        alb=mix(alb,vec3(.78,.82,.88),snowD*.55);
+      } else {
+        // 樹皮: 縦に伸びた割れ目と板状の剥がれ。枯れ木は灰色に褪せる
+        float fiss=vn3(P*vec3(5.5,1.1,5.5));
+        float plate=vn3(P*vec3(2.2,.55,2.2)+4.);
+        float crack=smoothstep(.58,.78,fiss);
+        vec3 bark=mix(vec3(.115,.082,.058),vec3(.070,.052,.040),crack);
+        bark=mix(bark,vec3(.165,.125,.092),smoothstep(.55,.85,plate)*.6);
+        bark*=.82+.36*vn3(P*14.);
+        vec3 dead=mix(vec3(.34,.32,.29),vec3(.22,.21,.19),crack);
+        dead*=.85+.3*vn3(P*11.+7.);
+        alb=kind>1.5?dead:bark;
+        // 根元の苔（低い所・湿った側）
+        float moss=smoothstep(.16,.02,hf)*smoothstep(.45,.75,vn3(P*2.6+9.));
+        alb=mix(alb,vec3(.075,.115,.045),moss*.7);
+        float e=.14; float b0=vn3(P*vec3(5.5,1.1,5.5));
+        Nn=normalize(Nn+vec3(b0-vn3((P+vec3(e,0.,0.))*vec3(5.5,1.1,5.5)),0.,b0-vn3((P+vec3(0.,0.,e))*vec3(5.5,1.1,5.5)))*(2.2*detail+.4));
+        ao=.72+.28*hf;
+      }
+      vec3 amb=ambientAt(Nn);
+      vec3 col=alb*(light*ao+amb*(.55+.45*ao));
+      // 逆光透過: 太陽を背にした針葉の先が透けて暖かく光る
+      float back=pow(max(dot(-Vv,u_sunDir),0.),3.)*dayAmt();
+      col+=vec3(1.,.52,.20)*back*transl*.34*(1.-smoothstep(70.,420.,dist)*.55);
+      col+=vec3(1.,.62,.30)*pow(max(dot(-Vv,u_sunDir),0.),10.)*transl*.16*dayAmt();
+      // 空の縁光
+      float rim=pow(1.-max(dot(Nn,Vv),0.),3.)*clamp(dot(Nn,u_sunDir)+.35,0.,1.)*dayAmt();
+      col+=u_sunCol*rim*.045;
+      outColor=vec4(applyFog(col,P),1.);`
+  };
+
+  // ---------------- 岩 ----------------
+  // v_color: r=窪みの陰(AO)×個体差, g=苔の付きやすさ, b=地層の位相
+  const ROCK = {
+    fragment: `
+      vec3 P=v_world; vec3 Nn=normalize(v_normal); if(!gl_FrontFacing) Nn=-Nn;
+      vec3 Vv=normalize(u_cam-P); float dist=length(P-u_cam);
+      float df=1.-smoothstep(28.,190.,dist);
+      float mf=1.-smoothstep(160.,700.,dist);
+      // 細部の法線（3段。遠い段から消す）
+      { float e=.10; vec3 pp=P*3.2; float b0=vn3(pp);
+        Nn=normalize(Nn+vec3(b0-vn3(pp+vec3(e,0.,0.)),b0-vn3(pp+vec3(0.,e,0.)),b0-vn3(pp+vec3(0.,0.,e)))*(2.6*df+.5*mf));
+        vec3 pq=P*10.5; float c0=vn3(pq);
+        Nn=normalize(Nn+vec3(c0-vn3(pq+vec3(e,0.,0.)),c0-vn3(pq+vec3(0.,e,0.)),c0-vn3(pq+vec3(0.,0.,e)))*(1.5*df));
+        vec3 pr=P*30.; float d0=vn3(pr);
+        Nn=normalize(Nn+vec3(d0-vn3(pr+vec3(e,0.,0.)),d0-vn3(pr+vec3(0.,e,0.)),d0-vn3(pr+vec3(0.,0.,e)))*(.8*df)); }
+      float n=vn3(P*1.7), n2=vn3(P*6.), n3=vn3(P*20.);
+      // 地層: 高さの帯をノイズで歪め、帯ごとに色と硬さ（明暗）を変える
+      float strata=sin(P.y*1.35+v_color.b*6.28+vn3(P*.55)*5.5);
+      vec3 rock=mix(vec3(.295,.288,.282),vec3(.385,.312,.245),vn3(P*.65+3.));
+      rock=mix(rock,vec3(.24,.235,.24),smoothstep(.25,.85,strata)*.45);
+      rock*=.68+.52*n;
+      rock*=.88+.24*mix(.5,n2,df)+.14*mix(.5,n3,df);
+      rock*=.94+.06*strata;
+      // 割れ目: ノイズの稜線に沿った細い暗い線と、その縁の欠け
+      float ridgeN=1.-abs(vn3(P*2.3+2.)-.5)*2.;
+      float crack=smoothstep(.90,.985,ridgeN)*(.35+.65*df);
+      float ridge2=1.-abs(vn3(P*5.5+11.)-.5)*2.;
+      crack=max(crack,smoothstep(.93,.99,ridge2)*.7*df);
+      // 地衣類: 上面と側面の乾いた所に、灰緑と薄橙の斑点
+      float up=clamp(Nn.y,0.,1.);
+      float lich=smoothstep(.60,.78,vn3(P*3.6+9.))*smoothstep(.05,.45,up)*(.4+.6*mf);
+      rock=mix(rock,vec3(.40,.44,.33),lich*.55);
+      float lich2=smoothstep(.72,.86,vn3(P*7.5+21.))*df;
+      rock=mix(rock,vec3(.48,.34,.20),lich2*.35);
+      // 苔: 上向きで湿った窪み（v_color.g）と北向き斜面に
+      float north=clamp(-Nn.z*.5+.5,0.,1.);
+      float mossN=smoothstep(.42,.72,vn3(P*1.6+7.)*.6+v_color.g*.45+up*.28+north*.12-.18);
+      vec3 moss=mix(vec3(.065,.105,.038),vec3(.155,.195,.065),vn3(P*5.5));
+      moss*=.8+.4*n3*df+.2*(1.-df);
+      vec3 alb=mix(rock,moss,mossN*smoothstep(.22,.72,up));
+      alb*=1.-.58*crack;
+      // 窪みの陰と、角の擦れ（明るい縁）
+      alb*=.55+.45*v_color.r;
+      float edgeWear=smoothstep(.55,.95,up)*smoothstep(.5,.85,n2)*df;
+      alb*=1.+.10*edgeWear;
+      // 水際の濡れ帯: 暗くなって艶が出る。水中は藻で緑みを帯びる
+      float wet=1.-smoothstep(-.05,.85,P.y+.15*(n2-.5));
+      alb*=mix(1.,.46,wet);
+      alb=mix(alb,vec3(.06,.10,.06),smoothstep(0.,-.7,P.y)*.55);
+      // 高い岩の上面の雪
+      float snowDust=smoothstep(.5,.9,up)*smoothstep(105.,240.,P.y);
+      snowDust*=smoothstep(.35,.65,snowDust+.4*(n2-.5));
+      alb=mix(alb,vec3(.80,.84,.90),snowDust*.85);
+      vec3 amb=ambientAt(Nn);
+      vec3 col=alb*(light+amb);
+      col+=spec*(.06+1.15*wet*wet+.18*snowDust)*u_specGain;
+      float rim=pow(1.-max(dot(Nn,Vv),0.),2.6)*clamp(dot(Nn,u_sunDir)+.30,0.,1.)*dayAmt();
+      col+=u_sunCol*rim*.085;
+      outColor=vec4(applyFog(col,P),1.);`
+  };
+
+  // ---------------- 草（前景に最小限） ----------------
+  // v_color: r=乾き具合×個体差, g=葉の割合(0..1)
+  const GRASS = {
+    vertex: `
+      { wp.xyz += windSway(wp.xyz, a_color.g, u_swayAmp); }`,
+    fragment: `
+      vec3 P=v_world; float t=v_color.g; float dry=clamp(v_color.r-.75,0.,1.);
+      vec3 base=vec3(.040,.065,.030);
+      vec3 mid=mix(vec3(.105,.155,.055),vec3(.20,.185,.075),dry);
+      vec3 tipc=mix(vec3(.22,.26,.10),vec3(.35,.30,.135),dry);
+      vec3 alb=mix(mix(base,mid,smoothstep(0.,.5,t)),tipc,smoothstep(.5,1.,t));
+      alb*=.85+.3*vn(P.xz*3.5+P.y*2.);
+      vec3 Nn=normalize(v_normal); if(!gl_FrontFacing) Nn=-Nn;
+      vec3 Vv=normalize(u_cam-P);
+      vec3 amb=ambientAt(normalize(vec3(Nn.x*.4,1.,Nn.z*.4)));
+      vec3 col=alb*(light*(.35+.65*t)+amb*(.5+.5*t));
+      float back=pow(max(dot(-Vv,u_sunDir),0.),2.5)*dayAmt();
+      col+=vec3(1.,.58,.24)*back*.5*t*t;
+      outColor=vec4(applyFog(col,P),1.);`
+  };
+
+  root.Shaders = { HM, FCOMMON, VCOMMON, SKY, WATER, TERRAIN, TREE, ROCK, GRASS };
 })(window);
