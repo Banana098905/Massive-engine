@@ -4,6 +4,10 @@
 // 太陽方向は読むだけ。太陽位置の計算（段階1担当）は変えない。
 import { SkySystem } from './environment.js';
 import { clamp, parseColor } from './util.js';
+import {
+  normalizePhysicalAtmosphereSettings, buildTransmittanceLut,
+  skyRadiance, atmosphereLighting, moonDirection, moonIllumination,
+} from './atmosphere.js';
 
 const clamp01 = v => clamp(v, 0, 1);
 const finite = (v, d) => (typeof v === 'number' && Number.isFinite(v) ? v : d);
@@ -138,6 +142,10 @@ export class AtmosphereSky extends SkySystem {
       starSeed: opts && Number.isFinite(opts.starSeed) ? opts.starSeed : 17,
     });
     this.atmosphere = o;
+    // R10: 物理大気（既定OFF。opts.physical で有効化。近似パレットは残る）
+    this.physical = normalizePhysicalAtmosphereSettings(opts && opts.physical);
+    this._physicalLut = null;
+    this._syncPhysicalSky();
     this._applyAtmosphere();
   }
 
@@ -159,6 +167,69 @@ export class AtmosphereSky extends SkySystem {
   /** Studio アダプタ共通の受け口（setAtmosphere の別名）。 */
   setOptions(opts = {}) { return this.setAtmosphere(opts); }
 
+  /**
+   * R10: 物理大気の設定を部分更新する。enabled:true で空ドームを
+   * Rayleigh/Mie 単一散乱（透過率LUT付き）で描く。false で従来の
+   * 近似パレット（atmosphere）へ戻る。既定は false（互換）。
+   */
+  setPhysicalAtmosphere(opts = {}) {
+    this.physical = normalizePhysicalAtmosphereSettings({ ...this.physical, ...opts });
+    this._syncPhysicalSky();
+    this._applyAtmosphere();
+    return this;
+  }
+
+  _syncPhysicalSky() {
+    if (!this.mesh) return;
+    const ph = this.physical;
+    if (!ph || !ph.enabled) { this.mesh.material.physicalSky = null; return; }
+    const key = ph.turbidity + '/' + ph.rayleighScale;
+    if (!this._physicalLut || this._physicalLut.key !== key) {
+      this._physicalLut = buildTransmittanceLut(ph);
+    }
+    const moon = moonDirection(this.sunDirection, ph.moonPhase);
+    const sl = Math.hypot(...this.sunDirection) || 1; // setTime 経由は未正規化
+    this.mesh.material.physicalSky = {
+      enabled: true,
+      sunDir: this.sunDirection.map(v => v / sl),
+      moonDir: moon,
+      turbidity: ph.turbidity,
+      rayleighScale: ph.rayleighScale,
+      mieG: ph.mieG,
+      altitude: ph.altitude,
+      sunIntensity: ph.sunIntensity,
+      moonIntensity: ph.moonIntensity * moonIllumination(ph.moonPhase),
+      multiScatter: ph.multiScatter,
+      exposure: ph.exposure,
+      groundAlbedo: ph.groundAlbedo.slice(),
+      lut: this._physicalLut,
+    };
+  }
+
+  /** 物理大気が有効なら透過率LUT（無効なら null）。 */
+  transmittanceLut() { return this.physical && this.physical.enabled ? this._physicalLut : null; }
+
+  /** 物理計算での代表色 { top, horizon, sunSide, antiSun }（表示用に0..1へ丸め）。 */
+  physicalColors() {
+    const ph = this.physical;
+    const lut = this._physicalLut;
+    const sun = this.sunDirection;
+    const moon = moonDirection(sun, ph.moonPhase);
+    const c01 = c => c.map(v => clamp01(v));
+    const horiz = d => { const l = Math.hypot(d[0], d[2]) || 1; return [d[0] / l, 0.02, d[2] / l]; };
+    return {
+      top: c01(skyRadiance([0, 1, 0], sun, ph, lut, moon)),
+      horizon: c01(skyRadiance(horiz(sun), sun, ph, lut, moon)),
+      sunSide: c01(skyRadiance(horiz(sun), sun, ph, lut, moon)),
+      antiSun: c01(skyRadiance(horiz([-sun[0], 0, -sun[2]]), sun, ph, lut, moon)),
+    };
+  }
+
+  /** 物理計算の照明値（atmosphereLighting）。太陽・環境光・霧色の連動用。 */
+  physicalLighting() {
+    return atmosphereLighting(this.sunDirection, this.physical, this._physicalLut);
+  }
+
   setSunDirection(x, y, z) {
     super.setSunDirection(x, y, z);
     this._applyAtmosphere();
@@ -179,6 +250,15 @@ export class AtmosphereSky extends SkySystem {
   aerialFactor(distance) { return aerialPerspectiveFactor(distance, this.atmosphere); }
 
   _applyAtmosphere() {
+    // R10: 物理大気が有効ならシェーダが画素ごとに積分する。頂点色は触らず、
+    // 背景色と星の濃さだけ物理計算に合わせる。
+    if (this.physical && this.physical.enabled && this.mesh) {
+      this._syncPhysicalSky();
+      const li = this.physicalLighting();
+      if (this.starMesh) this.starMesh.material.opacity = li.starOpacity * 0.9;
+      if (this.scene) for (let k = 0; k < 3; k++) this.scene.background[k] = li.skyHorizon[k];
+      return;
+    }
     const o = this.atmosphere;
     if (!o || !o.enabled || !this.mesh) return; // 無効時は従来 SkySystem のまま
     const c = atmosphereColors(this.sunDirection, o);
@@ -206,7 +286,7 @@ export class AtmosphereSky extends SkySystem {
   }
 
   serialize() {
-    return { ...super.serialize(), atmosphere: { ...this.atmosphere } };
+    return { ...super.serialize(), atmosphere: { ...this.atmosphere }, physical: { ...this.physical } };
   }
 
   restore(s) {
@@ -214,6 +294,8 @@ export class AtmosphereSky extends SkySystem {
     super.restore(s);
     // 旧セーブ（atmosphere キー無し）も開ける: 無ければ既定（無効）に戻し、
     // 色・星・大きさはセーブ側（従来 SkySystem の値）を引き継ぐ。
+    // 旧セーブ（physical キー無し）は物理OFFのまま開ける
+    this.setPhysicalAtmosphere(s.physical && typeof s.physical === 'object' ? s.physical : { enabled: false });
     if (s.atmosphere && typeof s.atmosphere === 'object') this.setAtmosphere(s.atmosphere);
     else this.setAtmosphere({ enabled: false, topColor: this.topColor, horizonColor: this.horizonColor, nightColor: this.nightColor, stars: this.stars, starCount: this.starCount, size: this.size });
     return this;

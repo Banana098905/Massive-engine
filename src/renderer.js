@@ -71,7 +71,7 @@ export class WebGL2Renderer extends RendererBackend {
     // R8: ボリュメトリクス（既定OFF。低解像度レイマーチ、MRT 2出力）
     this.stats.volumetric = 'off'; this._volTarget = null; this._volProgram = null;
     // R9: GI（プローブ格子の間接光 + SSAO間接光化。既定OFF互換）
-    this.stats.giProbes = 0; this._aoIndirectTex = null; this._aoIndirectSize = [1, 1]; this._aoDepthTarget = null;
+    this.stats.giProbes = 0; this.stats.atmosphere = 'off'; this._atmoLutTex = null; this._atmoLutKey = null; this._aoIndirectTex = null; this._aoIndirectSize = [1, 1]; this._aoDepthTarget = null;
     this._volShadow = null; this._volTime = 0; this._volDummyArray = null;
     this._prevViewProjection = null; this._invViewProjection = mat4.create();
     // 解析環境（scene.environmentAuto）のキャッシュ。本格 IBL があれば使わない
@@ -993,6 +993,32 @@ void main(){
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
     this._invalidateTexState(); return (this._white = t);
   }
+  /* R10: 透過率LUT（Float32 RGB）を RGBA8 テクスチャへ。lut オブジェクトが
+     変わったときだけ再アップロードする。 */
+  _atmoLutTexture(lut) {
+    if (this._atmoLutTex && this._atmoLutKey === lut) return this._atmoLutTex;
+    const gl = this.gl;
+    if (!this._atmoLutTex) this._atmoLutTex = gl.createTexture();
+    const { width, height, data } = lut;
+    const bytes = new Uint8Array(width * height * 4);
+    for (let i = 0; i < width * height; i++) {
+      bytes[i * 4] = Math.max(0, Math.min(255, Math.round(data[i * 3] * 255)));
+      bytes[i * 4 + 1] = Math.max(0, Math.min(255, Math.round(data[i * 3 + 1] * 255)));
+      bytes[i * 4 + 2] = Math.max(0, Math.min(255, Math.round(data[i * 3 + 2] * 255)));
+      bytes[i * 4 + 3] = 255;
+    }
+    gl.activeTexture(gl.TEXTURE5); // アップロード専用ユニット
+    gl.bindTexture(gl.TEXTURE_2D, this._atmoLutTex);
+    gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, 0);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, width, height, 0, gl.RGBA, gl.UNSIGNED_BYTE, bytes);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    this._atmoLutKey = lut;
+    this._invalidateTexState();
+    return this._atmoLutTex;
+  }
   _invalidateTexState() { this._st.tex0 = this._st.tex1 = this._st.tex2 = this._st.tex3 = this._st.tex4 = null; }
   _tex(tex) {
     if (!tex.ready) return this._whiteTex();
@@ -1227,7 +1253,7 @@ void main(){
       : [];
     const hasProbe = this._curProbes.length > 0;
     const lut = (this._env && this._env.brdfLut) || (hasProbe && this._curProbes[0].probe.environment.brdfLut);
-    return { INSTANCED: instanced, MAP: !!(mat.map), VCOLOR: !!(mat.vertexColors && geo.colors), UNLIT: mat.unlit || geo.mode === 'lines', ALPHATEST: mat.alphaTest > 0, SHADOW_RECV: !!(shadowRecv && mesh.receiveShadow && !mat.unlit), CSM: !!(shadowRecv && mesh.receiveShadow && !mat.unlit && this._csmN > 1), MORPH: !!(geo.morph && mesh.morphRange), FADE: mesh.fade !== undefined && mesh.fade !== null && !mat.transparent, FOG: !!(this._fog && !mesh.skipFog), PBR: !!(mat.pbr && !mat.unlit), NORMALMAP: normalMap, TANGENT: !!(normalMap && geo.tangents), IBL: !!((this._env || hasProbe) && mat.pbr && !mat.unlit && geo.mode !== 'lines'), BRDFLUT: !!(lut && mat.pbr && !mat.unlit), PROBE: hasProbe, PBRMAPS: !!(mat.pbr && !mat.unlit && (mat.roughnessMap || mat.metallicMap || mat.aoMap || mat.emissiveMap)), SURFACE: !!(mat.surface && !mat.unlit), GERSTNER: !!(mat.surface && mat.surface.type === 'water' && !mat.unlit && (mat.surface.settings.gerstnerStrength ?? 1) > 0 && (mat.surface.settings.waveAmplitude ?? 0.08) > 0), SPOT: !!(this._nSpot && !mat.unlit && geo.mode !== 'lines'), LSHADOW: !!(this._localOn && mesh.receiveShadow && !mat.unlit && geo.mode !== 'lines'), SUNDISC: !!(mat.sunDisc && mat.sunDisc.enabled),
+    return { INSTANCED: instanced, MAP: !!(mat.map), VCOLOR: !!(mat.vertexColors && geo.colors), UNLIT: mat.unlit || geo.mode === 'lines', ALPHATEST: mat.alphaTest > 0, SHADOW_RECV: !!(shadowRecv && mesh.receiveShadow && !mat.unlit), CSM: !!(shadowRecv && mesh.receiveShadow && !mat.unlit && this._csmN > 1), MORPH: !!(geo.morph && mesh.morphRange), FADE: mesh.fade !== undefined && mesh.fade !== null && !mat.transparent, FOG: !!(this._fog && !mesh.skipFog), PBR: !!(mat.pbr && !mat.unlit), NORMALMAP: normalMap, TANGENT: !!(normalMap && geo.tangents), IBL: !!((this._env || hasProbe) && mat.pbr && !mat.unlit && geo.mode !== 'lines'), BRDFLUT: !!(lut && mat.pbr && !mat.unlit), PROBE: hasProbe, PBRMAPS: !!(mat.pbr && !mat.unlit && (mat.roughnessMap || mat.metallicMap || mat.aoMap || mat.emissiveMap)), SURFACE: !!(mat.surface && !mat.unlit), GERSTNER: !!(mat.surface && mat.surface.type === 'water' && !mat.unlit && (mat.surface.settings.gerstnerStrength ?? 1) > 0 && (mat.surface.settings.waveAmplitude ?? 0.08) > 0), SPOT: !!(this._nSpot && !mat.unlit && geo.mode !== 'lines'), LSHADOW: !!(this._localOn && mesh.receiveShadow && !mat.unlit && geo.mode !== 'lines'), SUNDISC: !!(mat.sunDisc && mat.sunDisc.enabled), PHYSKY: !!(mat.physicalSky && mat.physicalSky.enabled && mat.physicalSky.lut),
       SSR_GBUFFER: !!this._ssrActive,
       AO_INDIRECT: !!(this._aoIndirectTex && !mat.unlit && !mat.transparent && geo.mode !== 'lines' && !mat.surface),
       PCSS: !!(shadowRecv && mesh.receiveShadow && !mat.unlit && this._pcssOn),
@@ -1339,6 +1365,16 @@ void main(){
       bindMap(11, 'u_aoMap', mat.aoMap); bindMap(12, 'u_emissiveMap', mat.emissiveMap);
     }
     if (p.flags.NORMALMAP) { gl.uniform1i(L('u_normalMap'), 2); gl.uniform1f(L('u_normalScale'), mat.normalScale); this._bindTex(2, this._tex(mat.normalMap)); }
+    if (p.flags.PHYSKY) {
+      // R10 物理大気。透過率LUTは unit3（メイン描画で未使用）。RGBA8。
+      const a = mat.physicalSky;
+      gl.uniform3fv(L('u_atmoSunDir'), a.sunDir); gl.uniform3fv(L('u_atmoMoonDir'), a.moonDir);
+      gl.uniform4f(L('u_atmoParam'), a.turbidity, a.rayleighScale, a.mieG, a.altitude / 1000);
+      gl.uniform4f(L('u_atmoParam2'), a.sunIntensity, a.moonIntensity, a.multiScatter, a.exposure);
+      gl.uniform3fv(L('u_atmoGround'), a.groundAlbedo);
+      gl.uniform1i(L('u_atmoLut'), 3); this._bindTex(3, this._atmoLutTexture(a.lut));
+      this.stats.atmosphere = 'physical (single-scattering + lut)';
+    }
     if (p.flags.SUNDISC) { const d = mat.sunDisc; gl.uniform3fv(L('u_sunDir'), d.dir); gl.uniform3fv(L('u_sunTint'), this._lin(d.tint)); gl.uniform4f(L('u_sunParam'), d.sizeDeg * Math.PI / 360, d.glow, d.intensity, d.visibility); }
     if (p.flags.PROBE) this._setProbes(p);
     if (mat.map) { gl.uniform1i(L('u_map'), 0); this._bindTex(0, this._tex(mat.map)); }

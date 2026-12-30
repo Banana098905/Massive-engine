@@ -11,7 +11,7 @@ const labDir = new URL('../../lab/', import.meta.url);
 const pages = readdirSync(labDir).filter(f => f.endsWith('.html')).sort();
 
 test('lab pages: 全ページにエラー表示があり、モジュール読み込みがある', () => {
-  assert.deepEqual(pages, ['color.html', 'gi.html', 'glass.html', 'light.html', 'metal.html', 'mirror.html', 'probe.html', 'rain.html', 'shadow.html', 'ssr.html', 'taa.html', 'volumetric.html', 'water.html']);
+  assert.deepEqual(pages, ['color.html', 'gi.html', 'glass.html', 'light.html', 'metal.html', 'mirror.html', 'probe.html', 'rain.html', 'shadow.html', 'sky.html', 'ssr.html', 'taa.html', 'volumetric.html', 'water.html']);
   for (const p of pages) {
     const html = readFileSync(new URL(p, labDir), 'utf8');
     assert.ok(html.includes('lab-error'), p + ': error overlay');

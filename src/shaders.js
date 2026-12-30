@@ -192,6 +192,97 @@ float localShadow(int tile, vec3 P, float bias){
 }
 int cubeFace(vec3 d){ vec3 a = abs(d); if (a.x >= a.y && a.x >= a.z) return d.x > 0.0 ? 0 : 1; if (a.y >= a.z) return d.y > 0.0 ? 2 : 3; return d.z > 0.0 ? 4 : 5; }` : ''}
 ${f.SUNDISC ? 'uniform vec3 u_sunDir; uniform vec3 u_sunTint; uniform vec4 u_sunParam;' : ''}
+${f.PHYSKY ? `/* R10 物理大気: Rayleigh/Mie 単一散乱。式と係数は src/atmosphere.js と同じ。
+   u_atmoParam=(turbidity, rayleighScale, mieG, altitudeKm)
+   u_atmoParam2=(sunIntensity, moonIntensity*illumination, multiScatter, exposure)
+   u_atmoLut=透過率LUT（u:天頂角余弦の非線形写像, v:高度のsqrt写像） unit3 */
+uniform vec3 u_atmoSunDir; uniform vec3 u_atmoMoonDir;
+uniform vec4 u_atmoParam; uniform vec4 u_atmoParam2; uniform vec3 u_atmoGround;
+uniform sampler2D u_atmoLut;
+vec3 atmoTransmittance(float altKm, float mu){
+  float q = sign(mu) * pow(abs(clamp(mu, -1.0, 1.0)), 0.6666667);
+  vec2 uv = vec2(q * 0.5 + 0.5, sqrt(clamp(altKm, 0.0, 100.0) / 100.0));
+  return texture(u_atmoLut, uv).rgb;
+}
+float atmoRayleighPhase(float c){ return 0.0596831 * (1.0 + c * c); }
+float atmoMiePhase(float c, float g){
+  float d = 1.0 + g * g - 2.0 * g * c;
+  return (1.0 - g * g) / (12.566371 * pow(max(d, 1e-6), 1.5));
+}
+vec3 physicalSky(vec3 vd){
+  const float Rg = 6360.0; const float Rt = 6460.0;
+  vec3 betaR = vec3(0.0058, 0.0135, 0.0331) * u_atmoParam.y;
+  float mieScat = 0.0039 * u_atmoParam.x;
+  float mieExt = mieScat / 0.9;
+  vec3 betaO = vec3(0.00065, 0.001881, 0.000085);
+  float r0 = Rg + u_atmoParam.w;
+  float muV = vd.y;
+  float b = r0 * muV;
+  float tTop = -b + sqrt(max(b * b - (r0 * r0 - Rt * Rt), 0.0));
+  float tEnd = tTop; float hitGround = 0.0;
+  if (muV < 0.0) {
+    float disc = b * b - (r0 * r0 - Rg * Rg);
+    if (disc > 0.0) { float tN = -b - sqrt(disc); if (tN > 0.0 && tN < tEnd) { tEnd = tN; hitGround = 1.0; } }
+  }
+  float cosSun = dot(vd, u_atmoSunDir);
+  float cosMoon = dot(vd, u_atmoMoonDir);
+  float phR = atmoRayleighPhase(cosSun);
+  float phM = atmoMiePhase(cosSun, u_atmoParam.z);
+  float phRM = atmoRayleighPhase(cosMoon);
+  float phMM = atmoMiePhase(cosMoon, u_atmoParam.z);
+  vec3 L = vec3(0.0); vec3 viewTau = vec3(0.0); vec3 msInt = vec3(0.0);
+  float tPrev = 0.0;
+  for (int i = 0; i < 16; i++) {
+    float u1 = float(i + 1) / 16.0;
+    float t1 = tEnd * pow(u1, 1.6); /* 地表近く（密度が高い所）を細かく */
+    float dt = t1 - tPrev;
+    float t = (tPrev + t1) * 0.5;
+    tPrev = t1;
+    vec3 pos = vec3(vd.x * t, r0 + vd.y * t, vd.z * t);
+    float rr = length(pos);
+    float alt = rr - Rg;
+    vec3 up = pos / rr;
+    float denR = exp(-max(alt, 0.0) / 8.0);
+    float denM = exp(-max(alt, 0.0) / 1.2);
+    float denO = clamp(1.0 - abs(alt - 25.0) / 15.0, 0.0, 1.0);
+    vec3 ext = betaR * denR + vec3(mieExt * denM) + betaO * denO;
+    vec3 Tview = exp(-(viewTau + ext * dt * 0.5));
+    vec3 tSun = atmoTransmittance(alt, dot(up, u_atmoSunDir));
+    vec3 tMoon = atmoTransmittance(alt, dot(up, u_atmoMoonDir));
+    vec3 scatSun = betaR * denR * phR + vec3(mieScat * denM * phM);
+    vec3 scatMoon = betaR * denR * phRM + vec3(mieScat * denM * phMM);
+    L += Tview * (tSun * scatSun * u_atmoParam2.x + tMoon * scatMoon * u_atmoParam2.y) * dt;
+    msInt += Tview * (betaR * denR + vec3(mieScat * denM)) * dt
+      * (tSun * u_atmoParam2.x + tMoon * u_atmoParam2.y);
+    viewTau += ext * dt;
+  }
+  L += msInt * u_atmoParam2.z / 12.566371; /* 多重散乱近似（PARTIAL） */
+  if (hitGround > 0.5) {
+    vec3 pos = vec3(vd.x * tEnd, r0 + vd.y * tEnd, vd.z * tEnd);
+    vec3 up = pos / max(length(pos), 1.0);
+    float muS = dot(up, u_atmoSunDir);
+    float muM = dot(up, u_atmoMoonDir);
+    vec3 irr = atmoTransmittance(0.0, muS) * u_atmoParam2.x * max(muS, 0.0)
+      + atmoTransmittance(0.0, muM) * u_atmoParam2.y * max(muM, 0.0);
+    L += exp(-viewTau) * u_atmoGround * irr / 3.1415927;
+  }
+  /* 月の円盤（位相の欠けは太陽方向との幾何から。月面模様は無い PARTIAL） */
+  float moonCos = dot(vd, u_atmoMoonDir);
+  float moonAng = acos(clamp(moonCos, -1.0, 1.0));
+  if (moonAng < 0.006 && u_atmoParam2.y > 0.0) {
+    vec3 tang = u_atmoSunDir - u_atmoMoonDir * dot(u_atmoSunDir, u_atmoMoonDir);
+    float tl = length(tang);
+    vec3 off = vd - u_atmoMoonDir * moonCos;
+    float x = tl > 1e-5 ? dot(off, tang / tl) / 0.0045 : 0.0;
+    float psi = acos(clamp(dot(u_atmoSunDir, u_atmoMoonDir), -1.0, 1.0));
+    float term = -cos(psi) * sqrt(max(1.0 - x * x, 0.0));
+    float lit = smoothstep(term - 0.08, term + 0.08, x) * step(moonAng, 0.0045);
+    float edge = 1.0 - smoothstep(0.0042, 0.0045, moonAng);
+    L += vec3(0.82, 0.88, 1.0) * lit * edge * u_atmoParam2.y * 2.2
+      * atmoTransmittance(u_atmoParam.w, u_atmoMoonDir.y);
+  }
+  return max(L, vec3(0.0)) * u_atmoParam2.w;
+}` : ''}
 ${f.MAP ? 'uniform sampler2D u_map;' : ''}
 ${f.NORMALMAP ? 'uniform sampler2D u_normalMap; uniform float u_normalScale;' : ''}
 ${f.PBR ? 'uniform float u_metallic; uniform float u_roughness; uniform float u_envIntensityMat; uniform float u_clearcoat; uniform float u_clearcoatRoughness; const float PI = 3.14159265359;' : ''}
@@ -336,6 +427,7 @@ ${f.MAP ? (f.MAP_SRGB ? '  { vec4 mt = texture(u_map, v_uv); base *= vec4(meSrgb
 ${f.FADE ? '  { float th = bayer4(gl_FragCoord.xy); if (u_fadeOut > 0.5 ? (th < u_fade) : (th >= u_fade)) discard; }' : ''}
   float alpha = u_opacity * base.a;
 ${f.ALPHATEST ? '  if (alpha < u_alphaTest) discard;' : ''}
+${f.PHYSKY ? '  base.rgb = physicalSky(normalize(v_world - u_cam));' : ''}
 ${f.SUNDISC ? `  { vec3 vd = normalize(v_world - u_cam); float ang = acos(clamp(dot(vd, u_sunDir), -1.0, 1.0)); float above = smoothstep(-0.008, 0.008, vd.y) * u_sunParam.w;
     float disc = 1.0 - smoothstep(u_sunParam.x * 0.92, u_sunParam.x * 1.08, ang);
     float halo = exp(-ang * ang / 0.0045) * 0.55 + exp(-ang * ang / 0.09) * 0.22;

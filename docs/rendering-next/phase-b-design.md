@@ -32,7 +32,7 @@
 | R7 | TAA（ジッタ+履歴+速度再構成、物体速度は段階分け） | ポスト再構成 | **実装済み（2026-12-29）** |
 | R8 | ボリュメトリクス本物化: レイマーチ霧・雲（品質段で切替）、水中フォグ+光芒 | R3 | **実装済み（2026-12-30）** |
 | R9 | GI近似の拡張: プローブ格子（R2の発展）/ SSAO改善（直接光を暗くしない） | R2 | **実装済み（2026-12-30）** |
-| R10 | 大気の物理化: Rayleigh/Mie積分（事前計算LUT）、月光、季節・天候連動の1本化 | R3 | 未着手 |
+| R10 | 大気の物理化: Rayleigh/Mie積分（事前計算LUT）、月光、季節・天候連動の1本化 | R3 | **実装済み（2026-12-30）** |
 | R11 | 材質プリセット拡充: 木/石/コンクリート/土/砂/雪/氷/プラスチック（手続きテクスチャ生成） | R1マップ | 未着手 |
 | R12 | 品質・性能: 品質段で反射/影/雲/ポストを一括制御、実GPU計測、スマホ実機 | 全体 | 未着手 |
 
@@ -306,3 +306,50 @@
   WebGPU未対応。
 - 次の入口（R10）: 物理大気（Rayleigh/Mie積分の事前計算LUT、月光、
   季節・天候連動の1本化）。
+
+## 3.13 R10 設計詳細（実装済み）
+
+- 有効化: `new AtmosphereSky(scene, {physical:{enabled:true, turbidity,
+  rayleighScale, mieG, sunIntensity, moonIntensity, moonPhase, altitude,
+  multiScatter, groundAlbedo, exposure}})` または
+  `sky.setPhysicalAtmosphere({...})`（既定OFFで従来の近似パレットと
+  完全同一）。状態は `stats.atmosphere`。
+- 物理モデル（`src/atmosphere.js`、単位km）: Rayleigh散乱係数
+  (5.8,13.5,33.1)e-3/km・スケールハイト8km、Mie 3.9e-3/km×turbidity・
+  1.2km・Henyey-Greenstein位相（g既定0.76）、オゾン吸収
+  (0.650,1.881,0.085)e-3/km（高度25km中心の三角密度）。地球半径
+  6360km・大気上端6460kmの球殻で単一散乱を積分し、地平線の伏角より
+  下の光線は地球の影（透過率0）になる。薄明で高層だけ照らされるのは
+  この幾何から出る。
+- 透過率LUT: 高度（sqrt写像）×天頂角余弦（地平線付近を密にする
+  非線形写像）の64×32を事前計算（`buildTransmittanceLut`）。
+  CPUの `skyRadiance` / `atmosphereLighting` と、GPUシェーダ
+  （`PHYSKY` フラグ、RGBA8テクスチャ unit3、視線16ステップ積分）の
+  両方が引く。turbidity/rayleighScale が変わったときだけ作り直す。
+- 太陽・月: 太陽円盤は既存 `setSunDisc` のまま物理空の上に描く。
+  月は `moonDirection(sunDir, phase)`（月齢で軌道をずらす近似）+
+  円盤の位相の欠け（太陽方向との幾何）+ 月光散乱。
+  `atmosphereLighting()` が透過率から太陽色・強さ・月光・環境光・
+  霧色・星の濃さを返す（`sunLighting` キーフレーム近似と同形。
+  DayNightCycle 自体は変更しない）。
+- 高度: `altitude`（m）で観測高度を変えると、天頂の青の濃さと
+  地平線の見え方が変わる（雲海の上・山頂の空気）。
+- 天候の1本化: `WEATHER_PRESETS`（快晴/霞/曇り/どんより/雨/霧/雪）→
+  `resolveWeather()` が濁り・雲・雨・霧・減光を1つの状態にまとめ、
+  `applyWeatherToSystems(state, {sky, cloud, rain, fogSystem})` が
+  既存システムの `setOptions` 系へ配る。各システム自体は変更しない。
+  物理OFFへ戻しても破綻しないよう近似パレット側（scattering/haze）も
+  同時に寄せる。
+- 季節: `sunDirectionFromTimeSeason(hours, dayOfYear, latitudeDeg)` が
+  赤緯と時角から太陽方向を出す（既定緯度35.7）。`SEASON_PRESETS` は
+  通日と濁り・地面色の季節差。DayNightCycle の固定軌道は残す。
+- 実験ページ: `lab/sky.html`（空だけ。時刻・物理ON/OFF・濁り・高度・
+  月齢・季節・天候、スマホ対応維持）。全labページの import map 版を
+  `20261230d` へ上げ、新モジュール `src/atmosphere.js` を追加した。
+- 制限（PARTIAL）: 単一散乱のみ（多重散乱は一様な環境散乱項
+  `multiScatter` の近似）。LUTはRGBA8で透過率の暗部階調が粗い。
+  月面模様なし・月軌道は近似。雲自体の散乱（雲海の明暗）は
+  CloudSystem / R8ボリュメトリクスの担当のままで、物理大気と
+  統合していない。季節は太陽軌道と濁り/地面色のみ。WebGPU未対応。
+- 次の入口（R11）: 材質プリセット（木/石/コンクリート/土/砂/雪/氷/
+  プラスチックの手続きテクスチャ生成、R1の材質マップへ接続）。

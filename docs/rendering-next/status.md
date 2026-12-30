@@ -1,8 +1,40 @@
 # 状態・納品メモ（PHASE E 形式、段階ごとに更新）
 
-最終更新: 2026-12-30（R9 GI近似）
+最終更新: 2026-12-30（R10 物理大気）
 
-## 実装済み（今回 R9）
+## 実装済み（今回 R10）
+
+- 物理大気: `AtmosphereSky` に `physical:{enabled, turbidity,
+  rayleighScale, mieG, sunIntensity, moonIntensity, moonPhase, altitude,
+  multiScatter, groundAlbedo, exposure}`（既定OFFで従来の近似パレットと
+  完全同一）/ `sky.setPhysicalAtmosphere({...})`。Rayleigh散乱
+  (5.8,13.5,33.1)e-3/km・Mie散乱（濁り×Henyey-Greenstein前方散乱）・
+  オゾン吸収を、地球半径6360km・大気上端6460kmの球殻で単一散乱積分。
+  地平線の伏角より下は地球の影で透過率0になり、朝夕の赤・反対側の
+  青紫・薄明は幾何から出る。
+- 透過率LUT（高度×天頂角余弦、64×32）を事前計算し、CPU
+  （`skyRadiance` / `atmosphereLighting`）とGPUシェーダ（PHYSKY、
+  RGBA8 unit3、視線16ステップ）の両方が引く。濁りが変わったときだけ
+  作り直す。状態は `stats.atmosphere`。
+- 太陽・月光・朝昼夕夜: 太陽円盤は既存 setSunDisc のまま。月は月齢で
+  方向と欠けと月光散乱が変わる。`atmosphereLighting()` が透過率から
+  太陽色・強さ・月光・環境光・霧色・星の濃さを返す（DayNightCycleと
+  sunLighting近似は変更なし）。
+- 高度による空気の色: `altitude`（m）で天頂の青の濃さが変わる。
+- 天候連動の1本化: `WEATHER_PRESETS`（快晴/霞/曇り/どんより/雨/霧/雪）
+  → `resolveWeather()` → `applyWeatherToSystems()` が既存
+  AtmosphereSky / CloudSystem / RainSystem / FogSystem へ配る。
+  季節は `sunDirectionFromTimeSeason()`（赤緯・時角・緯度）と
+  `SEASON_PRESETS`。
+- 実験ページ: `lab/sky.html`（空だけ。時刻・物理ON/OFF・濁り・高度・
+  月齢・季節・天候、スマホ対応維持）。全labページの import map 版を
+  `20261230d` へ上げ、新モジュール `src/atmosphere.js` を追加した。
+- 制限（PARTIAL）: 単一散乱のみ（多重散乱は一様項の近似）。LUTは
+  RGBA8で暗部階調が粗い。月面模様なし・月軌道は近似。雲自体の散乱は
+  CloudSystem / R8の担当のままで未統合。季節は太陽軌道と濁り/地面色
+  のみ。WebGPU未対応。実描画・実GPUは未確認。
+
+## 実装済み（R9）
 
 - GI近似: `ME.createProbeGrid({origin, counts, spacing, resolution,
   intensity, ...})` で反射プローブを格子状に並べ、場所ごとの間接光
@@ -253,7 +285,20 @@
 
 ## 検証
 
-- `npm test` 全件: **738 pass / 1 skip / 0 fail**（739件、スマホ対応時点730+新規8）。
+- `npm test` 全件: **750 pass / 1 skip / 0 fail**（751件、R9時点739+新規12）。
+  新規 `tests/unit/atmosphere-r10.test.js` 12件: 設定既定OFF・クランプ、
+  位相関数、透過率（天頂は青から減る・地平線で赤だけ・地球の影で0）、
+  LUTと直接積分の一致・単調性、空放射（昼の天頂の青・夕方の太陽側の赤・
+  夜の暗さ・高度の色）、月（満月の向き・月光）、照明（太陽色の赤み・
+  夜の月光と星）、季節（南中高度・日の出・方位）、天候解決と既存
+  システムへの配布、AtmosphereSky物理の互換・LUT再生成・serialize往復、
+  シェーダ構造（PHYSKYはフラグ時のみ・未宣言なし・renderer配線）、公開API。
+  シェーダ実コンパイル: フラグ単体・全ペア・代表フル等468組み合わせ
+  ×頂点/断片=936件を Mesa（llvmpipe、GL 4.5）で実コンパイルし失敗0。
+  起動スモーク: lab/sky.html と同じ生成コードをNodeで構築し、時刻を
+  進めながら5フレーム（天候配布込み）実行。全labページ使用API機械走査:
+  欠落0。
+  （R9時点の記録）738 pass / 1 skip / 0 fail（739件）。
   新規 `tests/unit/gi-r9.test.js` 8件: AO設定既定OFF・mode・クランプと
   パイプライン検証、直接光が暗くならない数値、格子位置・重なり・上限、
   Group/Scene.collect/invalidate、シェーダ構造（AOは間接光項だけ・
@@ -304,7 +349,7 @@
 
 ## 未実装（次段階）
 
-R10物理大気 / R11材質プリセット / R12品質・性能。詳細は `phase-b-design.md`。
+R11材質プリセット / R12品質・性能。詳細は `phase-b-design.md`。
 
 ## 制約・既知の問題
 
@@ -322,6 +367,12 @@ R10物理大気 / R11材質プリセット / R12品質・性能。詳細は `pha
 ## 動作確認方法（本人用、個別の枠）
 
 push後:
+- 空だけ: https://banana098905.github.io/Massive-engine/lab/sky.html?v=20261230d
+  時刻を夕方（17〜18時）へ寄せると太陽側だけ赤く、反対側は青紫に沈むか。
+  物理大気を切ると従来の近似パレットに戻るか。濁りを上げると太陽周りが
+  白く霞むか。高度を10000mにすると天頂が濃い青になるか。夜（0時）で
+  月齢0.5の月が見え、0にすると消えるか。季節を冬にすると同じ時刻でも
+  太陽が低くなるか。
 - 間接光だけ: https://banana098905.github.io/Massive-engine/lab/gi.html?v=20261230c
   白い床と球に、左の赤・右の青がうっすら移るか。格子を切ると色移りが
   消えるか。AO「間接光だけ」で箱の隅は暗くなるが太陽の当たる面は
@@ -362,6 +413,12 @@ push後:
 
 ## 変更ファイル（今回）
 
+R10: src/atmosphere.js（新規）, src/sky-atmosphere.js, src/shaders.js,
+src/renderer.js, src/index.js, lab/sky.html（新規）, lab/*.html
+（import map版上げ+atmosphere.js追加）, index.html,
+tests/unit/atmosphere-r10.test.js（新規）, tests/unit/lab-pages.test.js
+（ページ一覧）, tests/unit/post-shader-decls.test.js（PHYSKY追加）,
+docs/rendering-next/ 3文書
 R9: src/gi.js（新規）, src/shaders.js, src/renderer.js,
 src/postprocessing.js, src/index.js, lab/gi.html（新規）, lab/*.html
 （import map版上げ+gi.js追加）, index.html,

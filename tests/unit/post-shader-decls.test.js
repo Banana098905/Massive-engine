@@ -32,7 +32,7 @@ test('renderer GLSL templates: 未宣言の uniform 識別子がない', () => {
 test('main shader: 代表組み合わせで未宣言の uniform 識別子がない', () => {
   const FLAGS = ['ALPHATEST', 'AO_INDIRECT', 'BRDFLUT', 'CSM', 'DEPTH_ONLY', 'EMISSIVE_SRGB', 'FADE', 'FOG',
     'GERSTNER', 'IBL', 'INSTANCED', 'LINEAR', 'LSHADOW', 'MAP', 'MAP_SRGB', 'MORPH',
-    'NORMALMAP', 'PBR', 'PBRMAPS', 'PCSS', 'PROBE', 'SHADOW_RECV', 'SPOT', 'SSR_GBUFFER',
+    'NORMALMAP', 'PBR', 'PHYSKY', 'PBRMAPS', 'PCSS', 'PROBE', 'SHADOW_RECV', 'SPOT', 'SSR_GBUFFER',
     'SUNDISC', 'SURFACE', 'TANGENT', 'UNLIT', 'VCOLOR'];
   const combos = [[], ...FLAGS.map(f => [f])];
   for (let i = 0; i < FLAGS.length; i++)
