@@ -58,6 +58,7 @@
 | 入力: タッチ・ゲームパッド・ポインタロック | NOT VERIFIED | `src/input.js` / `modules-1.1.test.js`（偽入力） | 実機未検証 |
 | 音声 API（SFX/BGM/バス/3D 定位/発音上限） | IMPLEMENTED | `src/audio.js` / `modules-1.1.test.js`（偽 AudioContext） | Node 24.21.0 |
 | 実ブラウザでの音声出力 | NOT VERIFIED | `src/audio.js` | 未検証 |
+| 空間音響（遮蔽/ドップラー/反響/空気吸収） | PARTIAL | 既定OFF。遮蔽=AABB/球の線分判定+ローパス/減衰（回折なし、外部レイキャスト出口あり）、ドップラー=視線速度から厳密比、反響=Sabine RT60の手続きIR+Convolver（位置依存の像音源法ではない）、空気吸収=α∝f^1.7近似。`src/audio.js` / `audio-physics-2026-12-30.test.js` | Node 24.21.0（実音未確認） |
 | ナビゲーション（2D グリッド A*） | IMPLEMENTED | `src/navigation.js` / `engine2-additions.test.js`。3D NavMesh・動的回避なし | Node 24.21.0 |
 | キャラクタコントローラ | IMPLEMENTED | `src/character-controller.js` / `game-runtime.test.js`。複雑な段差は限定的 | Node 24.21.0 |
 | レイキャスト | IMPLEMENTED | `src/raycast.js` / `scene.test.js` | Node 24.21.0 |
@@ -77,7 +78,7 @@
 |---|---|---|---|
 | 共通描画インターフェース（`RendererBackend` / `assertRendererBackend`） | IMPLEMENTED | `src/render/interface.js` / `renderer-architecture.test.js` | Node 24.21.0 |
 | WebGL2 バックエンド（`WebGL2Backend`） | IMPLEMENTED | `src/render/backends/webgl2.js` / `renderer-architecture.test.js`, `compute-core.test.js`, `gpu-culling.test.js` | Chromium + SwiftShader |
-| WebGPU バックエンド（基本フォワード描画） | PARTIAL | `src/render/backends/webgpu.js` / `webgpu-backend.test.js`（モック）+ `report-webgpu.json` 9/9。影・ポストプロセス・モーフ・ライン描画は未実装 | Apple M2 / Metal（記録） |
+| WebGPU バックエンド（フォワード描画+PBR/影/IBL/ポスト） | PARTIAL | `src/render/backends/webgpu.js` / `webgpu-backend.test.js`+`webgpu-pbr-speed.test.js`（モック）。PBR直接光・法線/材質マップ・スポット・方向光影（単一マップPCF）・IBL equirect・トーンマッピング/ブルーム移植済み。CSM/PCSS/点スポット影/異方性/プローブ/SSR/TAA/モーフ/ライン未実装。WGSL実コンパイル未検証 | Nodeモック（実GPU NOT VERIFIED） |
 | BackendManager（auto / 明示 / 二重初期化防止 / 状態管理） | IMPLEMENTED | `src/render/backend-manager.js` / `renderer-architecture.test.js` | Node 24.21.0 |
 | 能力検出（limits / extensions / core・enhanced・optional） | IMPLEMENTED | `src/render/capabilities.js` / `renderer-architecture.test.js` | Node 24.21.0 + Chromium |
 | リソース抽象（Buffer / Texture / Shader / Program / RenderTarget / Registry） | IMPLEMENTED | `src/render/resources.js` / `renderer-architecture.test.js` | Node 24.21.0 |
@@ -85,7 +86,7 @@
 | WebGL2 での Compute | NOT IMPLEMENTED | `src/render/backends/webgl2.js`。`E_BACKEND_UNSUPPORTED`（CPU 偽装なし） | Chromium + SwiftShader |
 | 実行中バックエンド切り替え | NOT IMPLEMENTED | `src/render/backend-manager.js`（初期化時に 1 つ） | — |
 | Native GPU バックエンド | NOT IMPLEMENTED | `src/render/backend-manager.js`（明示エラー） | — |
-| WebGPU の影・ポストプロセス・モーフ・ライン描画 | NOT IMPLEMENTED | `src/render/backends/webgpu.js` | — |
+| WebGPU の影・ポストプロセス | PARTIAL | 方向光影（単一マップ+3x3PCF）とトーンマッピング/ブルームのみ。他ポストは `stats.postUnsupported` に列挙。モーフ・ライン描画は未実装 | Nodeモック |
 | WebGPU の実 GPU 描画（基本） | IMPLEMENTED | `README.md` / `report-webgpu.json` 9/9 | Apple M2 / Metal（記録） |
 
 ## 3. Rendering
@@ -109,7 +110,7 @@
 | SpotLight（最大4灯、影は2灯） | IMPLEMENTED | `src/node.js`, `src/shaders.js`。Scene JSON 往復は単体テスト | Chromium + SwiftShader |
 | 太陽の方位・高度指定、高度連動の光の値 | IMPLEMENTED | `src/sun.js` / `tests/unit/light-foundation.test.js`（手調整のキーフレーム。大気散乱ではない） | Node + Chromium |
 | 空シェーダの太陽円盤とにじみ | IMPLEMENTED | `SkySystem.setSunDisc`。不透明物に隠れる。霧の影響は受けない | Chromium + SwiftShader |
-| WebGPU の SpotLight・点/スポット影・AO・太陽円盤 | NOT IMPLEMENTED | — | — |
+| WebGPU の SpotLight | PARTIAL | 最大4灯（影なし）。点/スポット影・AO・太陽円盤は NOT IMPLEMENTED | Nodeモック |
 | PBR シェーディング（metallic-roughness・GGX/Smith/Schlick） | IMPLEMENTED | `src/shaders.js` / `pbr.test.js` + 実描画比較（スクリーンショット） | Chromium + SwiftShader |
 | 法線マップ（TANGENT 属性または画面微分 TBN） | IMPLEMENTED | `src/shaders.js`, `src/renderer.js` / `pbr.test.js` + 実描画差分 | Chromium + SwiftShader |
 | `Geometry.computeTangents()` | IMPLEMENTED | `src/geometry.js` / `pbr.test.js`（退化 UV・UV 無し） | Node 24.21.0 |
@@ -211,7 +212,7 @@
 | Sleeping の起床条件（衝突・力・トルク・インパルス） | IMPLEMENTED | P5: `rigid.test.js`（落下球の衝突で起床、`applyForce`/`applyTorque` で起床） | Node 24.21.0 |
 | GPU 角 Impulse（ワールド慣性テンソル） | EXPERIMENTAL | P5: `src/gpu-contact-shaders.js` の `invInertiaWorld`（opt-in `angularInertia:'world'`）。数理は `inverseInertiaWorld` の単体テストで検証。実 GPU E2E では現行 Jacobi ソルバとの組み合わせで等方近似より不安定（残留スピン 1,830 vs 8.7）。既定は `'isotropic'` | Apple M2 / Metal |
 | 拘束・ジョイント・モーター | EXPERIMENTAL | `src/rigid/constraints.js` / `rigid.test.js`。Hinge はテストあり | Node 24.21.0 |
-| CCD（連続衝突判定） | PARTIAL | 芯球近似。検出専用は球のみ | Node 24.21.0 |
+| CCD（連続衝突判定） | PARTIAL | 既定は芯球近似。ccdShape:'convex' で形状そのまま（球/箱/カプセル/平面、GJK距離+保守的前進、回転込み、TOI速度応答）。高さ場相手は芯球へフォールバック。`src/rigid/ccd.js` / `audio-physics-2026-12-30.test.js` | Node 24.21.0 |
 | 高さ場コライダ | IMPLEMENTED | `src/collision/heightfield.js` / `v15-lod.test.js`。静的専用・孔/多層は不可 | Node 24.21.0 |
 | 物理 Worker（PhysicsWorkerClient） | IMPLEMENTED | `src/physics-worker-client.js`, `src/physics-worker-entry.js` / Node ホスト関数テスト | Node 24.21.0（実 Worker E2E は未検証） |
 | 物理統合マネージャ（`engine.physicsSimulation`） | IMPLEMENTED | `src/physics-integration.js` / `physics-integration.test.js` | Node 24.21.0 |

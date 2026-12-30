@@ -64,7 +64,21 @@ export const DEFAULT_WATER_SETTINGS = Object.freeze({
   // 水質改善（2026-12-30）: 方向性細波・反射ぼかし・散乱。
   // detailWaves=0 / reflectionBlur=0 / scatterStrength=0 で従来寄りに戻せる。
   detailWaves: 1, reflectionBlur: 1, scatterStrength: 1,
+  // 本物のコースティクス（2026-12-30）: 既定は従来の代替模様（pattern）。
+  // 'physical' は細波の高さ場で太陽光を屈折させ、水底平面への投影の
+  // ヤコビアン（光線の集まり具合）から明暗を作る。'off' で消える。
+  // causticsResolution は投影に使う細波の本数（空間解像度）を決め、
+  // 品質段の上限（quality.js causticsResolution）でも抑えられる。
+  causticsMode: 'pattern', causticsResolution: 256,
 });
+export const CAUSTICS_MODES = Object.freeze(['off', 'pattern', 'physical']);
+export const CAUSTICS_RESOLUTIONS = Object.freeze([64, 128, 256, 512, 1024]);
+/** 水の屈折率（コースティクスの屈折計算用）。 */
+export const CAUSTICS_IOR = 1.33;
+/** 細波勾配→水面法線の倍率。シェーダの slope = grad * 1.35 と同じ値。 */
+export const CAUSTICS_SLOPE_SCALE = 1.35;
+/** 密度（1/|det|）の上限。焦点で発散させないためのクランプ（PARTIAL）。 */
+export const CAUSTICS_MAX_DENSITY = 4;
 export function normalizeWaterSettings(o = {}) {
   const preset = o.preset && WATER_PRESETS[o.preset] ? o.preset : null;
   const base = preset ? { ...DEFAULT_WATER_SETTINGS, ...WATER_PRESETS[preset] } : DEFAULT_WATER_SETTINGS;
@@ -97,6 +111,8 @@ export function normalizeWaterSettings(o = {}) {
     detailWaves: clampRange(pick('detailWaves'), 0, 2, d.detailWaves),
     reflectionBlur: clampRange(pick('reflectionBlur'), 0, 2, d.reflectionBlur),
     scatterStrength: clampRange(pick('scatterStrength'), 0, 2, d.scatterStrength),
+    causticsMode: CAUSTICS_MODES.includes(o.causticsMode) ? o.causticsMode : d.causticsMode,
+    causticsResolution: CAUSTICS_RESOLUTIONS.includes(o.causticsResolution) ? o.causticsResolution : d.causticsResolution,
   };
 }
 
@@ -292,6 +308,161 @@ export function causticsPattern(x, z, time = 0) {
   const c = ridge((x - z) * 1.6 + time * 0.55);
   return clamp01(Math.pow(a * b, 3) * 0.85 + Math.pow(b * c, 4) * 0.5);
 }
+
+/**
+ * ここから本物のコースティクス（光輸送）。代替模様と違い、細波の
+ * 高さ場 h(x,z)（waterDetailWaves の方向波の和）の法線で太陽光を
+ * スネルの法則で屈折させ、水深 depth の水底平面へ投影する。
+ * 投影写像 (x,z) → 水底の到達点 のヤコビアン行列式 det は面積比で、
+ * 光の密度は 1/|det|（det<1 で集まって明るく、det>1 で広がって暗い。
+ * 平均はエネルギー保存で約1になる）。シェーダ（shaders.js 水分岐の
+ * physical 経路）と同式。制限（PARTIAL）: 高さ場は細波のみで
+ * Gerstner の大波・波紋は入らない。水底は「その画素の水深の平面」
+ * 近似で、傾いた水底・壁への投影や多重反射はしない。焦点
+ * （det→0）の密度は CAUSTICS_MAX_DENSITY でクランプする。
+ */
+/** causticsResolution → 投影に使う細波の本数（空間解像度の出口）。 */
+export function causticsWaveCountForResolution(resolution) {
+  const r = CAUSTICS_RESOLUTIONS.includes(resolution) ? resolution : 256;
+  return { 64: 4, 128: 6, 256: 8, 512: 10, 1024: 12 }[r];
+}
+/**
+ * 細波の高さ・勾配・ヘッセ行列（解析式）。slope / hessian はシェーダの
+ * 法線と同じ CAUSTICS_SLOPE_SCALE 倍済み。waveCount 省略時は設定の
+ * causticsResolution から決める。detailWaves=0 では全部0（平ら）。
+ */
+export function causticsSlopeHessian(x, z, time = 0, settings = {}, waveCount = null) {
+  const s = normalizeWaterSettings(settings);
+  const waves = waterDetailWaves(s);
+  const n = waveCount === null ? causticsWaveCountForResolution(s.causticsResolution)
+    : Math.max(0, Math.min(waves.length, Math.round(waveCount)));
+  let h = 0, gx = 0, gz = 0, hxx = 0, hxz = 0, hzz = 0;
+  for (let i = 0; i < n; i++) {
+    const w = waves[i];
+    const ph = w.k * (w.dir[0] * x + w.dir[1] * z) - w.omega * time + w.phase;
+    const c = Math.cos(ph), sn = Math.sin(ph);
+    h += (w.slopeAmplitude / w.k) * sn;
+    gx += w.dir[0] * w.slopeAmplitude * c;
+    gz += w.dir[1] * w.slopeAmplitude * c;
+    const q = -w.slopeAmplitude * w.k * sn;
+    hxx += w.dir[0] * w.dir[0] * q;
+    hxz += w.dir[0] * w.dir[1] * q;
+    hzz += w.dir[1] * w.dir[1] * q;
+  }
+  const m = CAUSTICS_SLOPE_SCALE;
+  return { height: h * m, slope: [gx * m, gz * m], hessian: [hxx * m, hxz * m, hzz * m] };
+}
+/**
+ * スネルの法則の屈折方向（GLSL refract と同式）。incident は進行方向、
+ * normal は入射側を向く単位法線、eta = n1/n2。全反射では null。
+ */
+export function refractDirection(incident, normal, eta) {
+  const il = Math.hypot(incident[0], incident[1], incident[2]) || 1;
+  const nl = Math.hypot(normal[0], normal[1], normal[2]) || 1;
+  const I = [incident[0] / il, incident[1] / il, incident[2] / il];
+  const N = [normal[0] / nl, normal[1] / nl, normal[2] / nl];
+  const cosI = -(I[0] * N[0] + I[1] * N[1] + I[2] * N[2]);
+  const k = 1 - eta * eta * (1 - cosI * cosI);
+  if (k < 0) return null;
+  const f = eta * cosI - Math.sqrt(k);
+  return [eta * I[0] + f * N[0], eta * I[1] + f * N[1], eta * I[2] + f * N[2]];
+}
+const causticsG = (sunDir, slope) => {
+  // 屈折光線の水平成分 / 下向き成分。投影のずれ = (水深+高さ) * g。
+  const r = refractDirection([-sunDir[0], -sunDir[1], -sunDir[2]],
+    [-slope[0], 1, -slope[1]], 1 / CAUSTICS_IOR);
+  if (!r || r[1] >= -1e-6) return null;
+  return { g: [r[0] / -r[1], r[2] / -r[1]], refracted: r };
+};
+const normSun = (sunDirection) => {
+  const a = Array.isArray(sunDirection) ? sunDirection : [0, 1, 0];
+  const l = Math.hypot(a[0] || 0, a[1] || 0, a[2] || 0) || 1;
+  return [(a[0] || 0) / l, (a[1] || 0) / l, (a[2] || 0) / l];
+};
+/**
+ * 水面の点 (x,z) を通った太陽光が、水深 depth(m) の水底平面へ届く点。
+ * sunDirection は太陽へ向かう単位ベクトル。太陽が地平線以下・全反射
+ * では null。戻り値 { hit:[x,z], refracted:[x,y,z], height, slope }。
+ */
+export function causticsProjectPoint(x, z, { sunDirection = [0, 1, 0], depth = 1, time = 0, settings = {} } = {}) {
+  const sun = normSun(sunDirection);
+  if (sun[1] <= 0) return null;
+  const sh = causticsSlopeHessian(x, z, time, settings);
+  const c = causticsG(sun, sh.slope);
+  if (!c) return null;
+  const d = Math.max(0, depth) + sh.height;
+  return { hit: [x + d * c.g[0], z + d * c.g[1]], refracted: c.refracted, height: sh.height, slope: sh.slope };
+}
+/**
+ * 投影写像のヤコビアンと光密度。勾配の変化（ヘッセ行列の列）で
+ * 屈折方向がどう変わるかを、slope を微小にずらした屈折の差分で
+ * 正確に取る（シェーダと同式）。戻り値 { det, density, rawDensity }
+ * density は上限クランプ済み。太陽が地平線以下では密度1（無地）。
+ */
+export function causticsJacobian(x, z, { sunDirection = [0, 1, 0], depth = 1, time = 0, settings = {} } = {}) {
+  const sun = normSun(sunDirection);
+  if (sun[1] <= 0) return { det: 1, density: 1, rawDensity: 1 };
+  const sh = causticsSlopeHessian(x, z, time, settings);
+  const c0 = causticsG(sun, sh.slope);
+  if (!c0) return { det: 1, density: 1, rawDensity: 1 };
+  const d = Math.max(0, depth) + sh.height;
+  const [hxx, hxz, hzz] = sh.hessian;
+  const eps = 1e-3;
+  const cx = causticsG(sun, [sh.slope[0] + hxx * eps, sh.slope[1] + hxz * eps]);
+  const cz = causticsG(sun, [sh.slope[0] + hxz * eps, sh.slope[1] + hzz * eps]);
+  if (!cx || !cz) return { det: 1, density: 1, rawDensity: 1 };
+  // J の列 = e_i + (高さの勾配)*g0 + d * dg/d(方向i)
+  const j00 = 1 + sh.slope[0] * c0.g[0] + d * (cx.g[0] - c0.g[0]) / eps;
+  const j10 = sh.slope[0] * c0.g[1] + d * (cx.g[1] - c0.g[1]) / eps;
+  const j01 = sh.slope[1] * c0.g[0] + d * (cz.g[0] - c0.g[0]) / eps;
+  const j11 = 1 + sh.slope[1] * c0.g[1] + d * (cz.g[1] - c0.g[1]) / eps;
+  const det = j00 * j11 - j01 * j10;
+  const rawDensity = 1 / Math.max(Math.abs(det), 1e-6);
+  return { det, density: Math.min(rawDensity, CAUSTICS_MAX_DENSITY), rawDensity };
+}
+/** その水面点を通る光の密度（1が無地。causticsJacobian の density）。 */
+export function causticsDensityAt(x, z, opts = {}) {
+  return causticsJacobian(x, z, opts).density;
+}
+/**
+ * コースティクス密度バッファ（CPU参照・検証用）。水面格子の各テクセル
+ * が運ぶ光エネルギー（等量）を屈折投影先の水底テクセルへ双線形で
+ * 蓄積する。総エネルギーは保存され（縁から出た分は energyKept に
+ * 出る）、平均密度は約1、網目の明暗は密度の分散として現れる。
+ * resolution は最大512（CPU計算量の上限。シェーダ側の解像度設定とは
+ * 別で、こちらは検証・ツール用）。
+ */
+export function buildCausticsDensityBuffer({ size = 20, resolution = 128, sunDirection = [0, 1, 0], depth = 1, time = 0, settings = {} } = {}) {
+  const res = Math.max(8, Math.min(512, Math.round(resolution) || 128));
+  const extent = Math.max(0.1, size);
+  const data = new Float32Array(res * res);
+  const sun = normSun(sunDirection);
+  let kept = 0;
+  if (sun[1] > 0) {
+    for (let j = 0; j < res; j++) for (let i = 0; i < res; i++) {
+      const x = ((i + 0.5) / res - 0.5) * extent;
+      const z = ((j + 0.5) / res - 0.5) * extent;
+      const p = causticsProjectPoint(x, z, { sunDirection: sun, depth, time, settings });
+      if (!p) continue;
+      const u = (p.hit[0] / extent + 0.5) * res - 0.5;
+      const v = (p.hit[1] / extent + 0.5) * res - 0.5;
+      const i0 = Math.floor(u), j0 = Math.floor(v);
+      const fx = u - i0, fz = v - j0;
+      for (const [ii, jj, w] of [[i0, j0, (1 - fx) * (1 - fz)], [i0 + 1, j0, fx * (1 - fz)],
+        [i0, j0 + 1, (1 - fx) * fz], [i0 + 1, j0 + 1, fx * fz]]) {
+        if (ii < 0 || jj < 0 || ii >= res || jj >= res) continue;
+        data[jj * res + ii] += w;
+        kept += w;
+      }
+    }
+  } else {
+    data.fill(1);
+    kept = res * res;
+  }
+  let sum = 0, max = 0;
+  for (const v of data) { sum += v; if (v > max) max = v; }
+  return { width: res, height: res, data, mean: sum / data.length, max, energyKept: kept / (res * res) };
+}
 /** 波紋フィールド。addRipple で発生し、広がって消える。 */
 export class RippleField {
   constructor({ maxRipples = 8 } = {}) { this.maxRipples = Math.max(1, Math.min(32, maxRipples | 0)); this.ripples = []; this.time = 0; }
@@ -409,7 +580,7 @@ export const WATER_STATUS = Object.freeze({
   shoreFoam: 'IMPLEMENTED (from scene depth; uv-edge proxy fallback)',
   absorption: 'IMPLEMENTED (Beer-Lambert, per-channel)',
   presets: 'IMPLEMENTED (sea/lake/river/pond)',
-  sunGlitterPath: 'IMPLEMENTED', ripples: 'IMPLEMENTED', reflectionPlane: 'IMPLEMENTED (reflectionPlaneForMesh: geometry extents x basis length; oblique near-plane clipping)', caustics: 'EXPERIMENTAL (ridged interference pattern, not light transport)',
+  sunGlitterPath: 'IMPLEMENTED', ripples: 'IMPLEMENTED', reflectionPlane: 'IMPLEMENTED (reflectionPlaneForMesh: geometry extents x basis length; oblique near-plane clipping)', caustics: 'PARTIAL (physical mode: refracted-ray Jacobian of the detail-wave height field projected onto the bottom plane at scene depth; pattern mode: legacy ridged interference, default; off available. Gerstner/ripples excluded, focal density clamped)',
   detailWaves: 'IMPLEMENTED (12 directional waves, analytic slope; detailWaves=0 returns to legacy noise normals)',
   reflectionBlur: 'IMPLEMENTED (slope-variance multi-tap blur; reflectionBlur=0 is sharp legacy sampling)',
   scatter: 'IMPLEMENTED (backlit crest/shallow scattering approximation)',

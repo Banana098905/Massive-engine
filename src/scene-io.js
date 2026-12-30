@@ -36,7 +36,14 @@ export function serializeScene(root, extra = {}) {
   };
   const mid = m => {
     if (mats.has(m)) return mats.get(m); const id = 'm' + mats.size; mats.set(m, id);
-    out.assets.materials[id] = { name: m.name, color: arr(m.color), emissive: arr(m.emissive), opacity: m.opacity, transparent: m.transparent, map: m.map ? tid(m.map) : null, vertexColors: m.vertexColors, unlit: m.unlit, specular: m.specular, shininess: m.shininess, doubleSided: m.doubleSided, depthTest: m.depthTest, depthWrite: m.depthWrite, alphaTest: m.alphaTest };
+    out.assets.materials[id] = { name: m.name, color: arr(m.color), emissive: arr(m.emissive), opacity: m.opacity, transparent: m.transparent, map: m.map ? tid(m.map) : null, vertexColors: m.vertexColors, unlit: m.unlit, specular: m.specular, shininess: m.shininess, doubleSided: m.doubleSided, depthTest: m.depthTest, depthWrite: m.depthWrite, alphaTest: m.alphaTest,
+      // R13: 異方性＋UV変換（古いJSONに無ければ Material 側の既定値になる）
+      anisotropy: m.anisotropy ?? 0, anisotropyRotation: m.anisotropyRotation ?? 0,
+      mapRepeat: arr(m.mapRepeat ?? [1, 1]), mapOffset: arr(m.mapOffset ?? [0, 0]), mapRotation: m.mapRotation ?? 0,
+      // 植物の風揺れ（既定0=OFF。古いJSONに無ければ Material 側の既定値）
+      windStrength: m.windStrength ?? 0, windDirection: arr(m.windDirection ?? [1, 0]),
+      windGust: m.windGust ?? 0, windFrequency: m.windFrequency ?? 1.4,
+      windHeight: m.windHeight ?? 6, windLeafFlutter: m.windLeafFlutter ?? 0.35 };
     return id;
   };
   const node = n => {
@@ -50,7 +57,7 @@ export function serializeScene(root, extra = {}) {
           matrices: f32ToBase64(n.matrices.subarray(0, n.count * 16)), colors: f32ToBase64(n.colors.subarray(0, n.count * 4)), lods: n.lods.slice(1).map(l => ({ geometry: gid(l.geometry), distance: l.distance })) }; break;
       case 'AmbientLight': j.color = arr(n.color); j.intensity = n.intensity; break;
       case 'DirectionalLight': j.color = arr(n.color); j.intensity = n.intensity; j.direction = arr(n.direction); j.castShadow = n.castShadow; j.shadow = Object.assign({}, n.shadow); break;
-      case 'PointLight': j.color = arr(n.color); j.intensity = n.intensity; j.range = n.range; j.castShadow = n.castShadow; break;
+      case 'PointLight': j.color = arr(n.color); j.intensity = n.intensity; j.range = n.range; j.castShadow = n.castShadow; j.shadow = Object.assign({}, n.shadow); break;
       case 'SpotLight': j.color = arr(n.color); j.intensity = n.intensity; j.range = n.range; j.angle = n.angle; j.penumbra = n.penumbra; j.direction = arr(n.direction); j.castShadow = n.castShadow; j.shadow = Object.assign({}, n.shadow); break;
       case 'PerspectiveCamera': j.fov = n.fov; j.near = n.near; j.far = n.far; break;
       case 'OrthographicCamera': j.height = n.height; j.near = n.near; j.far = n.far; break;
@@ -112,7 +119,7 @@ export function deserializeScene(json, { textureFactory } = {}) {
       }
       case 'AmbientLight': n = new AmbientLight(j.color, j.intensity); break;
       case 'DirectionalLight': n = new DirectionalLight(j.color, j.intensity, { direction: j.direction, castShadow: j.castShadow, shadow: j.shadow }); break;
-      case 'PointLight': n = new PointLight(j.color, j.intensity, j.range); n.castShadow = !!j.castShadow; break;
+      case 'PointLight': n = new PointLight(j.color, j.intensity, j.range, { castShadow: j.castShadow, shadow: j.shadow }); break;
       case 'SpotLight': n = new SpotLight(j.color, j.intensity, j.range, { angle: j.angle, penumbra: j.penumbra, direction: j.direction, castShadow: j.castShadow, shadow: j.shadow }); break;
       case 'PerspectiveCamera': n = new PerspectiveCamera(j.fov, j.near, j.far); break;
       case 'OrthographicCamera': n = new OrthographicCamera(j.height, j.near, j.far); break;

@@ -13,21 +13,33 @@
 
 export const COLOR_SPACE_MODES = Object.freeze(['legacy', 'linear']);
 
+/**
+ * 既定の色空間。2026-12-30 時点では 'legacy'（従来互換）のまま。
+ * 既定を 'linear' へ切り替えるのは、本人が lab/color.html 等を実画面で
+ * 見比べて良しと言った後だけ（手順と影響は docs/rendering-next/status.md
+ * の「14番」節）。切替時はこの1行と、それを固定するテスト
+ * （tests/unit/color-space.test.js）を一緒に変える。
+ */
+export const DEFAULT_COLOR_SPACE = 'legacy';
+
 export const COLOR_SPACE_STATUS = Object.freeze({
   legacy: 'IMPLEMENTED（既定・従来互換。表示値のまま照明する）',
   linear: 'IMPLEMENTED（WebGL2。入力デコード + HDR経路 + 出力エンコード）',
   webgpu: 'NOT IMPLEMENTED（WebGPUバックエンドは従来経路のまま）',
   textureFiltering: 'PARTIAL（テクスチャはシェーダでデコードするため、補間とミップ生成はsRGB値のまま行われる）',
-  surfaceConstants: 'PARTIAL（水・ガラス・鏡シェーダ内の固定色定数は未変換。R4で扱う）',
+  surfaceConstants: 'IMPLEMENTED（水・ガラス・鏡の固定色定数は surfCol() で linear 時に変換。R4）',
+  auxiliaryTargets: 'PARTIAL（本パス・ブルーム・SSR・TAA・ボリュメトリクス・水/鏡の補助・linear時のプローブ捕捉はHDR。HDR不可環境はLDRへ落ち理由を公開。AO/Gバッファ/速度/大気LUTは色でない量なのでRGBA8のまま）',
 });
 
 /**
  * 色空間指定を正規化する。
- * 'legacy' | 'linear' | true（=linear）| false/null/undefined（=legacy）。
+ * 'legacy' | 'linear' | true（=linear）| false（=legacy）|
+ * null/undefined（=DEFAULT_COLOR_SPACE。現在は legacy）。
  * 不明な文字列は RangeError（黙って legacy に落とさない）。
  */
 export function normalizeColorSpace(value) {
-  if (value === undefined || value === null || value === false || value === 'legacy') return 'legacy';
+  if (value === undefined || value === null) return DEFAULT_COLOR_SPACE;
+  if (value === false || value === 'legacy') return 'legacy';
   if (value === true || value === 'linear') return 'linear';
   throw new RangeError(`colorSpace は ${COLOR_SPACE_MODES.join(' / ')} のいずれかです（受け取った値: ${String(value)}）`);
 }

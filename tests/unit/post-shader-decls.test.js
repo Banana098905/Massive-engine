@@ -30,10 +30,10 @@ test('renderer GLSL templates: 未宣言の uniform 識別子がない', () => {
 });
 
 test('main shader: 代表組み合わせで未宣言の uniform 識別子がない', () => {
-  const FLAGS = ['ALPHATEST', 'AO_INDIRECT', 'BRDFLUT', 'CSM', 'DEPTH_ONLY', 'EMISSIVE_SRGB', 'FADE', 'FOG',
-    'GERSTNER', 'IBL', 'INSTANCED', 'LINEAR', 'LSHADOW', 'MAP', 'MAP_SRGB', 'MORPH',
-    'NORMALMAP', 'PBR', 'PHYSKY', 'PBRMAPS', 'PCSS', 'PROBE', 'SHADOW_RECV', 'SPOT', 'SSR_GBUFFER',
-    'SUNDISC', 'SURFACE', 'TANGENT', 'UNLIT', 'VCOLOR'];
+  const FLAGS = ['ALPHATEST', 'ANISO', 'AO_INDIRECT', 'BRDFLUT', 'CSM', 'DEPTH_ONLY', 'EMISSIVE_SRGB', 'FADE', 'FOG',
+    'ENV_CUBE', 'GERSTNER', 'IBL', 'INSTANCED', 'LINEAR', 'LOCAL_PCSS', 'LSHADOW', 'MAP', 'MAP_SRGB', 'MORPH',
+    'NORMALMAP', 'PBR', 'PHYSKY', 'PBRMAPS', 'PCSS', 'PROBE', 'PROBE_CUBE', 'SHADOW_RECV', 'SPOT', 'SSR_GBUFFER',
+    'SUNDISC', 'SURFACE', 'TANGENT', 'UNLIT', 'UVTRANSFORM', 'VCOLOR', 'WIND'];
   const combos = [[], ...FLAGS.map(f => [f])];
   for (let i = 0; i < FLAGS.length; i++)
     for (let j = i + 1; j < FLAGS.length; j++) combos.push([FLAGS[i], FLAGS[j]]);

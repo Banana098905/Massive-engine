@@ -202,7 +202,7 @@ test('shader: PHYSKY はフラグ時のみ・uniform宣言漏れなし・rendere
   assert.deepEqual([...used].filter(u => u !== 'uniform' && !declared.has(u)), []);
   const renderer = readFileSync(new URL('../../src/renderer.js', import.meta.url), 'utf8');
   assert.ok(renderer.includes("PHYSKY: !!(mat.physicalSky"), 'flag from material');
-  assert.ok(renderer.includes("gl.uniform1i(L('u_atmoLut'), 3)"), 'LUT on unit 3');
+  assert.ok(renderer.includes("gu.uniform1i(L('u_atmoLut'), 3)"), 'LUT on unit 3');
   assert.ok(renderer.includes('stats.atmosphere'), 'stats exposed');
   assert.ok(!/gl\.(disablei|enablei|colorMaski|blendFunci)\(/.test(renderer), 'no non-WebGL2 calls');
 });

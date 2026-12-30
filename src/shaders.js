@@ -84,6 +84,12 @@ ${f.DEPTH_ONLY ? '' : 'out vec3 v_normal; out vec3 v_world; out vec2 v_uv; out v
 ${f.GERSTNER ? `uniform vec4 u_gerstner[4]; uniform vec4 u_gerstnerParam[4];
 /* Gerstner波: u_gerstner[i]=(dirX,dirZ,wavelength,amplitude)
    u_gerstnerParam[i]=(steepness,speed,0,0)。CPU gerstnerSample と同式。 */` : ''}
+${f.WIND ? `uniform vec4 u_wind; uniform vec4 u_windParam;
+/* 植物の風揺れ: u_wind=(dirX,dirZ,strength,gust)
+   u_windParam=(frequency,referenceHeight,leafFlutter,0)。
+   a_uv.x = 葉ウェイト（0=幹,1=葉）。CPU windDisplacement と同式・同定数。
+   変位はインスタンス変換の後（モデル空間）へ足すので、個体の回転に
+   引きずられず風向きがそろう。根元 (y=0) の変位は厳密に0。 */` : ''}
 void main(){
   vec3 lp = a_position;
 ${f.MORPH ? `  { vec4 w0 = u_model * vec4(lp, 1.0); float mt = smoothstep(u_morph.x, u_morph.y, length(w0.xz - u_morphCam.xz)); lp.y += a_morph * mt; }` : ''}
@@ -124,6 +130,24 @@ ${f.INSTANCED ? `  mat4 im = mat4(a_i0, a_i1, a_i2, a_i3);
   vec4 wp = u_model * (im * vec4(lp, 1.0));
   vec3 wn = mat3(u_model) * (mat3(im) * ln);` : `  vec4 wp = u_model * vec4(lp, 1.0);
   vec3 wn = u_normalMat * ln;`}
+${f.WIND ? `  {
+    float windPhase = ${f.INSTANCED ? 'a_icolor.w' : 'fract(sin(dot(u_model[3].xz, vec2(12.9898, 78.233))) * 43758.5453) * 6.2831853'};
+    float windScale = ${f.INSTANCED ? 'length(im[0].xyz)' : '1.0'};
+    float h01 = clamp(lp.y / max(u_windParam.y, 0.001), 0.0, 1.0);
+    float bend = h01 * h01;
+    float gustWave = 0.5 + 0.5 * sin(u_time * 0.53 + windPhase * 0.7);
+    float gust = 1.0 + u_wind.w * (gustWave * gustWave * 1.6 - 0.4);
+    float sway = sin(u_time * u_windParam.x + windPhase + h01 * 1.7);
+    float trunk = u_wind.z * bend * gust * (0.65 + 0.35 * sway);
+    float leafW = clamp(a_uv.x, 0.0, 1.0);
+    float flutterPhase = u_time * u_windParam.x * 3.1 + windPhase * 2.3 + lp.y * 1.3 + lp.x * 0.8 + lp.z * 0.6;
+    float flutter = u_wind.z * u_windParam.z * leafW * bend * gust;
+    float along = trunk + flutter * 0.6 * sin(flutterPhase);
+    float across = flutter * cos(flutterPhase * 0.9);
+    vec2 windDisp = vec2(u_wind.x * along - u_wind.y * across, u_wind.y * along + u_wind.x * across) * windScale;
+    wp.xz += windDisp;
+    wp.y += -0.08 * bend * u_wind.z * gust * windScale;
+  }` : ''}
   gl_Position = u_viewProj * wp;
 ${f.DEPTH_ONLY ? '' : `  v_world = wp.xyz;
   v_normal = wn;
@@ -139,6 +163,14 @@ export function fragmentSource(f) {
 precision highp float;
 out vec4 outColor;
 void main(){ outColor = vec4(1.0); }`;
+  // R13: 異方性は PBR 直接光のみ。ANISO 単体（PBRなし）では何も出さない。
+  // 両フラグOFFのとき生成ソースは従来とバイト同一（条件付き挿入のみ）。
+  const ANISO = !!(f.PBR && f.ANISO);
+  const LOCAL_PCSS = !!(f.LSHADOW && f.LOCAL_PCSS);
+  const poissonOnce = LOCAL_PCSS ? '' : poisson; // LSHADOW 側で先に定義済み
+  const uvE = f.UVTRANSFORM ? 'meUv' : 'v_uv'; // マップサンプル用UV
+  const uvP = f.UVTRANSFORM ? 'uv' : 'v_uv'; // perturbNormal 内のUV
+  const roughE = ANISO ? 'g_anisoRough' : 'roughnessF'; // IBL近似の実効粗さ
   return `#version 300 es
 ${f.TANGENT ? '#define USE_TANGENT' : ''}
 precision highp float;
@@ -155,6 +187,7 @@ uniform sampler2D u_sceneColor; uniform sampler2D u_reflectTex; uniform int u_ha
 uniform sampler2D u_sceneDepth; uniform int u_hasSceneDepth; uniform mat4 u_invViewProj;
 uniform vec4 u_surfD; uniform vec4 u_surfE;
 uniform vec4 u_surfF; /* 水: (detailWaves, reflectionBlur, scatterStrength, 0) */
+uniform vec4 u_surfG; /* 水コースティクス: (mode 0=off 1=pattern 2=physical, 細波本数, 屈折率, 0) */
 uniform vec4 u_waterDetail[12]; /* (dirX,dirZ,k,slopeAmplitude) */
 uniform vec4 u_waterDetailParam[12]; /* (omega,phase,0,0) */
 uniform vec4 u_ripples[8];
@@ -174,7 +207,7 @@ vec2 surfGrad(vec2 p){ float e = 0.22; float c = surfNoise(p);
   return vec2(surfNoise(p + vec2(e, 0.0)) - c, surfNoise(p + vec2(0.0, e)) - c) / e; }
 vec3 surfDesaturate(vec3 c, float amt){ float l = dot(c, vec3(0.299, 0.587, 0.114)); return mix(c, vec3(l), amt); }
 float surfFresnel(float cosT, float f0){ return f0 + (1.0 - f0) * pow(1.0 - clamp(cosT, 0.0, 1.0), 5.0); }` : ''}
-uniform vec3 u_ambient; uniform vec3 u_cam;
+uniform vec3 u_ambient; uniform vec3 u_cam;${f.UVTRANSFORM ? '\nuniform vec4 u_uvTransform; uniform vec2 u_uvRotation;\n/* R13 UV変換: 変換後uv = offset + R(rotation) * (repeat * uv)。CPU transformUv と同式。 */\nvec2 transformUv(vec2 uv) { vec2 sc = u_uvTransform.xy * uv; return u_uvTransform.zw + vec2(u_uvRotation.x * sc.x - u_uvRotation.y * sc.y, u_uvRotation.y * sc.x + u_uvRotation.x * sc.y); }' : ''}
 ${f.AO_INDIRECT ? 'uniform sampler2D u_ssaoMap; uniform vec2 u_ssaoSize;' : ''}
 ${f.FOG ? 'uniform vec3 u_fogColor; uniform vec2 u_fogRange; uniform float u_fogDensity; uniform float u_fogHeightFalloff; uniform float u_fogBaseHeight;' : ''}
 ${f.FADE ? `uniform float u_fade; uniform float u_fadeOut;
@@ -182,7 +215,48 @@ float bayer4(vec2 p){ ivec2 q = ivec2(mod(p, 4.0)); int i = q.x + q.y * 4; float
 uniform int u_numDir; uniform vec3 u_dirDir[${MAX_DIR}]; uniform vec3 u_dirColor[${MAX_DIR}];
 uniform int u_numPoint; uniform vec3 u_pointPos[${MAX_POINT}]; uniform vec4 u_pointColor[${MAX_POINT}];
 ${f.SPOT ? `uniform int u_numSpot; uniform vec4 u_spotPos[${MAX_SPOT}]; uniform vec4 u_spotDir[${MAX_SPOT}]; uniform vec4 u_spotColor[${MAX_SPOT}]; uniform vec4 u_spotParam[${MAX_SPOT}];` : ''}
-${f.LSHADOW ? `precision highp sampler2DShadow;
+${f.LSHADOW ? (LOCAL_PCSS ? `uniform sampler2D u_localMap; uniform mat4 u_localMats[${MAX_SHADOW_POINT * 6 + MAX_SHADOW_SPOT}]; uniform float u_pointShadow[${MAX_POINT}]; uniform float u_localSoft; uniform float u_localDark; uniform float u_localTile;
+uniform vec4 u_pointPcss[${MAX_POINT}]; uniform vec4 u_spotPcss[${MAX_SPOT}];
+${poisson}
+/* 点・スポットのPCSS: 透視深度を距離へ戻し、遮蔽物との分離で半影半径を決める。
+   pcss=(lightSize, maxRadiusTexels, minRadiusTexels, enabled)。式は src/pcss.js と同じ。
+   enabled=0 の光源は従来5x5 PCFの手動比較（生深度のためハードウェアPCFとは僅かに違う）。 */
+float localShadow(int tile, vec3 P, float bias, float range, float fovDeg, vec4 pcss){
+  vec4 sp = u_localMats[tile] * vec4(P, 1.0); if (sp.w <= 0.0) return 1.0;
+  vec3 sc = sp.xyz / sp.w; if (sc.z > 1.0) return 1.0;
+  float n = float(${LOCAL_TILES}); vec2 origin = vec2(float(tile % ${LOCAL_TILES}), float(tile / ${LOCAL_TILES})) / n;
+  float px = 1.0 / (u_localTile * n); vec2 lo = origin + px * 0.5, hi = origin + 1.0 / n - px * 0.5;
+  vec2 uv = origin + sc.xy / n; float lit = 0.0;
+  if (pcss.w < 0.5 || pcss.x <= 0.0) {
+    for (int x = -2; x <= 2; x++) for (int y = -2; y <= 2; y++)
+      lit += step(sc.z - bias, texture(u_localMap, clamp(uv + vec2(float(x), float(y)) * 0.5 * u_localSoft * px, lo, hi)).r);
+    lit /= 25.0;
+  } else {
+    mat2 rot = pcssRotation();
+    float sum = 0.0; float count = 0.0;
+    for (int i = 0; i < 16; i++) {
+      vec2 o = rot * ME_POISSON[i] * pcss.y * px;
+      float d = texture(u_localMap, clamp(uv + o, lo, hi)).r;
+      if (d < sc.z - bias) { sum += d; count += 1.0; }
+    }
+    if (count < 0.5) return 1.0;
+    float blocker = sum / count;
+    float nearZ = 0.05; float farZ = max(range, nearZ + 0.05);
+    float recvDist = 2.0 * nearZ * farZ / (farZ + nearZ - (sc.z * 2.0 - 1.0) * (farZ - nearZ));
+    float blockDist = 2.0 * nearZ * farZ / (farZ + nearZ - (blocker * 2.0 - 1.0) * (farZ - nearZ));
+    float separation = max(recvDist - blockDist, 0.0);
+    float frustumWidth = 2.0 * tan(radians(fovDeg) * 0.5) * recvDist;
+    float radiusTexels = separation * pcss.x * 0.5 / max(frustumWidth, 1e-4) * u_localTile * u_localSoft;
+    radiusTexels = clamp(radiusTexels, min(pcss.z, pcss.y), pcss.y);
+    for (int i = 0; i < 16; i++) {
+      vec2 o = rot * ME_POISSON[i] * radiusTexels * px;
+      lit += step(sc.z - bias, texture(u_localMap, clamp(uv + o, lo, hi)).r);
+    }
+    lit /= 16.0;
+  }
+  return mix(1.0, lit, u_localDark);
+}
+int cubeFace(vec3 d){ vec3 a = abs(d); if (a.x >= a.y && a.x >= a.z) return d.x > 0.0 ? 0 : 1; if (a.y >= a.z) return d.y > 0.0 ? 2 : 3; return d.z > 0.0 ? 4 : 5; }` : `precision highp sampler2DShadow;
 uniform sampler2DShadow u_localMap; uniform mat4 u_localMats[${MAX_SHADOW_POINT * 6 + MAX_SHADOW_SPOT}]; uniform float u_pointShadow[${MAX_POINT}]; uniform float u_localSoft; uniform float u_localDark; uniform float u_localTile;
 float localShadow(int tile, vec3 P, float bias){
   vec4 sp = u_localMats[tile] * vec4(P, 1.0); if (sp.w <= 0.0) return 1.0;
@@ -193,7 +267,7 @@ float localShadow(int tile, vec3 P, float bias){
   for (int x = -2; x <= 2; x++) for (int y = -2; y <= 2; y++) s += texture(u_localMap, vec3(clamp(uv + vec2(float(x), float(y)) * 0.5 * u_localSoft * px, lo, hi), sc.z - bias));
   return mix(1.0, s / 25.0, u_localDark);
 }
-int cubeFace(vec3 d){ vec3 a = abs(d); if (a.x >= a.y && a.x >= a.z) return d.x > 0.0 ? 0 : 1; if (a.y >= a.z) return d.y > 0.0 ? 2 : 3; return d.z > 0.0 ? 4 : 5; }` : ''}
+int cubeFace(vec3 d){ vec3 a = abs(d); if (a.x >= a.y && a.x >= a.z) return d.x > 0.0 ? 0 : 1; if (a.y >= a.z) return d.y > 0.0 ? 2 : 3; return d.z > 0.0 ? 4 : 5; }`) : ''}
 ${f.SUNDISC ? 'uniform vec3 u_sunDir; uniform vec3 u_sunTint; uniform vec4 u_sunParam;' : ''}
 ${f.PHYSKY ? `/* R10 物理大気: Rayleigh/Mie 単一散乱。式と係数は src/atmosphere.js と同じ。
    u_atmoParam=(turbidity, rayleighScale, mieG, altitudeKm)
@@ -202,6 +276,15 @@ ${f.PHYSKY ? `/* R10 物理大気: Rayleigh/Mie 単一散乱。式と係数は s
 uniform vec3 u_atmoSunDir; uniform vec3 u_atmoMoonDir;
 uniform vec4 u_atmoParam; uniform vec4 u_atmoParam2; uniform vec3 u_atmoGround;
 uniform sampler2D u_atmoLut;
+/* 二重散乱LUT（unit13）: 1回散乱光のフルーエンス F（太陽強度1あたり、
+   RGBA8 へ 0.5 倍で格納）。u_atmoParam2.z=強さ（0で単一散乱のみ）、
+   u_atmoClosure=3次以上閉包の倍率（order=3 のときだけ1超）。 */
+uniform sampler2D u_atmoMsLut; uniform vec3 u_atmoClosure;
+vec3 atmoMultiScatterFluence(float altKm, float mu){
+  float q = sign(mu) * pow(abs(clamp(mu, -1.0, 1.0)), 0.6666667);
+  vec2 uv = vec2(q * 0.5 + 0.5, sqrt(clamp(altKm, 0.0, 100.0) / 100.0));
+  return texture(u_atmoMsLut, uv).rgb * 2.0;
+}
 vec3 atmoTransmittance(float altKm, float mu){
   float q = sign(mu) * pow(abs(clamp(mu, -1.0, 1.0)), 0.6666667);
   vec2 uv = vec2(q * 0.5 + 0.5, sqrt(clamp(altKm, 0.0, 100.0) / 100.0));
@@ -233,7 +316,7 @@ vec3 physicalSky(vec3 vd){
   float phM = atmoMiePhase(cosSun, u_atmoParam.z);
   float phRM = atmoRayleighPhase(cosMoon);
   float phMM = atmoMiePhase(cosMoon, u_atmoParam.z);
-  vec3 L = vec3(0.0); vec3 viewTau = vec3(0.0); vec3 msInt = vec3(0.0);
+  vec3 L = vec3(0.0); vec3 viewTau = vec3(0.0);
   float tPrev = 0.0;
   for (int i = 0; i < 16; i++) {
     float u1 = float(i + 1) / 16.0;
@@ -255,11 +338,16 @@ vec3 physicalSky(vec3 vd){
     vec3 scatSun = betaR * denR * phR + vec3(mieScat * denM * phM);
     vec3 scatMoon = betaR * denR * phRM + vec3(mieScat * denM * phMM);
     L += Tview * (tSun * scatSun * u_atmoParam2.x + tMoon * scatMoon * u_atmoParam2.y) * dt;
-    msInt += Tview * (betaR * denR + vec3(mieScat * denM)) * dt
-      * (tSun * u_atmoParam2.x + tMoon * u_atmoParam2.y);
+    if (u_atmoParam2.z > 0.0) {
+      /* 二重散乱: フルーエンス LUT × 等方近似位相 1/(4pi)。CPU
+         skyRadiance と同式。3次以上は u_atmoClosure の閉包近似。 */
+      vec3 fluence = atmoMultiScatterFluence(alt, dot(up, u_atmoSunDir)) * u_atmoParam2.x
+        + atmoMultiScatterFluence(alt, dot(up, u_atmoMoonDir)) * u_atmoParam2.y;
+      L += Tview * (betaR * denR + vec3(mieScat * denM)) * fluence
+        / 12.566371 * u_atmoParam2.z * u_atmoClosure * dt;
+    }
     viewTau += ext * dt;
   }
-  L += msInt * u_atmoParam2.z / 12.566371; /* 多重散乱近似（PARTIAL） */
   if (hitGround > 0.5) {
     vec3 pos = vec3(vd.x * tEnd, r0 + vd.y * tEnd, vd.z * tEnd);
     vec3 up = pos / max(length(pos), 1.0);
@@ -288,11 +376,11 @@ vec3 physicalSky(vec3 vd){
 }` : ''}
 ${f.MAP ? 'uniform sampler2D u_map;' : ''}
 ${f.NORMALMAP ? 'uniform sampler2D u_normalMap; uniform float u_normalScale;' : ''}
-${f.PBR ? 'uniform float u_metallic; uniform float u_roughness; uniform float u_envIntensityMat; uniform float u_clearcoat; uniform float u_clearcoatRoughness; const float PI = 3.14159265359;' : ''}
+${f.PBR ? 'uniform float u_metallic; uniform float u_roughness; uniform float u_envIntensityMat; uniform float u_clearcoat; uniform float u_clearcoatRoughness; const float PI = 3.14159265359;' : ''}${ANISO ? '\nuniform vec2 u_anisotropy; /* R13: (量0..1, 筋の回転rad) */' : ''}
 ${f.PBRMAPS ? 'uniform sampler2D u_roughnessMap; uniform sampler2D u_metallicMap; uniform sampler2D u_aoMap; uniform sampler2D u_emissiveMap;' : ''}
 ${f.SHADOW_RECV && f.CSM ? (f.PCSS ? `precision highp sampler2DArray;
 uniform sampler2DArray u_shadowMap; uniform mat4 u_shadowMats[4]; uniform vec4 u_cascadeSplits; uniform vec4 u_cascadeScale; uniform vec4 u_cascadeDepth; uniform vec4 u_cascadeFrustum; uniform vec4 u_cascadeDepthRange; uniform int u_numCascades; uniform float u_shadowTexel; uniform float u_shadowBias; uniform float u_normalBias; uniform float u_shadowSoft; uniform float u_shadowDark; uniform vec4 u_pcss;
-${poisson}
+${poissonOnce}
 ${pcssBody('texture(u_shadowMap, vec3(clamp(uv + o, vec2(0.001), vec2(0.999)), float(ci))).r', ', int ci')}
 float cascadeShadow(vec3 N, int ci){
   float sc0 = u_cascadeScale[ci];
@@ -319,7 +407,7 @@ float shadowFactor(vec3 N){
   return mix(1.0, v, u_shadowDark);
 }` : ''}
 ${f.SHADOW_RECV && !f.CSM ? (f.PCSS ? `uniform sampler2D u_shadowMap; uniform float u_shadowTexel; uniform float u_shadowBias; uniform float u_shadowSoft; uniform float u_shadowDark; uniform vec4 u_pcss; uniform vec2 u_shadowFrustum; in vec4 v_shadow;
-${poisson}
+${poissonOnce}
 ${pcssBody('texture(u_shadowMap, clamp(uv + o, vec2(0.001), vec2(0.999))).r', '')}
 float shadowFactor(){
   vec3 sc = v_shadow.xyz / v_shadow.w;
@@ -335,8 +423,8 @@ ${pcf('texture(u_shadowMap, vec3(sc.xy + o, sc.z - u_shadowBias))')}
 }`) : ''}
 ${f.NORMALMAP ? `
 // 接線空間へ変換（TANGENT 属性があればそれ、無ければ画面微分から cotangent frame）
-vec3 perturbNormal(vec3 N) {
-  vec3 nm = texture(u_normalMap, v_uv).xyz * 2.0 - 1.0;
+vec3 perturbNormal(vec3 N${f.UVTRANSFORM ? ', vec2 uv' : ''}) {
+  vec3 nm = texture(u_normalMap, ${uvP}).xyz * 2.0 - 1.0;
   nm.xy *= u_normalScale;
   if (length(nm) < 1e-4) return N;
   vec3 T, B;
@@ -345,7 +433,7 @@ vec3 perturbNormal(vec3 N) {
   B = cross(N, T) * v_tangent.w;
 #else
   vec3 dp1 = dFdx(v_world), dp2 = dFdy(v_world);
-  vec2 duv1 = dFdx(v_uv), duv2 = dFdy(v_uv);
+  vec2 duv1 = dFdx(${uvP}), duv2 = dFdy(${uvP});
   vec3 dp2perp = cross(dp2, N), dp1perp = cross(N, dp1);
   T = dp2perp * duv1.x + dp1perp * duv2.x;
   B = dp2perp * duv1.y + dp1perp * duv2.y;
@@ -357,19 +445,63 @@ vec3 perturbNormal(vec3 N) {
 ${f.PBR ? `
 float D_GGX(float NoH, float a) { float a2 = a * a; float d = (NoH * a2 - NoH) * NoH + 1.0; return a2 / (PI * d * d + 1e-7); }
 float V_SmithGGXCorrelated(float NoV, float NoL, float a) { float a2 = a * a; float lv = NoL * sqrt(NoV * NoV * (1.0 - a2) + a2); float ll = NoV * sqrt(NoL * NoL * (1.0 - a2) + a2); return 0.5 / max(lv + ll, 1e-5); }
-vec3 F_Schlick(vec3 f0, float u) { return f0 + (vec3(1.0) - f0) * pow(1.0 - u, 5.0); }
+vec3 F_Schlick(vec3 f0, float u) { return f0 + (vec3(1.0) - f0) * pow(1.0 - u, 5.0); }${ANISO ? `
+/* R13 異方性GGX: T=筋の方向、B=筋に直交。alphaT<alphaB なので
+   ハイライトは B 方向（筋に直交）へ伸びる。CPU anisotropicAlphas と同式。
+   IBL/プローブは bent reflection + 実効粗さの近似（PARTIAL）。 */
+vec3 g_anisoT; vec3 g_anisoB; float g_alphaT; float g_alphaB;
+float g_anisoRough; vec3 g_anisoBentN;
+vec3 anisoStableTangent(vec3 N) {
+  vec3 ax = abs(N.y) < 0.9 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0);
+  return normalize(ax - N * dot(N, ax));
+}
+void anisoSetup(vec3 N, vec3 V, float roughness, float a) {
+  vec3 T; float handed = 1.0;
+#ifdef USE_TANGENT
+  T = v_tangent.xyz - N * dot(N, v_tangent.xyz);
+  if (dot(T, T) < 1e-12) T = anisoStableTangent(N); else T = normalize(T);
+  handed = v_tangent.w < 0.0 ? -1.0 : 1.0;
+#else
+  vec3 dp1 = dFdx(v_world), dp2 = dFdy(v_world);
+  vec2 duv1 = dFdx(v_uv), duv2 = dFdy(v_uv);
+  vec3 dp2perp = cross(dp2, N), dp1perp = cross(N, dp1);
+  vec3 tRaw = dp2perp * duv1.x + dp1perp * duv2.x;
+  vec3 bRaw = dp2perp * duv1.y + dp1perp * duv2.y;
+  if (dot(tRaw, tRaw) < 1e-20) { T = anisoStableTangent(N); }
+  else { T = normalize(tRaw); handed = dot(cross(N, T), bRaw) < 0.0 ? -1.0 : 1.0; }
+#endif
+  float rot = u_anisotropy.y;
+  g_anisoT = normalize(T * cos(rot) + cross(N, T) * sin(rot));
+  g_anisoB = cross(N, g_anisoT) * handed;
+  float aspect = sqrt(1.0 - 0.9 * clamp(u_anisotropy.x, 0.0, 1.0));
+  g_alphaT = a * aspect;
+  g_alphaB = a / aspect;
+  g_anisoRough = clamp(roughness / sqrt(aspect), 0.0, 1.0);
+  vec3 anisoN = cross(g_anisoT, V);
+  float anisoNLen = length(anisoN);
+  anisoN = anisoNLen > 1e-6 ? anisoN / anisoNLen : N;
+  if (dot(anisoN, N) < 0.0) anisoN = -anisoN;
+  g_anisoBentN = normalize(mix(N, anisoN, clamp(u_anisotropy.x, 0.0, 1.0) * 0.5));
+}` : ''}
 vec3 pbrLight(vec3 N, vec3 V, vec3 L, vec3 radiance, vec3 f0, vec3 diffCol, float a) {
   vec3 H = normalize(V + L);
   float NoL = max(dot(N, L), 0.0), NoV = max(dot(N, V), 1e-4), NoH = max(dot(N, H), 0.0), VoH = max(dot(V, H), 0.0);
   vec3 F = F_Schlick(f0, VoH);
-  vec3 spec = D_GGX(NoH, a) * V_SmithGGXCorrelated(NoV, NoL, a) * F;
+${ANISO ? `  float ToH = dot(g_anisoT, H), BoH = dot(g_anisoB, H);
+  float ToV = dot(g_anisoT, V), BoV = dot(g_anisoB, V);
+  float ToL = dot(g_anisoT, L), BoL = dot(g_anisoB, L);
+  float dDen = (ToH * ToH) / (g_alphaT * g_alphaT) + (BoH * BoH) / (g_alphaB * g_alphaB) + NoH * NoH;
+  float Daniso = 1.0 / (PI * g_alphaT * g_alphaB * dDen * dDen + 1e-7);
+  float sV = sqrt(NoV * NoV + g_alphaT * g_alphaT * ToV * ToV + g_alphaB * g_alphaB * BoV * BoV);
+  float sL = sqrt(NoL * NoL + g_alphaT * g_alphaT * ToL * ToL + g_alphaB * g_alphaB * BoL * BoL);
+  vec3 spec = Daniso * (0.5 / max(NoL * sV + NoV * sL, 1e-5)) * F;` : '  vec3 spec = D_GGX(NoH, a) * V_SmithGGXCorrelated(NoV, NoL, a) * F;'}
   vec3 diff = diffCol / PI * (vec3(1.0) - F);
   vec3 base = (diff + spec) * radiance * NoL;
 ${'  if (u_clearcoat > 0.0) { float ca = max(0.04, u_clearcoatRoughness * u_clearcoatRoughness); vec3 Fc = F_Schlick(vec3(0.04), VoH); vec3 cc = D_GGX(NoH, ca) * V_SmithGGXCorrelated(NoV, NoL, ca) * Fc; base = base * (1.0 - u_clearcoat * Fc) + cc * u_clearcoat * radiance * NoL; }'}
   return base;
 }` : ''}
 ${f.IBL || f.PROBE ? `
-${f.IBL ? 'uniform sampler2D u_envMap;' : ''} uniform vec3 u_envSh[9]; uniform float u_envIntensity; uniform float u_envMipCount;
+${f.IBL ? (f.ENV_CUBE ? 'uniform samplerCube u_envCube;' : 'uniform sampler2D u_envMap;') : ''} uniform vec3 u_envSh[9]; uniform float u_envIntensity; uniform float u_envMipCount; uniform vec4 u_envParam;
 ${f.BRDFLUT ? 'uniform sampler2D u_brdfLut;' : ''}
 vec2 envUV(vec3 d) { return vec2(atan(d.z, d.x) / 6.2831853 + 0.5, 1.0 - acos(clamp(d.y, -1.0, 1.0)) / 3.1415927); }
 ${f.IBL ? `vec3 shEval(vec3 n) {
@@ -378,10 +510,14 @@ ${f.IBL ? `vec3 shEval(vec3 n) {
     + u_envSh[4] * (1.092548 * n.x * n.y) + u_envSh[5] * (1.092548 * n.y * n.z) + u_envSh[6] * (0.315392 * (3.0 * n.z * n.z - 1.0))
     + u_envSh[7] * (1.092548 * n.x * n.z) + u_envSh[8] * (0.546274 * (n.x * n.x - n.y * n.y));
 }
-vec3 envSample(vec3 d, float lod) { vec4 t = textureLod(u_envMap, envUV(d), lod); return t.rgb * (255.0 / 256.0) * exp2(t.a * 255.0 - 128.0); }` : ''}
+vec3 envSample(vec3 d, float lod) {
+  // u_envParam.x: 1=RGBE復号（equirect / rgbe8キューブ）、0=RGBA16Fそのまま
+  vec4 t = ${f.ENV_CUBE ? 'textureLod(u_envCube, d, lod)' : 'textureLod(u_envMap, envUV(d), lod)'};
+  return u_envParam.x > 0.5 ? t.rgb * (255.0 / 256.0) * exp2(t.a * 255.0 - 128.0) : t.rgb;
+}` : ''}
 ${f.PROBE ? `
-uniform sampler2D u_probeMap[2]; uniform vec3 u_probeSh[18];
-uniform vec3 u_probePos[2]; uniform vec3 u_probeHalf[2]; uniform vec4 u_probeParam[2];
+${f.PROBE_CUBE ? 'uniform samplerCube u_probeCube[2];' : 'uniform sampler2D u_probeMap[2];'} uniform vec3 u_probeSh[18];
+uniform vec3 u_probePos[2]; uniform vec3 u_probeHalf[2]; uniform vec4 u_probeParam[2]; uniform vec4 u_probeParam2[2];
 uniform int u_probeCount;
 float probeWeight(int i) {
   vec3 d = max(abs(v_world - u_probePos[i]) - u_probeHalf[i], vec3(0.0));
@@ -406,8 +542,12 @@ vec3 probeDir(int i, vec3 R) {
 }
 vec3 probeSample(int i, vec3 d, float lod) {
   // サンプラー配列の非定数索引は WebGL2/ANGLE でコンパイル失敗するため定数で分岐
-  vec4 t = i == 0 ? textureLod(u_probeMap[0], envUV(d), lod) : textureLod(u_probeMap[1], envUV(d), lod);
-  return t.rgb * (255.0 / 256.0) * exp2(t.a * 255.0 - 128.0);
+  // u_probeParam2[i].x: 1=RGBE復号、0=RGBA16Fそのまま（キューブHDR捕捉）
+  vec4 t = ${f.PROBE_CUBE
+    ? 'i == 0 ? textureLod(u_probeCube[0], d, lod) : textureLod(u_probeCube[1], d, lod)'
+    : 'i == 0 ? textureLod(u_probeMap[0], envUV(d), lod) : textureLod(u_probeMap[1], envUV(d), lod)'};
+  float dec = i == 0 ? u_probeParam2[0].x : u_probeParam2[1].x;
+  return dec > 0.5 ? t.rgb * (255.0 / 256.0) * exp2(t.a * 255.0 - 128.0) : t.rgb;
 }
 vec3 probeShEval(int i, vec3 n) {
   int b = i * 9;
@@ -424,9 +564,9 @@ ${f.BRDFLUT ? '  vec2 AB = texture(u_brdfLut, vec2(clamp(NoV, 0.0, 1.0), clamp(r
   vec2 AB = vec2(-1.04, 1.04) * a004 + r.zw;
   return f0 * AB.x + AB.y;`}
 }` : ''}` : ''}
-void main(){
+void main(){${f.UVTRANSFORM ? '\n  vec2 meUv = transformUv(v_uv);' : ''}
   vec4 base = vec4(u_color * ${f.LINEAR ? 'meSrgbToLinear(v_color)' : 'v_color'}, 1.0);
-${f.MAP ? (f.MAP_SRGB ? '  { vec4 mt = texture(u_map, v_uv); base *= vec4(meSrgbToLinear(mt.rgb), mt.a); }' : '  base *= texture(u_map, v_uv);') : ''}
+${f.MAP ? (f.MAP_SRGB ? '  { vec4 mt = texture(u_map, ' + uvE + '); base *= vec4(meSrgbToLinear(mt.rgb), mt.a); }' : '  base *= texture(u_map, ' + uvE + ');') : ''}
 ${f.FADE ? '  { float th = bayer4(gl_FragCoord.xy); if (u_fadeOut > 0.5 ? (th < u_fade) : (th >= u_fade)) discard; }' : ''}
   float alpha = u_opacity * base.a;
 ${f.ALPHATEST ? '  if (alpha < u_alphaTest) discard;' : ''}
@@ -437,17 +577,17 @@ ${f.SUNDISC ? `  { vec3 vd = normalize(v_world - u_cam); float ang = acos(clamp(
     base.rgb += u_sunTint * above * (disc * u_sunParam.z + halo * u_sunParam.y); }` : ''}
 ${f.UNLIT ? '  outColor = vec4(base.rgb + u_emissive, alpha);' : `  vec3 N = normalize(v_normal);
   if (!gl_FrontFacing) N = -N;
-${f.NORMALMAP ? '  N = perturbNormal(N);' : ''}
+${f.NORMALMAP ? '  N = perturbNormal(N' + (f.UVTRANSFORM ? ', meUv' : '') + ');' : ''}
   vec3 V = normalize(u_cam - v_world);
   // R9: SSAO は間接光だけに掛ける。直接光（下の Lo / light の直接成分）は暗くしない。
   float ssaoF = ${f.AO_INDIRECT ? 'texture(u_ssaoMap, gl_FragCoord.xy / max(u_ssaoSize, vec2(1.0))).r' : '1.0'};
 ${f.PBR ? `  float metallicF = u_metallic; float roughnessF = u_roughness; float aoF = ssaoF; vec3 emissiveF = u_emissive;
-${f.PBRMAPS ? `  roughnessF *= texture(u_roughnessMap, v_uv).g; metallicF *= texture(u_metallicMap, v_uv).b; aoF *= texture(u_aoMap, v_uv).r; emissiveF *= ${f.EMISSIVE_SRGB ? 'meSrgbToLinear(texture(u_emissiveMap, v_uv).rgb)' : 'texture(u_emissiveMap, v_uv).rgb'};` : ''}
+${f.PBRMAPS ? `  roughnessF *= texture(u_roughnessMap, ${uvE}).g; metallicF *= texture(u_metallicMap, ${uvE}).b; aoF *= texture(u_aoMap, ${uvE}).r; emissiveF *= ${f.EMISSIVE_SRGB ? 'meSrgbToLinear(texture(u_emissiveMap, ' + uvE + ').rgb)' : 'texture(u_emissiveMap, ' + uvE + ').rgb'};` : ''}
   roughnessF = clamp(roughnessF, 0.0, 1.0); metallicF = clamp(metallicF, 0.0, 1.0);
   float a = max(0.04, roughnessF * roughnessF);
   vec3 F0 = mix(vec3(0.04), base.rgb, metallicF);
   vec3 diffCol = base.rgb * (1.0 - metallicF);
-  vec3 Lo = vec3(0.0);` : ''}
+  vec3 Lo = vec3(0.0);${ANISO ? '\n  anisoSetup(N, V, roughnessF, a);' : ''}` : ''}
   vec3 giAmbient = u_ambient;
 ${f.PROBE && !f.PBR ? `  // R9: 非PBR拡散にもプローブ格子の間接光（色移り）をブレンドする。
   // SH irradiance は pi 倍の規約なので pi で割って環境光の単位へ戻す。
@@ -467,7 +607,9 @@ ${f.PBR ? '    Lo += pbrLight(N, V, L, u_dirColor[i] * sh, F0, diffCol, a);' : `
     vec3 d = u_pointPos[i] - v_world; float dist = length(d); vec3 L = d / max(dist, 1e-4);
     float w = clamp(1.0 - (dist * dist) / (u_pointColor[i].w * u_pointColor[i].w), 0.0, 1.0);
     float att = w * w; float nl = max(dot(N, L), 0.0);
-${f.LSHADOW ? `    if (u_pointShadow[i] >= 0.0 && att > 0.0) { vec3 P = v_world + N * (dist * 3.0 / u_localTile); att *= localShadow(int(u_pointShadow[i]) + cubeFace(P - u_pointPos[i]), P, 0.0006); }` : ''}
+${f.LSHADOW ? (LOCAL_PCSS
+    ? `    if (u_pointShadow[i] >= 0.0 && att > 0.0) { vec3 P = v_world + N * (dist * 3.0 / u_localTile); att *= localShadow(int(u_pointShadow[i]) + cubeFace(P - u_pointPos[i]), P, 0.0006, u_pointColor[i].w, 93.0, u_pointPcss[i]); }`
+    : `    if (u_pointShadow[i] >= 0.0 && att > 0.0) { vec3 P = v_world + N * (dist * 3.0 / u_localTile); att *= localShadow(int(u_pointShadow[i]) + cubeFace(P - u_pointPos[i]), P, 0.0006); }`) : ''}
 ${f.PBR ? '    Lo += pbrLight(N, V, L, u_pointColor[i].rgb * att, F0, diffCol, a);' : `    light += u_pointColor[i].rgb * nl * att;
     if (nl > 0.0) spec += u_pointColor[i].rgb * att * pow(max(dot(N, normalize(L + V)), 0.0), u_shininess);`}
   }
@@ -476,22 +618,24 @@ ${f.SPOT ? `  for (int i = 0; i < ${MAX_SPOT}; i++) {
     vec3 d = u_spotPos[i].xyz - v_world; float dist = length(d); vec3 L = d / max(dist, 1e-4);
     float w = clamp(1.0 - (dist * dist) / (u_spotColor[i].w * u_spotColor[i].w), 0.0, 1.0);
     float att = w * w * smoothstep(u_spotDir[i].w, u_spotParam[i].x, dot(-L, u_spotDir[i].xyz)); float nl = max(dot(N, L), 0.0);
-${f.LSHADOW ? `    if (u_spotParam[i].y >= 0.0 && att > 0.0) att *= localShadow(int(u_spotParam[i].y), v_world + N * (dist * 2.0 / u_localTile), u_spotParam[i].z);` : ''}
+${f.LSHADOW ? (LOCAL_PCSS
+    ? `    if (u_spotParam[i].y >= 0.0 && att > 0.0) att *= localShadow(int(u_spotParam[i].y), v_world + N * (dist * 2.0 / u_localTile), u_spotParam[i].z, u_spotColor[i].w, u_spotParam[i].w, u_spotPcss[i]);`
+    : `    if (u_spotParam[i].y >= 0.0 && att > 0.0) att *= localShadow(int(u_spotParam[i].y), v_world + N * (dist * 2.0 / u_localTile), u_spotParam[i].z);`) : ''}
 ${f.PBR ? '    Lo += pbrLight(N, V, L, u_spotColor[i].rgb * att, F0, diffCol, a);' : `    light += u_spotColor[i].rgb * nl * att;
     if (nl > 0.0) spec += u_spotColor[i].rgb * att * pow(max(dot(N, normalize(L + V)), 0.0), u_shininess);`}
   }` : ''}
-${f.IBL && f.PBR ? `  { float envI = u_envIntensity * u_envIntensityMat; vec3 irr = max(shEval(N), vec3(0.0)) * envI; vec3 R = reflect(-V, N); float NoV2 = max(dot(N, V), 1e-4); vec3 pre = envSample(R, roughnessF * (u_envMipCount - 1.0)) * envI; vec3 preCc = u_clearcoat > 0.0 ? envSample(R, u_clearcoatRoughness * (u_envMipCount - 1.0)) * envI : vec3(0.0);
-${f.PROBE ? `    for (int pi = 0; pi < 2; pi++) { if (pi >= u_probeCount) break; float pw = probeWeight(pi); if (pw <= 0.001) continue; float pI = u_probeParam[pi].x * u_envIntensityMat; vec3 pDir = probeDir(pi, R); irr = mix(irr, max(probeShEval(pi, N), vec3(0.0)) * pI, pw); pre = mix(pre, probeSample(pi, pDir, roughnessF * (u_probeParam[pi].y - 1.0)) * pI, pw); if (u_clearcoat > 0.0) preCc = mix(preCc, probeSample(pi, pDir, u_clearcoatRoughness * (u_probeParam[pi].y - 1.0)) * pI, pw); }
-` : ''}    Lo += diffCol / PI * irr * aoF; vec3 iblSpec = pre * envBRDF(F0, roughnessF, NoV2); if (u_clearcoat > 0.0) { vec3 ccF = envBRDF(vec3(0.04), u_clearcoatRoughness, NoV2); iblSpec = iblSpec * (1.0 - u_clearcoat * ccF) + preCc * ccF * u_clearcoat; } Lo += iblSpec * aoF; }` : ''}
-${f.PBR ? (f.IBL ? '  outColor = vec4(Lo + base.rgb * u_ambient * (1.0 - metallicF) * aoF + emissiveF, alpha);' : `  { vec3 R = reflect(-V, N);
+${f.IBL && f.PBR ? `  { float envI = u_envIntensity * u_envIntensityMat; vec3 irr = max(shEval(N), vec3(0.0)) * envI; vec3 R = reflect(-V, ${ANISO ? 'g_anisoBentN' : 'N'}); float NoV2 = max(dot(N, V), 1e-4); vec3 pre = envSample(R, ${roughE} * (u_envMipCount - 1.0)) * envI; vec3 preCc = u_clearcoat > 0.0 ? envSample(R, u_clearcoatRoughness * (u_envMipCount - 1.0)) * envI : vec3(0.0);
+${f.PROBE ? `    for (int pi = 0; pi < 2; pi++) { if (pi >= u_probeCount) break; float pw = probeWeight(pi); if (pw <= 0.001) continue; float pI = u_probeParam[pi].x * u_envIntensityMat; vec3 pDir = probeDir(pi, R); irr = mix(irr, max(probeShEval(pi, N), vec3(0.0)) * pI, pw); pre = mix(pre, probeSample(pi, pDir, ${roughE} * (u_probeParam[pi].y - 1.0)) * pI, pw); if (u_clearcoat > 0.0) preCc = mix(preCc, probeSample(pi, pDir, u_clearcoatRoughness * (u_probeParam[pi].y - 1.0)) * pI, pw); }
+` : ''}    Lo += diffCol / PI * irr * aoF; vec3 iblSpec = pre * envBRDF(F0, ${roughE}, NoV2); if (u_clearcoat > 0.0) { vec3 ccF = envBRDF(vec3(0.04), u_clearcoatRoughness, NoV2); iblSpec = iblSpec * (1.0 - u_clearcoat * ccF) + preCc * ccF * u_clearcoat; } Lo += iblSpec * aoF; }` : ''}
+${f.PBR ? (f.IBL ? '  outColor = vec4(Lo + base.rgb * u_ambient * (1.0 - metallicF) * aoF + emissiveF, alpha);' : `  { vec3 R = reflect(-V, ${ANISO ? 'g_anisoBentN' : 'N'});
     vec3 sunD = u_numDir > 0 ? normalize(u_dirDir[0]) : normalize(vec3(0.4, 0.8, 0.3));
     vec3 sunC = u_numDir > 0 ? u_dirColor[0] : vec3(0.0);
     float horizon = clamp(R.y * 0.5 + 0.5, 0.0, 1.0);
     vec3 skyEnv = mix(u_ambient * 0.55, u_ambient * 1.9 + sunC * 0.35, pow(horizon, 1.6));
     skyEnv += sunC * pow(max(dot(R, sunD), 0.0), 24.0) * 0.9;
-    skyEnv = mix(skyEnv, u_ambient * 1.1, clamp(roughnessF, 0.0, 1.0) * 0.75);
+    skyEnv = mix(skyEnv, u_ambient * 1.1, clamp(${roughE}, 0.0, 1.0) * 0.75);
     float envF = pow(1.0 - max(dot(N, V), 0.0), 5.0);
-    vec3 envCol = skyEnv * (F0 + (vec3(1.0) - F0) * envF) * (0.35 + 0.65 * metallicF + 0.25 * (1.0 - roughnessF)) * u_envIntensityMat * aoF;
+    vec3 envCol = skyEnv * (F0 + (vec3(1.0) - F0) * envF) * (0.35 + 0.65 * metallicF + 0.25 * (1.0 - ${roughE})) * u_envIntensityMat * aoF;
     outColor = vec4(Lo + envCol + base.rgb * u_ambient * (1.0 - metallicF * 0.7) * aoF + emissiveF, alpha); }`) : '  outColor = vec4(base.rgb * light + spec * u_specular + u_emissive, alpha);'}`}
 ${f.SURFACE ? `  {
     vec3 Vv = normalize(u_cam - v_world);
@@ -627,16 +771,62 @@ ${f.SURFACE ? `  {
         float clarityMix = clamp(u_surfD.y * (1.0 - depthT * 0.55), 0.0, 1.0);
         refr = mix(body, bottomCol, clarityMix * clamp(u_surfA.y + 0.25, 0.0, 1.0));
         refr = mix(refr, body, depthT * 0.45);
-        // コースティクス代替: 稜線ノイズ3層の干渉。浅い水底だけ、太陽の
-        // 強さと吸収で弱める（本物の光輸送ではない。EXPERIMENTAL）。
-        vec2 caP = v_world.xz + slope * 1.4; /* 波の傾きで網目を歪める */
-        float ca1 = 1.0 - abs(surfNoise(caP * 1.35 + flowDir * t * 0.22) * 2.0 - 1.0);
-        float ca2 = 1.0 - abs(surfNoise(rotA * caP * 1.9 - flowPerp * t * 0.18) * 2.0 - 1.0);
-        float ca3 = 1.0 - abs(surfNoise(rotB * caP * 3.1 + flowPerp * t * 0.31) * 2.0 - 1.0);
-        float caustic = pow(ca1 * ca2, 3.5) * 0.9 + pow(ca2 * ca3, 5.0) * 0.55;
+        // コースティクス。mode: 0=off / 1=pattern（従来の代替模様、既定）/
+        // 2=physical（細波の高さ場で屈折→水底平面投影のヤコビアン密度。
+        // src/water.js causticsJacobian と同式。平均1で明暗が再配分される）。
         float caDepth = hasBottom > 0.5 ? exp(-waterDepth * 0.55) : (1.0 - depthT);
         float caSun = clamp(sunDir.y * 1.6, 0.0, 1.0); /* 太陽が低いと弱まる */
-        refr += surfCol(vec3(0.80, 0.95, 1.0)) * caustic * u_surfC.y * caDepth * caSun * transmit.g * 0.6;
+        if (u_surfG.x > 1.5) {
+          /* 高さ・勾配・ヘッセ行列（距離フェードなし。水底の模様なので
+             視点距離で消さない）。slope の 1.35 倍は法線と同じ。 */
+          float caH = 0.0; vec2 caSlope = vec2(0.0); vec3 caHess = vec3(0.0);
+          for (int i = 0; i < 12; i++) {
+            if (float(i) >= u_surfG.y) break;
+            vec4 dw = u_waterDetail[i];
+            float ph = dw.z * dot(dw.xy, v_world.xz) - u_waterDetailParam[i].x * t + u_waterDetailParam[i].y;
+            caH += (dw.w / dw.z) * sin(ph);
+            caSlope += dw.xy * (dw.w * cos(ph));
+            float q = -dw.w * dw.z * sin(ph);
+            caHess += vec3(dw.x * dw.x, dw.x * dw.y, dw.y * dw.y) * q;
+          }
+          caH *= 1.35; caSlope *= 1.35; caHess *= 1.35;
+          float eta = 1.0 / max(u_surfG.z, 1.0);
+          vec3 caI = -sunDir;
+          vec3 caR0 = refract(caI, normalize(vec3(-caSlope.x, 1.0, -caSlope.y)), eta);
+          float caDensity = 1.0;
+          if (caR0.y < -1e-6 && sunDir.y > 0.0) {
+            vec2 g0 = caR0.xz / -caR0.y;
+            float eps = 0.001;
+            vec2 slX = caSlope + vec2(caHess.x, caHess.y) * eps;
+            vec2 slZ = caSlope + vec2(caHess.y, caHess.z) * eps;
+            vec3 caRx = refract(caI, normalize(vec3(-slX.x, 1.0, -slX.y)), eta);
+            vec3 caRz = refract(caI, normalize(vec3(-slZ.x, 1.0, -slZ.y)), eta);
+            if (caRx.y < -1e-6 && caRz.y < -1e-6) {
+              float dEff = max(waterDepth, 0.0) + caH;
+              vec2 dgx = (caRx.xz / -caRx.y - g0) / eps;
+              vec2 dgz = (caRz.xz / -caRz.y - g0) / eps;
+              float j00 = 1.0 + caSlope.x * g0.x + dEff * dgx.x;
+              float j10 = caSlope.x * g0.y + dEff * dgx.y;
+              float j01 = caSlope.y * g0.x + dEff * dgz.x;
+              float j11 = 1.0 + caSlope.y * g0.y + dEff * dgz.y;
+              float det = j00 * j11 - j01 * j10;
+              caDensity = min(1.0 / max(abs(det), 1e-6), 4.0); /* 焦点クランプ */
+            }
+          }
+          /* 透過フレネル分だけ水へ入る。密度-1 の再配分なので暗い筋も出る */
+          float caTransmit = 1.0 - surfFresnel(clamp(sunDir.y, 0.0, 1.0), 0.0201);
+          refr += surfCol(vec3(0.80, 0.95, 1.0)) * (caDensity - 1.0) * u_surfC.y
+            * caDepth * caSun * transmit.g * caTransmit * 0.6;
+          refr = max(refr, vec3(0.0));
+        } else if (u_surfG.x > 0.5) {
+          // 代替模様: 稜線ノイズ3層の干渉（従来どおり）。
+          vec2 caP = v_world.xz + slope * 1.4; /* 波の傾きで網目を歪める */
+          float ca1 = 1.0 - abs(surfNoise(caP * 1.35 + flowDir * t * 0.22) * 2.0 - 1.0);
+          float ca2 = 1.0 - abs(surfNoise(rotA * caP * 1.9 - flowPerp * t * 0.18) * 2.0 - 1.0);
+          float ca3 = 1.0 - abs(surfNoise(rotB * caP * 3.1 + flowPerp * t * 0.31) * 2.0 - 1.0);
+          float caustic = pow(ca1 * ca2, 3.5) * 0.9 + pow(ca2 * ca3, 5.0) * 0.55;
+          refr += surfCol(vec3(0.80, 0.95, 1.0)) * caustic * u_surfC.y * caDepth * caSun * transmit.g * 0.6;
+        }
       }
       // 太陽を背に見る波の透け＋浅瀬・波頭の散乱（近似。scatterStrength=0で従来寄り）。
       float backlit = pow(max(dot(normalize(v_world - u_cam), sunDir), 0.0), 3.0);
@@ -770,7 +960,7 @@ ${f.PROBE ? `      for (int pi = 0; pi < 2; pi++) { if (pi >= u_probeCount) brea
   }` : ''}
 ${f.FOG ? '  { float dist=length(v_world-u_cam); float linearFog=clamp((u_fogRange.y-dist)/max(0.001,u_fogRange.y-u_fogRange.x),0.0,1.0); float avgHeight=(v_world.y+u_cam.y)*0.5; float heightDensity=u_fogDensity*exp(clamp(-u_fogHeightFalloff*(avgHeight-u_fogBaseHeight),-20.0,20.0)); float expFog=exp(-heightDensity*dist); float fog=min(linearFog,expFog); outColor.rgb=mix(u_fogColor,outColor.rgb,fog); }' : ''}
 ${f.SSR_GBUFFER ? `  { vec3 gn = normalize(v_normal); if (!gl_FrontFacing) gn = -gn;
-    float gr = u_ssrParams.y;${f.PBRMAPS ? ' gr *= texture(u_roughnessMap, v_uv).g;' : ''}
+    float gr = u_ssrParams.y;${f.PBRMAPS ? ' gr *= texture(u_roughnessMap, ' + uvE + ').g;' : ''}
     outGBuffer = vec4(octEncode(gn), clamp(gr, 0.0, 1.0), clamp(u_ssrParams.x, 0.0, 1.0)); }` : ''}
 }`;
 }

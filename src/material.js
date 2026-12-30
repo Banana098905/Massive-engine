@@ -1,4 +1,6 @@
 import { uid, parseColor } from './util.js';
+import { normalizeAnisotropySettings } from './anisotropy.js';
+import { normalizeWindSettings } from './vegetation.js';
 
 /**
  * 金属プリセット。color は PBR シェーダで F0（正面反射率）として使われる。
@@ -63,7 +65,34 @@ export class Material {
      * 磨いた床など、実景を映したい面に付ける（applyWetness でも上がる）。
      */
     this.ssr = num01(o.ssr, 0);
+    /**
+     * R13: 異方性反射（ブラッシュドメタル、PBR時のみ）と UV 変換。
+     * anisotropy 0..1（既定0=等方で従来と完全同一）、
+     * anisotropyRotation は筋の向きを法線周りに回す角度（ラジアン）。
+     * 筋は接線方向、ハイライトは筋に直交する方向へ伸びる。
+     * mapRepeat / mapOffset / mapRotation は全マップ共通の UV 変換
+     * uv' = mapOffset + R(mapRotation) * (mapRepeat * uv)（既定は恒等）。
+     * 正規化・制限は src/anisotropy.js を参照（IBLは近似でPARTIAL）。
+     */
+    const aniso = normalizeAnisotropySettings(o);
+    this.anisotropy = aniso.anisotropy;
+    this.anisotropyRotation = aniso.anisotropyRotation;
+    this.mapRepeat = aniso.mapRepeat;
+    this.mapOffset = aniso.mapOffset;
+    this.mapRotation = aniso.mapRotation;
     this.normalScale = typeof o.normalScale === 'number' && Number.isFinite(o.normalScale) ? o.normalScale : 1;
+    /**
+     * 植物の風揺れ（2026-12-30）。windStrength 既定0=OFFで従来と完全同一。
+     * >0 で頂点シェーダが幹を根元固定で曲げ、葉（uv.x=葉ウェイト）を
+     * 位相差で揺らす。式と制限は src/vegetation.js を参照。
+     */
+    const wind = normalizeWindSettings(o);
+    this.windStrength = wind.windStrength;
+    this.windDirection = wind.windDirection;
+    this.windGust = wind.windGust;
+    this.windFrequency = wind.windFrequency;
+    this.windHeight = wind.windHeight;
+    this.windLeafFlutter = wind.windLeafFlutter;
     this.doubleSided = !!o.doubleSided;
     this.depthTest = o.depthTest !== false;
     this.depthWrite = o.depthWrite === undefined ? !this.transparent : !!o.depthWrite;
@@ -97,7 +126,7 @@ export class Material {
       metalPreset: name,
     });
   }
-  clone() { const m = new Material(this); m.color = this.color.slice(); m.emissive = this.emissive.slice(); return m; }
+  clone() { const m = new Material(this); m.color = this.color.slice(); m.emissive = this.emissive.slice(); m.mapRepeat = m.mapRepeat.slice(); m.mapOffset = m.mapOffset.slice(); m.windDirection = m.windDirection.slice(); return m; }
   /** 濡れた表面の近似: 色を暗くし粗さを下げ、環境反射を上げる（元の値は wetness=0 で戻せるよう保持しない単純版）。 */
   applyWetness(wetness = 0.7) {
     const w = Math.max(0, Math.min(1, wetness));

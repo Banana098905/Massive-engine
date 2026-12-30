@@ -6,6 +6,7 @@ import { SkySystem } from './environment.js';
 import { clamp, parseColor } from './util.js';
 import {
   normalizePhysicalAtmosphereSettings, buildTransmittanceLut,
+  buildMultiScatterLut, multiScatterClosureFactor,
   skyRadiance, atmosphereLighting, moonDirection, moonIllumination,
 } from './atmosphere.js';
 
@@ -145,6 +146,7 @@ export class AtmosphereSky extends SkySystem {
     // R10: 物理大気（既定OFF。opts.physical で有効化。近似パレットは残る）
     this.physical = normalizePhysicalAtmosphereSettings(opts && opts.physical);
     this._physicalLut = null;
+    this._physicalMsLut = null;
     this._syncPhysicalSky();
     this._applyAtmosphere();
   }
@@ -187,6 +189,14 @@ export class AtmosphereSky extends SkySystem {
     if (!this._physicalLut || this._physicalLut.key !== key) {
       this._physicalLut = buildTransmittanceLut(ph);
     }
+    // 二重散乱 LUT（multiScatter=0 / order=1 では作らない=単一散乱のみ）
+    const msOn = ph.multiScatter > 0 && ph.multiScatterOrder >= 2;
+    if (msOn) {
+      const msKey = [ph.turbidity, ph.rayleighScale, ph.mieG, ph.groundAlbedo.join(',')].join('/');
+      if (!this._physicalMsLut || this._physicalMsLut.key !== msKey) {
+        this._physicalMsLut = buildMultiScatterLut(ph, 32, 16, { transmittanceLut: this._physicalLut });
+      }
+    } else this._physicalMsLut = null;
     const moon = moonDirection(this.sunDirection, ph.moonPhase);
     const sl = Math.hypot(...this.sunDirection) || 1; // setTime 経由は未正規化
     this.mesh.material.physicalSky = {
@@ -200,14 +210,20 @@ export class AtmosphereSky extends SkySystem {
       sunIntensity: ph.sunIntensity,
       moonIntensity: ph.moonIntensity * moonIllumination(ph.moonPhase),
       multiScatter: ph.multiScatter,
+      multiScatterOrder: ph.multiScatterOrder,
+      msClosure: multiScatterClosureFactor(this._physicalMsLut, ph.multiScatterOrder),
       exposure: ph.exposure,
       groundAlbedo: ph.groundAlbedo.slice(),
       lut: this._physicalLut,
+      msLut: this._physicalMsLut,
     };
   }
 
   /** 物理大気が有効なら透過率LUT（無効なら null）。 */
   transmittanceLut() { return this.physical && this.physical.enabled ? this._physicalLut : null; }
+
+  /** 二重散乱 LUT（無効・単一散乱のみのときは null）。 */
+  multiScatterLut() { return this.physical && this.physical.enabled ? this._physicalMsLut : null; }
 
   /** 物理計算での代表色 { top, horizon, sunSide, antiSun }（表示用に0..1へ丸め）。 */
   physicalColors() {
@@ -218,16 +234,16 @@ export class AtmosphereSky extends SkySystem {
     const c01 = c => c.map(v => clamp01(v));
     const horiz = d => { const l = Math.hypot(d[0], d[2]) || 1; return [d[0] / l, 0.02, d[2] / l]; };
     return {
-      top: c01(skyRadiance([0, 1, 0], sun, ph, lut, moon)),
-      horizon: c01(skyRadiance(horiz(sun), sun, ph, lut, moon)),
-      sunSide: c01(skyRadiance(horiz(sun), sun, ph, lut, moon)),
-      antiSun: c01(skyRadiance(horiz([-sun[0], 0, -sun[2]]), sun, ph, lut, moon)),
+      top: c01(skyRadiance([0, 1, 0], sun, ph, lut, moon, this._physicalMsLut)),
+      horizon: c01(skyRadiance(horiz(sun), sun, ph, lut, moon, this._physicalMsLut)),
+      sunSide: c01(skyRadiance(horiz(sun), sun, ph, lut, moon, this._physicalMsLut)),
+      antiSun: c01(skyRadiance(horiz([-sun[0], 0, -sun[2]]), sun, ph, lut, moon, this._physicalMsLut)),
     };
   }
 
   /** 物理計算の照明値（atmosphereLighting）。太陽・環境光・霧色の連動用。 */
   physicalLighting() {
-    return atmosphereLighting(this.sunDirection, this.physical, this._physicalLut);
+    return atmosphereLighting(this.sunDirection, this.physical, this._physicalLut, this._physicalMsLut);
   }
 
   setSunDirection(x, y, z) {

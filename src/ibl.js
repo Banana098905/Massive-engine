@@ -8,8 +8,13 @@
  *
  * 2026-12-29: GGX 事前フィルタ（重要度サンプリング、CPU）と split-sum BRDF LUT を追加。
  * EnvironmentMap({prefilter:true}) / EnvironmentMap.analytic() で有効。既定は従来の
- * mip 近似のまま（互換維持）。キューブマップではなく equirect ミップチェーンへの
- * 事前フィルタであり、極付近の歪みは残る（PARTIAL）。実 GPU の見た目は未確認。
+ * mip 近似のまま（互換維持）。
+ *
+ * 2026-12-30: キューブマップ直接サンプルを追加（{cubeMap:true}、既定OFF）。
+ * 6面へ GGX 事前フィルタしたミップを焼き、シェーダは samplerCube で方向を
+ * そのまま引くため equirect の極の歪みが無い。格納は RGBE8 か RGBA16F
+ * （cubeFormat）。equirect テクスチャと SH は互換・拡散用に残す。
+ * 実 GPU の見た目は未確認（NOT VERIFIED）。
  */
 import { Texture } from './texture.js';
 import { parseColor } from './util.js';
@@ -66,7 +71,8 @@ export class EnvironmentMap {
    * @param {{width:number,height:number,data?:Float32Array,rgbe?:Uint8Array}} hdr parseHDR の戻り値（または同等のデータ）
    * @param {{intensity?:number,name?:string}} [options]
    */
-  constructor(hdr, { intensity = 1, name = '', prefilter = false, prefilterSamples = 128, prefilterLevels = 0 } = {}) {
+  constructor(hdr, { intensity = 1, name = '', prefilter = false, prefilterSamples = 128, prefilterLevels = 0,
+    cubeMap = false, cubeResolution = 0, cubeFaces = null, cubeFormat = 'rgbe8', cubeLevels = 0, captureFaces = null } = {}) {
     if (!hdr || !(hdr.width > 0) || !(hdr.height > 0)) throw new TypeError('EnvironmentMap: {width,height,data} が必要です。');
     const w = this.width = hdr.width | 0, h = this.height = hdr.height | 0;
     if (!hdr.data && !hdr.rgbe) throw new TypeError('EnvironmentMap: data（Float32Array RGB）または rgbe が必要です。');
@@ -80,6 +86,10 @@ export class EnvironmentMap {
     }
     this.mipCount = Math.floor(Math.log2(Math.max(w, h))) + 1;
     this.sh = this._project(hdr.data);
+    // 動的GIの時間ブレンド用に元データを保持する（参照のみ。書き換えない約束）
+    this.data = hdr.data || null;
+    this.captureFaces = captureFaces || null; // プローブ捕捉のカメラ6面（Float32 RGBA、上原点）
+    this.cubeMap = false; this.cubeResolution = 0; this.cubeMipCount = 0; this.cubeFormat = null;
     // GGX 事前フィルタ（任意）。data が無い（rgbe のみ）場合は復号してから焼く。
     this.prefiltered = false; this.brdfLut = null; this.prefilterMs = 0;
     let mipLevels = null;
@@ -93,7 +103,32 @@ export class EnvironmentMap {
       this.brdfLut = getSharedBrdfLutTexture();
       this.prefilterMs = Date.now() - t0;
     }
-    this.texture = new Texture({ data: this.rgbe, width: w, height: h }, { name: name || 'environment', minFilter: 'mipmap', magFilter: 'linear', wrapS: 'repeat', wrapT: 'clamp', flipY: false, mipLevels });
+    // キューブマップ（任意・既定OFF）。cubeFaces（カメラ6面）があれば
+    // equirect を経由せず直接変換し、無ければ equirect データから焼く。
+    // GGX 事前フィルタのミップ + 既存 BRDF LUT と接続する。
+    let cubeMipLevels = null;
+    if (cubeMap) {
+      const t0 = Date.now();
+      const res = Math.max(8, Math.min(512, Math.round(cubeResolution) || (cubeFaces ? Math.round(Math.sqrt(cubeFaces[0].length / 4)) : Math.max(16, h >> 1))));
+      const format = cubeFormat === 'rgba16f' ? 'rgba16f' : 'rgbe8';
+      let faces;
+      if (cubeFaces) {
+        const srcRes = Math.round(Math.sqrt(cubeFaces[0].length / 4));
+        faces = cameraFacesToCubeFaces(cubeFaces, srcRes, res);
+      } else {
+        const src = hdr.data || (() => { const d = new Float32Array(w * h * 3); for (let i = 0; i < w * h; i++) { const c = decodeRGBE(this.rgbe[i*4], this.rgbe[i*4+1], this.rgbe[i*4+2], this.rgbe[i*4+3]); d[i*3]=c[0]; d[i*3+1]=c[1]; d[i*3+2]=c[2]; } return d; })();
+        faces = equirectToCubeFaces(src, w, h, res);
+      }
+      const baked = prefilterCubeEnvironmentGGX(faces, res, { levels: cubeLevels, samples: prefilterSamples, format });
+      cubeMipLevels = baked.levels;
+      this.cubeMap = true; this.cubeResolution = res;
+      this.cubeMipCount = baked.mipCount; this.cubeFormat = format;
+      this.cubeFaces = faces; // Float32 RGBA 6面（GLキューブ配置。検査・ブレンド用）
+      this.prefiltered = true;
+      if (!this.brdfLut) this.brdfLut = getSharedBrdfLutTexture();
+      this.prefilterMs += Date.now() - t0;
+    }
+    this.texture = new Texture({ data: this.rgbe, width: w, height: h }, { name: name || 'environment', minFilter: 'mipmap', magFilter: 'linear', wrapS: 'repeat', wrapT: 'clamp', flipY: false, mipLevels, cubeMipLevels, cubeFormat: this.cubeFormat || 'rgbe8' });
   }
   _project(data) {
     const w = this.width, h = this.height, proj = new Float32Array(27), b = new Float64Array(9);
@@ -114,6 +149,8 @@ export class EnvironmentMap {
   }
   /** roughness（0..1）に対応する mip レベル。 */
   lodForRoughness(roughness) { return Math.max(0, Math.min(this.mipCount - 1, roughness * (this.mipCount - 1))); }
+  /** キューブ側の roughness→mip（cubeMap でない場合は equirect 側と同じ）。 */
+  cubeLodForRoughness(roughness) { return cubeLodForRoughness(roughness, this.cubeMap ? this.cubeMipCount : this.mipCount); }
   /**
    * 空・地面・地平線・太陽を焼いた解析環境マップを作る（本格 IBL の代替）。
    * scene.environment に直接入れても、scene.environmentAuto 経由で
@@ -121,7 +158,7 @@ export class EnvironmentMap {
    */
   static analytic(options = {}) {
     const { width, height, data, options: o } = analyticEnvironmentData(options);
-    const env = new EnvironmentMap({ width, height, data }, { intensity: o.intensity, name: 'analytic-env', prefilter: options.prefilter !== false, prefilterSamples: options.prefilterSamples || 48, prefilterLevels: options.prefilterLevels || 7 });
+    const env = new EnvironmentMap({ width, height, data }, { intensity: o.intensity, name: 'analytic-env', prefilter: options.prefilter !== false, prefilterSamples: options.prefilterSamples || 48, prefilterLevels: options.prefilterLevels || 7, cubeMap: !!options.cubeMap, cubeResolution: options.cubeResolution || 128, cubeFormat: options.cubeFormat || 'rgbe8', cubeLevels: options.cubeLevels || 0 });
     env.analyticOptions = o;
     return env;
   }
@@ -503,4 +540,294 @@ export function getSharedBrdfLutTexture() {
   _sharedBrdfLut = new Texture({ data: rgba, width: size, height: size },
     { name: 'brdf-lut', minFilter: 'linear', magFilter: 'linear', wrapS: 'clamp', wrapT: 'clamp', flipY: false });
   return _sharedBrdfLut;
+}
+
+/* ============================================================
+ * キューブマップ IBL（2026-12-30 追加、既定OFF）
+ *
+ * 原理: equirect は極付近でテクセル密度が偏り、上下方向の映り込みが
+ * 歪む。キューブマップは方向ベクトルをそのまま6面へ写すため歪みが
+ * 小さく、ハードウェアが面の継ぎ目も補間する（seamless cube filtering
+ * は WebGL2 コア）。ここでは OpenGL のキューブマップ規約
+ * （面順 +X,-X,+Y,-Y,+Z,-Z、sc/tc 表）で面データを保持し、
+ * シェーダは textureLod(samplerCube, dir, lod) で直接引く。
+ *
+ * 面データの配置: 各面 Float32Array RGBA、行 = v（0 が t=0 側）。
+ * アップロード時は flipY なしでそのまま渡す（renderer 側）。
+ *
+ * 制限（PARTIAL）:
+ * - CPU 焼き込み。大きい解像度では時間がかかる（prefilterMs）。
+ * - 事前フィルタのソースサンプルは面内クランプで、面の端をまたぐ
+ *   広いローブは近似（継ぎ目でわずかに痩せる可能性）。
+ * - 拡散は従来どおり SH。キューブ化するのはスペキュラ側だけ。
+ * - WebGPU 側は未対応。
+ * ============================================================ */
+
+export const CUBE_FACE_NAMES = Object.freeze(['+X', '-X', '+Y', '-Y', '+Z', '-Z']);
+export const CUBE_ENV_FORMATS = Object.freeze(['rgbe8', 'rgba16f']);
+
+/**
+ * 方向 dir → キューブ面と UV（OpenGL 規約）。純粋関数。
+ * 戻り値 {face:0..5, u:0..1, v:0..1}。面順は CUBE_FACE_NAMES。
+ */
+export function directionToCubeFaceUV(dir) {
+  const x = dir[0], y = dir[1], z = dir[2];
+  const ax = Math.abs(x), ay = Math.abs(y), az = Math.abs(z);
+  let face, sc, tc, ma;
+  if (ax >= ay && ax >= az) {
+    ma = ax;
+    if (x >= 0) { face = 0; sc = -z; tc = -y; } else { face = 1; sc = z; tc = -y; }
+  } else if (ay >= az) {
+    ma = ay;
+    if (y >= 0) { face = 2; sc = x; tc = z; } else { face = 3; sc = x; tc = -z; }
+  } else {
+    ma = az;
+    if (z >= 0) { face = 4; sc = x; tc = -y; } else { face = 5; sc = -x; tc = -y; }
+  }
+  const inv = ma > 1e-12 ? 1 / ma : 0;
+  return { face, u: 0.5 * (sc * inv + 1), v: 0.5 * (tc * inv + 1) };
+}
+
+/** キューブ面と UV → 方向（単位ベクトル）。directionToCubeFaceUV の逆。 */
+export function cubeFaceUVToDirection(face, u, v) {
+  const sc = 2 * u - 1, tc = 2 * v - 1;
+  let d;
+  switch (face) {
+    case 0: d = [1, -tc, -sc]; break;
+    case 1: d = [-1, -tc, sc]; break;
+    case 2: d = [sc, 1, tc]; break;
+    case 3: d = [sc, -1, -tc]; break;
+    case 4: d = [sc, -tc, 1]; break;
+    default: d = [-sc, -tc, -1]; break;
+  }
+  const l = Math.hypot(d[0], d[1], d[2]) || 1;
+  return [d[0] / l, d[1] / l, d[2] / l];
+}
+
+/** roughness（0..1）→ キューブ事前フィルタの mip レベル。シェーダと同式。 */
+export function cubeLodForRoughness(roughness, mipCount) {
+  const m = Math.max(1, mipCount | 0);
+  const r = typeof roughness === 'number' && Number.isFinite(roughness) ? Math.max(0, Math.min(1, roughness)) : 0;
+  return r * (m - 1);
+}
+
+/** IEEE 754 half float（Uint16）→ JS number。 */
+export function halfToFloat(h) {
+  const sign = (h >> 15) & 1, exp = (h >> 10) & 0x1f, frac = h & 0x3ff;
+  if (exp === 0) return (sign ? -1 : 1) * (frac / 1024) * Math.pow(2, -14);
+  if (exp === 31) return frac ? NaN : (sign ? -Infinity : Infinity);
+  return (sign ? -1 : 1) * (1 + frac / 1024) * Math.pow(2, exp - 15);
+}
+
+const _f32view = new DataView(new ArrayBuffer(4));
+/** JS number → IEEE 754 half float（Uint16、最近接丸め・非正規化対応）。 */
+export function floatToHalf(v) {
+  if (Number.isNaN(v)) return 0x7e00;
+  if (v === Infinity) return 0x7c00;
+  if (v === -Infinity) return 0xfc00;
+  _f32view.setFloat32(0, v);
+  const bits = _f32view.getUint32(0);
+  const sign = (bits >> 16) & 0x8000;
+  let exp = ((bits >> 23) & 0xff) - 112; // 127-15
+  let frac = bits & 0x7fffff;
+  if (exp >= 31) return sign | 0x7c00; // overflow → Inf
+  if (exp <= 0) {
+    if (exp < -10) return sign; // underflow → 0
+    frac |= 0x800000;
+    const shift = 14 - exp;
+    let half = frac >> shift;
+    const rest = frac & ((1 << shift) - 1);
+    const halfway = 1 << (shift - 1);
+    if (rest > halfway || (rest === halfway && (half & 1))) half++;
+    return sign | half;
+  }
+  // 通常数: 仮数を丸める
+  let half = sign | (exp << 10) | (frac >> 13);
+  const rest = frac & 0x1fff;
+  if (rest > 0x1000 || (rest === 0x1000 && (half & 1))) half++;
+  return half & 0xffff;
+}
+
+/** Float32 RGBA 面を格納形式へ符号化する（rgbe8: Uint8Array / rgba16f: Uint16Array）。 */
+export function encodeCubeFace(faceFloat, format = 'rgbe8') {
+  const n = faceFloat.length / 4;
+  if (format === 'rgba16f') {
+    const out = new Uint16Array(n * 4);
+    for (let i = 0; i < n * 4; i++) out[i] = floatToHalf(Math.max(0, faceFloat[i]));
+    return out;
+  }
+  const out = new Uint8Array(n * 4);
+  for (let i = 0; i < n; i++) encodeRGBE(faceFloat[i * 4], faceFloat[i * 4 + 1], faceFloat[i * 4 + 2], out.subarray(i * 4, i * 4 + 4));
+  return out;
+}
+
+function sampleFaceBilinear(img, res, px, py, scale, out) {
+  const x0 = Math.floor(px), y0 = Math.floor(py), fx = px - x0, fy = py - y0;
+  const xi = Math.max(0, Math.min(res - 1, x0)), xj = Math.max(0, Math.min(res - 1, x0 + 1));
+  const yi = Math.max(0, Math.min(res - 1, y0)), yj = Math.max(0, Math.min(res - 1, y0 + 1));
+  const w00 = (1 - fx) * (1 - fy), w10 = fx * (1 - fy), w01 = (1 - fx) * fy, w11 = fx * fy;
+  const o00 = (yi * res + xi) * 4, o10 = (yi * res + xj) * 4, o01 = (yj * res + xi) * 4, o11 = (yj * res + xj) * 4;
+  out[0] = (img[o00] * w00 + img[o10] * w10 + img[o01] * w01 + img[o11] * w11) * scale;
+  out[1] = (img[o00 + 1] * w00 + img[o10 + 1] * w10 + img[o01 + 1] * w01 + img[o11 + 1] * w11) * scale;
+  out[2] = (img[o00 + 2] * w00 + img[o10 + 2] * w10 + img[o01 + 2] * w01 + img[o11 + 2] * w11) * scale;
+  return out;
+}
+
+/**
+ * GL配置のキューブ6面（Float32 RGBA）を方向 dir で双線形サンプルする。
+ * 面の端はクランプ（継ぎ目の近似。PARTIAL）。
+ */
+export function sampleCubeFaces(faces, resolution, dir, out = [0, 0, 0]) {
+  // 事前フィルタで大量に呼ぶため、directionToCubeFaceUV のオブジェクトを
+  // 作らずに同じ計算を展開する
+  const x = dir[0], y = dir[1], z = dir[2];
+  const ax = Math.abs(x), ay = Math.abs(y), az = Math.abs(z);
+  let face, sc, tc, ma;
+  if (ax >= ay && ax >= az) { ma = ax; if (x >= 0) { face = 0; sc = -z; tc = -y; } else { face = 1; sc = z; tc = -y; } }
+  else if (ay >= az) { ma = ay; if (y >= 0) { face = 2; sc = x; tc = z; } else { face = 3; sc = x; tc = -z; } }
+  else { ma = az; if (z >= 0) { face = 4; sc = x; tc = -y; } else { face = 5; sc = -x; tc = -y; } }
+  const inv = ma > 1e-12 ? 0.5 / ma : 0;
+  const u = sc * inv + 0.5, v = tc * inv + 0.5;
+  return sampleFaceBilinear(faces[face], resolution, u * resolution - 0.5, v * resolution - 0.5, 1, out);
+}
+
+// カメラ捕捉面の基底（forward/right/up）。reflection-probe.js の
+// cubeFacesToEquirect と同じ約束: 面順 [+X,-X,+Y,-Y,+Z,-Z]、
+// 各面は「その方向を向いたカメラ」の画像（左上が u=-1,v=+1、上原点）。
+const CAMERA_CUBE_BASIS = [
+  [[1, 0, 0], [0, 0, 1], [0, 1, 0]],
+  [[-1, 0, 0], [0, 0, -1], [0, 1, 0]],
+  [[0, 1, 0], [-1, 0, 0], [0, 0, -1]],
+  [[0, -1, 0], [-1, 0, 0], [0, 0, 1]],
+  [[0, 0, 1], [-1, 0, 0], [0, 1, 0]],
+  [[0, 0, -1], [1, 0, 0], [0, 1, 0]],
+];
+
+/** カメラ捕捉6面（Uint8 RGBA8 または Float32 RGBA HDR）を方向 dir でサンプルする。 */
+export function sampleCameraCubeFaces(faces, resolution, dir, out = [0, 0, 0]) {
+  const ax = Math.abs(dir[0]), ay = Math.abs(dir[1]), az = Math.abs(dir[2]);
+  let face = 0;
+  if (ax >= ay && ax >= az) face = dir[0] >= 0 ? 0 : 1;
+  else if (ay >= az) face = dir[1] >= 0 ? 2 : 3;
+  else face = dir[2] >= 0 ? 4 : 5;
+  const [fwd, right, up] = CAMERA_CUBE_BASIS[face];
+  const denom = dir[0] * fwd[0] + dir[1] * fwd[1] + dir[2] * fwd[2] || 1;
+  const u = (dir[0] * right[0] + dir[1] * right[1] + dir[2] * right[2]) / denom;
+  const v = (dir[0] * up[0] + dir[1] * up[1] + dir[2] * up[2]) / denom;
+  const img = faces[face];
+  const scale = img instanceof Float32Array ? 1 : 1 / 255;
+  return sampleFaceBilinear(img, resolution, (u * 0.5 + 0.5) * resolution - 0.5, (0.5 - v * 0.5) * resolution - 0.5, scale, out);
+}
+
+/**
+ * カメラ捕捉6面 → GL配置キューブ6面（Float32 RGBA）。
+ * equirect を経由しないため極の歪みが入らない。outResolution で縮小も可。
+ */
+export function cameraFacesToCubeFaces(faces, resolution, outResolution = resolution) {
+  if (!faces || faces.length !== 6 || !(resolution > 0)) throw new TypeError('cameraFacesToCubeFaces: faces 6枚と resolution が必要です。');
+  const res = Math.max(1, outResolution | 0), tmp = [0, 0, 0];
+  return CUBE_FACE_NAMES.map((_, face) => {
+    const img = new Float32Array(res * res * 4);
+    for (let y = 0; y < res; y++) for (let x = 0; x < res; x++) {
+      const d = cubeFaceUVToDirection(face, (x + 0.5) / res, (y + 0.5) / res);
+      sampleCameraCubeFaces(faces, resolution, d, tmp);
+      const o = (y * res + x) * 4;
+      img[o] = tmp[0]; img[o + 1] = tmp[1]; img[o + 2] = tmp[2]; img[o + 3] = 1;
+    }
+    return img;
+  });
+}
+
+/** equirect HDR データ → GL配置キューブ6面（Float32 RGBA）。 */
+export function equirectToCubeFaces(data, w, h, resolution) {
+  const res = Math.max(1, resolution | 0);
+  return CUBE_FACE_NAMES.map((_, face) => {
+    const img = new Float32Array(res * res * 4);
+    for (let y = 0; y < res; y++) for (let x = 0; x < res; x++) {
+      const d = cubeFaceUVToDirection(face, (x + 0.5) / res, (y + 0.5) / res);
+      const c = sampleEquirect(data, w, h, d);
+      const o = (y * res + x) * 4;
+      img[o] = c[0]; img[o + 1] = c[1]; img[o + 2] = c[2]; img[o + 3] = 1;
+    }
+    return img;
+  });
+}
+
+/**
+ * キューブ6面を GGX で事前フィルタし、ミップチェーンを返す。
+ * level i の roughness は i/(levels-1)（equirect 版 prefilterEnvironmentGGX
+ * と同じ約束。シェーダは roughness*(mipCount-1) で引く）。
+ * 戻り値 {levels:[{faces:[{data,width,height}×6],width,height,roughness}], mipCount, format}
+ * data は format に応じて Uint8Array（RGBE）/ Uint16Array（RGBA16F）。
+ */
+export function prefilterCubeEnvironmentGGX(faces, resolution, { levels = 0, samples = 64, format = 'rgbe8' } = {}) {
+  if (!faces || faces.length !== 6 || !(resolution > 0)) throw new TypeError('prefilterCubeEnvironmentGGX: faces 6枚と resolution が必要です。');
+  const res = resolution | 0;
+  const maxLevels = Math.floor(Math.log2(res)) + 1;
+  const L = Math.max(1, Math.min(levels > 0 ? levels : Math.min(7, maxLevels), maxLevels));
+  const N = Math.max(8, Math.min(4096, samples | 0));
+  const fmt = format === 'rgba16f' ? 'rgba16f' : 'rgbe8';
+  const out = [], tmp = [0, 0, 0];
+  for (let level = 0; level < L; level++) {
+    const lr = Math.max(1, res >> level);
+    const roughness = L === 1 ? 0 : level / (L - 1);
+    const levelFaces = [];
+    if (level === 0) {
+      for (let face = 0; face < 6; face++) {
+        // 解像度が同じならそのまま、違う場合は方向サンプルで作り直す
+        let img = faces[face];
+        if (lr !== res) {
+          img = new Float32Array(lr * lr * 4);
+          for (let y = 0; y < lr; y++) for (let x = 0; x < lr; x++) {
+            sampleCubeFaces(faces, res, cubeFaceUVToDirection(face, (x + 0.5) / lr, (y + 0.5) / lr), tmp);
+            const o = (y * lr + x) * 4;
+            img[o] = tmp[0]; img[o + 1] = tmp[1]; img[o + 2] = tmp[2]; img[o + 3] = 1;
+          }
+        }
+        levelFaces.push({ data: encodeCubeFace(img, fmt), width: lr, height: lr });
+      }
+    } else {
+      const hs = new Float32Array(N * 3);
+      for (let i = 0; i < N; i++) { const hv = importanceSampleGGX(hammersley(i, N), roughness); hs[i * 3] = hv[0]; hs[i * 3 + 1] = hv[1]; hs[i * 3 + 2] = hv[2]; }
+      for (let face = 0; face < 6; face++) {
+        const img = new Float32Array(lr * lr * 4);
+        for (let y = 0; y < lr; y++) for (let x = 0; x < lr; x++) {
+          const n = cubeFaceUVToDirection(face, (x + 0.5) / lr, (y + 0.5) / lr);
+          const [t, b] = tangentBasis(n);
+          let r = 0, g = 0, bl = 0, wsum = 0;
+          for (let i = 0; i < N; i++) {
+            const hvx = hs[i * 3], hvy = hs[i * 3 + 1], hvz = hs[i * 3 + 2];
+            const hx = t[0] * hvx + b[0] * hvy + n[0] * hvz;
+            const hy = t[1] * hvx + b[1] * hvy + n[1] * hvz;
+            const hz = t[2] * hvx + b[2] * hvy + n[2] * hvz;
+            const VoH = hx * n[0] + hy * n[1] + hz * n[2];
+            const lx = 2 * VoH * hx - n[0], ly = 2 * VoH * hy - n[1], lz = 2 * VoH * hz - n[2];
+            const NoL = lx * n[0] + ly * n[1] + lz * n[2];
+            if (NoL <= 0) continue;
+            sampleCubeFaces(faces, res, [lx, ly, lz], tmp);
+            r += tmp[0] * NoL; g += tmp[1] * NoL; bl += tmp[2] * NoL; wsum += NoL;
+          }
+          const o = (y * lr + x) * 4;
+          if (wsum > 0) { img[o] = r / wsum; img[o + 1] = g / wsum; img[o + 2] = bl / wsum; }
+          img[o + 3] = 1;
+        }
+        levelFaces.push({ data: encodeCubeFace(img, fmt), width: lr, height: lr });
+      }
+    }
+    out.push({ faces: levelFaces, width: lr, height: lr, roughness });
+  }
+  return { levels: out, mipCount: L, format: fmt };
+}
+
+/**
+ * 時間方向ブレンド（動的GIのちらつき抑制）。old と new の線形補間を
+ * 新しい Float32Array で返す。alpha は新しい値の重み（1=即時置換）。
+ * 長さが違う場合は new のコピーを返す（ブレンドしない）。
+ */
+export function blendEnvironmentData(oldData, newData, alpha) {
+  const a = typeof alpha === 'number' && Number.isFinite(alpha) ? Math.max(0, Math.min(1, alpha)) : 1;
+  if (!oldData || !newData || oldData.length !== newData.length || a >= 1) return Float32Array.from(newData || []);
+  const out = new Float32Array(newData.length);
+  for (let i = 0; i < newData.length; i++) out[i] = oldData[i] + (newData[i] - oldData[i]) * a;
+  return out;
 }

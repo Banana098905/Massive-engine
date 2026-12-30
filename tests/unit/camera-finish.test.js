@@ -16,7 +16,7 @@ const close = (a, b, e = 1e-9) => assert.ok(Math.abs(a - b) < e, `${a} != ${b}`)
 test('camera-finish: defaults are all OFF with the specified schema values', () => {
   assert.deepEqual({ ...DEFAULT_ANTIALIAS_SETTINGS }, { enabled: false, mode: 'fxaa', samples: 4, strength: 1 });
   assert.deepEqual({ ...DEFAULT_DEPTH_OF_FIELD_SETTINGS }, { enabled: false, focusDistance: 10, focusRange: 6, aperture: 2.8, focalLength: 35, maxBlur: 12 });
-  assert.deepEqual({ ...DEFAULT_MOTION_BLUR_SETTINGS }, { enabled: false, strength: 0.5, shutter: 0.5, samples: 12 });
+  assert.deepEqual({ ...DEFAULT_MOTION_BLUR_SETTINGS }, { enabled: false, strength: 0.5, shutter: 0.5, samples: 12, velocityBuffer: false });
   assert.deepEqual({ ...DEFAULT_VIGNETTE_SETTINGS }, { enabled: false, strength: 0.35, radius: 0.75, softness: 0.45 });
   assert.deepEqual({ ...DEFAULT_COLOR_GRADE_SETTINGS }, { enabled: false, preset: 'custom', saturation: 1, contrast: 1, temperature: 0, tint: 0 });
   assert.deepEqual({ ...DEFAULT_BLOOM_FINISH_SETTINGS }, { softKnee: 0, radius: 1 });
@@ -228,6 +228,6 @@ test('camera-finish: status uses the six classifications honestly', () => {
   }
   assert.ok(CAMERA_FINISH_STATUS.motionBlur.startsWith('PARTIAL'));
   assert.ok(CAMERA_FINISH_STATUS.motionBlur.includes('camera'));
-  assert.equal(CAMERA_FINISH_STATUS.objectVelocityBuffer, 'NOT IMPLEMENTED');
+  assert.ok(CAMERA_FINISH_STATUS.objectVelocityBuffer.startsWith('PARTIAL')); // 剛体のみ実装済み
   assert.equal(CAMERA_FINISH_STATUS.realGpuRendering, 'NOT VERIFIED');
 });

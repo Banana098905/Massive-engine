@@ -16,9 +16,17 @@
  *
  * 既定OFF互換: 格子を置かなければ従来どおり。ao は既定OFFのまま。
  *
+ * 2026-12-30: 動的GIを追加（scene.gi = {dynamic:true, budget, sensitivity,
+ * blend}、既定OFF）。光・物の変化を検出し、影響の大きいプローブから
+ * 予算内で再捕捉し、時間方向ブレンドでちらつきを抑える。OFFでは従来の
+ * 静的近似と完全に同じ（検出も走らない）。
+ *
  * 制限（PARTIAL）:
- * - 間接光はプローブ捕捉時点の静的な近似。動く物・動く光の色移りは
- *   再捕捉（updateMode / invalidate）まで追従しない。
+ * - 間接光はプローブ捕捉時点の近似。動的GIでも予算とブレンドのため
+ *   追従には遅れがある（即時の色移りではない）。
+ * - 変化検出は光と非PBR物の位置・色・大きさが対象。PBR材質と
+ *   水・ガラス・鏡は捕捉に描かれないため検出対象外。インスタンス
+ *   個別の移動は検出しない（全体の位置と個数のみ）。
  * - 捕捉は R2 と同じく LDR 読み戻しで、PBR材質と水・ガラス・鏡は
  *   捕捉に描かれない。色移りの源は非PBRの面が主になる。
  * - 1オブジェクトに効くプローブは最大2つ（R2と同じ）。格子が細かくても
@@ -98,6 +106,10 @@ export function normalizeProbeGridOptions(o = {}) {
     near: o.near,
     far: o.far,
     boxProjection: o.boxProjection !== false,
+    captureHdr: !!o.captureHdr,
+    cubeMap: !!o.cubeMap,
+    cubeFormat: o.cubeFormat,
+    dynamic: o.dynamic ? normalizeDynamicGiSettings(o.dynamic === true ? { dynamic: true } : o.dynamic) : null,
     name: typeof o.name === 'string' && o.name ? o.name : 'ProbeGrid',
   };
 }
@@ -141,7 +153,11 @@ export function createProbeGrid(options = {}) {
       near: o.near,
       far: o.far,
       boxProjection: o.boxProjection,
+      captureHdr: o.captureHdr,
+      cubeMap: o.cubeMap,
+      cubeFormat: o.cubeFormat,
     });
+    if (o.dynamic) probe.dynamicGi = o.dynamic;
     probe.setPosition(pos[0], pos[1], pos[2]);
     group.add(probe);
     return probe;
@@ -159,7 +175,8 @@ export function invalidateProbeGrid(grid) {
 }
 
 export const GI_STATUS = Object.freeze({
-  probeGrid: 'PARTIAL (格子プローブのSH間接光。静的近似・LDR捕捉・最大2プローブ/オブジェクト)',
+  probeGrid: 'PARTIAL (格子プローブのSH間接光。既定は静的近似、最大2プローブ/オブジェクト)',
+  dynamicGi: 'PARTIAL (変化検出+予算内優先再捕捉+時間ブレンド。追従に遅れあり、既定OFF)',
   diffuseGi: 'IMPLEMENTED (PBR拡散と非PBR環境光の両方へプローブ間接光をブレンド)',
   ssaoIndirect: 'PARTIAL (深度プリパスで計算し間接光だけに掛ける。画面空間の近似、透明物は対象外)',
   ssaoFinal: 'IMPLEMENTED (従来の最終色掛けは mode:final で互換維持)',
@@ -167,3 +184,96 @@ export const GI_STATUS = Object.freeze({
   webgpu: 'NOT IMPLEMENTED (WebGPU側は従来経路)',
 });
 
+
+/* ============================================================
+ * 動的GI（2026-12-30 追加、既定OFF）
+ *
+ * 原理: 毎フレーム全プローブを再捕捉すると重い。代わりに「何が
+ * どれだけ変わったか」を前フレームと比較し、変化の大きさと
+ * プローブまでの距離から各プローブの優先度スコアを蓄積する。
+ * スコアが閾値を超えたプローブだけを、1フレームの予算内で
+ * 大きい順に再捕捉する。ゆっくりした変化も蓄積で拾う。
+ * 再捕捉結果は前回と時間方向にブレンドする（blend）ため、
+ * 切り替わりのちらつきが出にくい代わりに追従は遅れる。
+ *
+ * 設定の出口: scene.gi = {dynamic:true, budget:1, sensitivity:1,
+ * blend:0.35, minInterval:0.2, threshold:0.1, maxAge:0}
+ * または createProbeGrid({dynamic:{...}}) / probe.dynamicGi。
+ * OFF（既定）では検出自体が走らず、従来の静的と同一。
+ * ============================================================ */
+
+export const DEFAULT_DYNAMIC_GI_SETTINGS = Object.freeze({
+  enabled: false,
+  budget: 1,        // 1フレームに動的再捕捉する最大プローブ数（品質段の上限も効く）
+  sensitivity: 1,   // 大きいほど小さい変化でも再捕捉する
+  blend: 0.35,      // 新しい捕捉の重み（小さいほど滑らかだが遅れる）
+  minInterval: 0.2, // 同じプローブの再捕捉間隔の下限（秒）
+  threshold: 0.1,   // 蓄積スコアの発火閾値
+  maxAge: 0,        // 秒。0=無効。超えたら変化が無くても再捕捉
+});
+
+/** 動的GI設定を正規化する。{dynamic:true} と {enabled:true} の両方を受ける。 */
+export function normalizeDynamicGiSettings(o = {}) {
+  if (!o || typeof o !== 'object') o = {};
+  const d = DEFAULT_DYNAMIC_GI_SETTINGS;
+  return {
+    enabled: o.enabled === true || o.dynamic === true,
+    budget: Math.max(1, Math.min(4, Math.round(clamp(o.budget, 1, 4, d.budget)))),
+    sensitivity: clamp(o.sensitivity, 0.1, 10, d.sensitivity),
+    blend: clamp(o.blend, 0.05, 1, d.blend),
+    minInterval: clamp(o.minInterval, 0, 5, d.minInterval),
+    threshold: clamp(o.threshold, 0.001, 10, d.threshold),
+    maxAge: clamp(o.maxAge, 0, 3600, d.maxAge),
+  };
+}
+
+/**
+ * 1つの対象（光/物/背景）の変化量。entry は renderer が作る
+ * {kind, pos:[x,y,z]|null, values:number[], weight}。
+ * 位置の移動と値（色・強さ・大きさ等）の変化を合わせた無次元量。
+ * 追加/削除（片方が null）は weight 分の変化として扱う。
+ */
+export function dynamicGiChangeMagnitude(prev, cur) {
+  if (!prev && !cur) return 0;
+  if (!prev || !cur) return (cur || prev).weight || 1;
+  let m = 0;
+  if (prev.pos && cur.pos) {
+    m += Math.hypot(cur.pos[0] - prev.pos[0], cur.pos[1] - prev.pos[1], cur.pos[2] - prev.pos[2]) * 0.5;
+  }
+  const pv = prev.values || [], cv = cur.values || [];
+  const n = Math.max(pv.length, cv.length);
+  let dv = 0;
+  for (let i = 0; i < n; i++) dv += Math.abs((cv[i] || 0) - (pv[i] || 0));
+  m += dv * (cur.kind === 'light' ? 0.8 : 0.5);
+  return m * (cur.weight || 1);
+}
+
+/**
+ * 変化がプローブへ与えるスコア。近い変化ほど大きく、感度で倍率。
+ * pos が null（方向光・背景など全体に効く変化）は距離減衰なしで
+ * 半分に弱める（全プローブが一斉に発火しないように）。
+ */
+export function dynamicGiScoreForChange(magnitude, changePos, probePos, settings) {
+  const s = normalizeDynamicGiSettings(settings);
+  if (!(magnitude > 0)) return 0;
+  if (!changePos || !probePos) return magnitude * s.sensitivity * 0.5;
+  const dist = Math.hypot(changePos[0] - probePos[0], changePos[1] - probePos[1], changePos[2] - probePos[2]);
+  return magnitude * s.sensitivity / (1 + dist * 0.35);
+}
+
+/**
+ * 再捕捉候補から予算内で選ぶ純粋関数。
+ * candidates: [{probe, score, reason, lastCaptureTime, hasEnvironment}]
+ * 環境が無いプローブは初回捕捉（従来経路）に任せて選ばない。
+ * 順序: スコア降順、同点は古い捕捉順。minInterval 未満は待つ。
+ */
+export function selectDynamicGiRecaptures(candidates, settings, time = 0) {
+  const s = normalizeDynamicGiSettings(settings);
+  if (!s.enabled || !candidates || !candidates.length) return [];
+  return candidates
+    .filter(c => c && c.probe && c.hasEnvironment && c.score >= s.threshold
+      && time - (c.lastCaptureTime ?? -Infinity) >= s.minInterval)
+    .sort((a, b) => (b.score - a.score) || ((a.lastCaptureTime ?? 0) - (b.lastCaptureTime ?? 0)))
+    .slice(0, s.budget)
+    .map(c => ({ probe: c.probe, score: c.score, reason: c.reason || 'dynamic-change' }));
+}

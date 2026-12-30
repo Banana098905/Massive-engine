@@ -43,6 +43,13 @@ export interface MaterialOptions {
   pbr?: boolean; metallic?: number; roughness?: number;
   /** P3: 法線マップ。 */
   normalMap?: Texture | null; normalScale?: number;
+  /** R13: 異方性反射（PBR直接光のみ、0..1、既定0=等方）と筋の回転（ラジアン）。 */
+  anisotropy?: number; anisotropyRotation?: number;
+  /** R13: 全マップ共通のUV変換 uv' = mapOffset + R(mapRotation) * (mapRepeat * uv)。 */
+  mapRepeat?: Vec2; mapOffset?: Vec2; mapRotation?: number;
+  /** 植物の風揺れ（既定 windStrength=0=OFF。uv.x=葉ウェイト約束）。 */
+  windStrength?: number; windDirection?: Vec2; windGust?: number;
+  windFrequency?: number; windHeight?: number; windLeafFlutter?: number;
 }
 
 export class Material {
@@ -54,6 +61,10 @@ export class Material {
   blending: 'normal' | 'additive';
   pbr: boolean; metallic: number; roughness: number;
   normalMap: Texture | null; normalScale: number;
+  anisotropy: number; anisotropyRotation: number;
+  mapRepeat: number[]; mapOffset: number[]; mapRotation: number;
+  windStrength: number; windDirection: number[]; windGust: number;
+  windFrequency: number; windHeight: number; windLeafFlutter: number;
   setColor(color: ColorInput): this;
   clone(): Material; dispose(): void;
 }
@@ -129,7 +140,7 @@ export class Node {
   traverse(fn: (node: Node) => void): this;
 }
 export class Group extends Node { constructor(name?: string); }
-export class Scene extends Group { shadowSettings?: { softness?: number; darkness?: number }; background: Float64Array; fog: unknown; environment: EnvironmentMap | null; }
+export class Scene extends Group { shadowSettings?: { softness?: number; darkness?: number }; background: Float64Array; fog: unknown; environment: EnvironmentMap | null; environmentAuto?: boolean | Record<string, unknown>; gi?: DynamicGiSettings | { dynamic: boolean; budget?: number; sensitivity?: number; blend?: number }; }
 export class Mesh extends Node { constructor(geometry: Geometry, material?: Material, options?: { castShadow?: boolean; receiveShadow?: boolean; name?: string }); geometry: Geometry; material: Material; castShadow: boolean; receiveShadow: boolean; }
 export class InstancedMesh extends Node { constructor(geometry: Geometry, material: Material, capacity: number); count: number; readonly capacity: number; setMatrixAt(index: number, matrix: Mat4): this; setPositionAt(index: number, x: number, y: number, z: number): this; markInstancesDirty(lo?: number, hi?: number): this; }
 export class Light extends Node { color: Float64Array; intensity: number; }
@@ -341,11 +352,29 @@ export class Skeleton { constructor(root: Node); bones: Node[]; bindMesh(mesh: u
 export class SkeletalAnimator { constructor(skeleton: Skeleton); update(dt: number): void; }
 
 export class EnvironmentMap {
-  constructor(hdr: { width: number; height: number; data?: Float32Array; rgbe?: Uint8Array }, options?: { intensity?: number; name?: string });
+  constructor(hdr: { width: number; height: number; data?: Float32Array; rgbe?: Uint8Array }, options?: { intensity?: number; name?: string; prefilter?: boolean; prefilterSamples?: number; cubeMap?: boolean; cubeResolution?: number; cubeFormat?: 'rgbe8' | 'rgba16f'; cubeLevels?: number });
   readonly width: number; readonly height: number; readonly mipCount: number;
   readonly sh: Float32Array; readonly rgbe: Uint8Array; readonly texture: Texture;
+  readonly cubeMap: boolean; readonly cubeResolution: number; readonly cubeMipCount: number; readonly cubeFormat: string | null;
   lodForRoughness(roughness: number): number;
+  cubeLodForRoughness(roughness: number): number;
   dispose(): void;
+}
+export const CUBE_FACE_NAMES: readonly string[];
+export function directionToCubeFaceUV(dir: Vec3): { face: number; u: number; v: number };
+export function cubeFaceUVToDirection(face: number, u: number, v: number): number[];
+export function cubeLodForRoughness(roughness: number, mipCount: number): number;
+export function halfToFloat(h: number): number;
+export function floatToHalf(v: number): number;
+export interface DynamicGiSettings { enabled: boolean; budget: number; sensitivity: number; blend: number; minInterval: number; threshold: number; maxAge: number; }
+export const DEFAULT_DYNAMIC_GI_SETTINGS: Readonly<DynamicGiSettings>;
+export function normalizeDynamicGiSettings(o?: Partial<DynamicGiSettings> & { dynamic?: boolean }): DynamicGiSettings;
+export class ReflectionProbe extends Node {
+  constructor(options?: { size?: Vec3; resolution?: number; blendDistance?: number; intensity?: number; updateMode?: string; captureHdr?: boolean; cubeMap?: boolean; cubeFormat?: 'auto' | 'rgbe8' | 'rgba16f'; position?: Vec3 });
+  enabled: boolean; captureHdr: boolean; cubeMap: boolean;
+  readonly environment: EnvironmentMap | null; readonly captureCount: number;
+  readonly captureHdrActual: boolean; readonly captureFallbackReason: string | null;
+  invalidate(): this;
 }
 export function shBasis(x: number, y: number, z: number, out?: Float64Array): Float64Array;
 export function shIrradiance(coeffs: Float32Array, n: Vec3): number[];
@@ -356,7 +385,8 @@ export class WebGL2Renderer { readonly stats: Record<string, unknown>; readonly 
 export class WebGPURenderer { readonly stats: Record<string, unknown>; readonly device: GPUDevice | null; }
 
 /* 段階3: 水・ガラス・鏡（water/glass/mirror 系） */
-export interface WaterSettings { normalStrength: number; normalScale: number; flowSpeed: number; flowDirectionDeg: number; reflectionStrength: number; reflectionResolution: number; refractionStrength: number; depthDistance: number; shallowColor: string; deepColor: string; skyColor: string; foamWidth: number; foamStrength: number; causticsStrength: number; rippleSize: number; rippleLife: number; sunGlitter: number; }
+export type CausticsMode = 'off' | 'pattern' | 'physical';
+export interface WaterSettings { normalStrength: number; normalScale: number; flowSpeed: number; flowDirectionDeg: number; reflectionStrength: number; reflectionResolution: number; refractionStrength: number; depthDistance: number; shallowColor: string; deepColor: string; skyColor: string; foamWidth: number; foamStrength: number; causticsStrength: number; rippleSize: number; rippleLife: number; sunGlitter: number; preset: string | null; gerstnerStrength: number; steepness: number; waveAmplitude: number; waveLength: number; absorption: number; clarity: number; shoreFoamDepth: number; detailWaves: number; reflectionBlur: number; scatterStrength: number; causticsMode: CausticsMode; causticsResolution: number; }
 export interface GlassSettings { ior: number; thickness: number; tintColor: string; tintStrength: number; frost: number; droplet: number; reflectionStrength: number; refractionStrength: number; opacity: number; }
 export interface MirrorSettings { resolution: number; strength: number; tintColor: string; opacity: number; }
 export const DEFAULT_WATER_SETTINGS: Readonly<WaterSettings>;
@@ -373,6 +403,17 @@ export function normalizeMirrorSettings(o?: Partial<MirrorSettings>): MirrorSett
 export function waterDepthColor(depthM: number, settings?: Partial<WaterSettings>): number[];
 export function foamFactor(shoreDistanceM: number, settings?: Partial<WaterSettings>): number;
 export function causticsPattern(x: number, z: number, time?: number): number;
+export const CAUSTICS_MODES: readonly CausticsMode[];
+export const CAUSTICS_RESOLUTIONS: readonly number[];
+export const CAUSTICS_IOR: number;
+export const CAUSTICS_MAX_DENSITY: number;
+export function causticsWaveCountForResolution(resolution: number): number;
+export function causticsSlopeHessian(x: number, z: number, time?: number, settings?: Partial<WaterSettings>, waveCount?: number | null): { height: number; slope: number[]; hessian: number[] };
+export function refractDirection(incident: number[], normal: number[], eta: number): number[] | null;
+export function causticsProjectPoint(x: number, z: number, opts?: { sunDirection?: number[]; depth?: number; time?: number; settings?: Partial<WaterSettings> }): { hit: number[]; refracted: number[]; height: number; slope: number[] } | null;
+export function causticsJacobian(x: number, z: number, opts?: { sunDirection?: number[]; depth?: number; time?: number; settings?: Partial<WaterSettings> }): { det: number; density: number; rawDensity: number };
+export function causticsDensityAt(x: number, z: number, opts?: { sunDirection?: number[]; depth?: number; time?: number; settings?: Partial<WaterSettings> }): number;
+export function buildCausticsDensityBuffer(opts?: { size?: number; resolution?: number; sunDirection?: number[]; depth?: number; time?: number; settings?: Partial<WaterSettings> }): { width: number; height: number; data: Float32Array; mean: number; max: number; energyKept: number };
 export function glassTintFactor(settings?: Partial<GlassSettings>): number[];
 export function refractionOffset(settings?: Partial<GlassSettings>, normalXY?: number[]): number[];
 export function frostBlurRadius(settings?: Partial<GlassSettings>): number;
@@ -587,3 +628,81 @@ export interface PostProcessPipeline {
   setEffect(name: 'vignette', options?: Partial<VignetteSettings>): this;
   setEffect(name: 'colorGrade', options?: Partial<ColorGradeSettings>): this;
 }
+
+/* 二重散乱（大気 R10 / ボリュメトリクス R8、2026-12-30） */
+export interface PhysicalAtmosphereSettings {
+  enabled: boolean; turbidity: number; rayleighScale: number; mieG: number;
+  sunIntensity: number; moonIntensity: number; moonPhase: number; altitude: number;
+  multiScatter: number; multiScatterOrder: number;
+  groundAlbedo: number[]; exposure: number; steps: number;
+}
+export interface MultiScatterLut {
+  width: number; height: number; data: Float32Array; closure: number[];
+  key: string; settings: PhysicalAtmosphereSettings;
+}
+export function buildMultiScatterLut(settings?: Partial<PhysicalAtmosphereSettings>, width?: number, height?: number, opts?: Record<string, unknown>): MultiScatterLut;
+export function sampleMultiScatterLut(lut: MultiScatterLut, altitudeKm: number, muSun: number): number[];
+export function multiScatterClosureFactor(lut: MultiScatterLut | null, order: number): number[];
+export function volumetricMultiScatterFactor(extinction: number, thickness: number, albedo?: number, order?: number): number;
+export function volumetricMultiScatterSource(opts?: Record<string, unknown>): number[];
+
+/* 地形の本物化＋植物の風と生え方（2026-12-30、既定OFF/PARTIAL） */
+export const TERRAIN_EROSION_STATUS: Readonly<Record<string, string>>;
+export const TERRAIN_LAYER_NAMES: readonly string[];
+export const TERRAIN_LAYER_PRESETS: Readonly<Record<string, string | null>>;
+export const TERRAIN_LAYER_COLORS: readonly (readonly number[])[];
+export const DEFAULT_EROSION_SETTINGS: Readonly<Record<string, unknown>>;
+export const DEFAULT_TERRAIN_PAINT: Readonly<Record<string, number>>;
+export function normalizeErosionSettings(opts?: Record<string, unknown>): Record<string, unknown>;
+export function sampleHeightfieldBilinear(heights: ArrayLike<number>, width: number, height: number, x: number, z: number): { height: number; gradX: number; gradZ: number; i: number; j: number; fx: number; fz: number };
+export function hydraulicErosionStep(heights: Float32Array | Float64Array, width: number, height: number, opts?: Record<string, unknown>): { eroded: number; deposited: number; exported: number; droplets: number };
+export function talusHeightForAngle(angleDeg: number, cellSize?: number): number;
+export function maxSlopeTan(heights: ArrayLike<number>, width: number, height: number, cellSize?: number): number;
+export function thermalErosionStep(heights: Float32Array | Float64Array, width: number, height: number, opts?: Record<string, unknown>): number;
+export function computeFlowAccumulation(heights: ArrayLike<number>, width: number, height: number): { flow: Float32Array; pits: Uint8Array };
+export function computeMoisture(heights: ArrayLike<number>, width: number, height: number, opts?: Record<string, unknown>): { moisture: Float32Array; flow: Float32Array; pits: Uint8Array };
+export function heightfieldNormals(heights: ArrayLike<number>, width: number, height: number, cellSize?: number): Float32Array;
+export function terrainLayerWeights(input?: Record<string, unknown>, opts?: Record<string, unknown>): number[];
+export function terrainLayerColor(weights: number[], opts?: Record<string, unknown>): number[];
+export function paintHeightfield(heights: ArrayLike<number>, width: number, height: number, opts?: Record<string, unknown>): { colors: Float32Array; materials: Uint8Array; weights: Float32Array; moisture: Float32Array; flow: Float32Array | null; normals: Float32Array };
+export function erodeHeightfield(heights: ArrayLike<number>, width: number, height: number, opts?: Record<string, unknown>): { heights: Float64Array; moisture: Float32Array; flow: Float32Array; stats: { eroded: number; deposited: number; exported: number; thermalMoved: number }; settings: Record<string, unknown> };
+export const VEGETATION_STATUS: Readonly<Record<string, string>>;
+export const DEFAULT_WIND_SETTINGS: Readonly<Record<string, unknown>>;
+export const DEFAULT_SCATTER_SETTINGS: Readonly<Record<string, unknown>>;
+export interface WindSettings { windStrength: number; windDirection: number[]; windGust: number; windFrequency: number; windHeight: number; windLeafFlutter: number; }
+export function normalizeWindSettings(opts?: Partial<WindSettings>): WindSettings;
+export function vegetationMaterialOptions(wind?: Partial<WindSettings>): WindSettings;
+export function applyWindToMaterial(material: Material, wind?: Partial<WindSettings>): Material;
+export function windDisplacement(input?: { position?: number[]; leafWeight?: number; phase?: number; time?: number; instanceScale?: number }, wind?: Partial<WindSettings>): number[];
+export function normalizeScatterSettings(opts?: Record<string, unknown>): Record<string, unknown>;
+export interface VegetationPlacement { x: number; y: number; z: number; scale: number; rotation: number; phase: number; moisture: number; slopeTan: number; }
+export function scatterVegetation(opts: Record<string, unknown> & { sample: (x: number, z: number) => { height: number; slopeTan: number; moisture: number } | null }): VegetationPlacement[];
+export function scatterVegetationOnHeightfield(heights: ArrayLike<number>, width: number, height: number, opts?: Record<string, unknown>): VegetationPlacement[];
+export function makeVegetationGeometry(opts?: Record<string, unknown>): Geometry;
+export function applyVegetationInstances(instancedMesh: InstancedMesh, placements: VegetationPlacement[]): InstancedMesh;
+// 音の3Dの本物化（遮蔽/ドップラー/反響/空気吸収。すべて既定OFF）
+export const SPEED_OF_SOUND: number;
+export const SPATIAL_AUDIO_STATUS: Readonly<Record<string, string>>;
+export const DEFAULT_SPATIAL_AUDIO_SETTINGS: Readonly<Record<string, unknown>>;
+export interface SpatialAudioSettings { occlusion: boolean; occlusionStrength: number; doppler: boolean; dopplerStrength: number; reverb: boolean; reverbMix: number; roomSize: number[]; absorption: number; airAbsorption: boolean; airStrength: number; speedOfSound: number; }
+export function normalizeSpatialAudioSettings(opts?: Partial<SpatialAudioSettings>): SpatialAudioSettings;
+export function dopplerRatio(opts?: { sourcePosition?: number[]; sourceVelocity?: number[]; listenerPosition?: number[]; listenerVelocity?: number[]; speedOfSound?: number; maxRatio?: number }): number;
+export function airAbsorptionDb(distance: number, frequency: number, strength?: number): number;
+export function airAbsorptionCutoff(distance: number, opts?: { strength?: number; lossDb?: number }): number;
+export function occlusionFilter(occlusion: number, opts?: { strength?: number; minCutoff?: number; maxLossDb?: number }): { occlusion: number; cutoff: number; gain: number };
+export function segmentOcclusion(from: number[], to: number[], occluders?: Array<Record<string, unknown>>): { occlusion: number; hits: number };
+export function rt60FromRoom(roomSize?: number[], absorption?: number): number;
+export function generateImpulseResponse(opts?: { sampleRate?: number; roomSize?: number[]; absorption?: number; duration?: number; seed?: number; channels?: number }): { sampleRate: number; duration: number; rt60: number; channels: Float32Array[] };
+export function spatialAudioParams(opts?: Record<string, unknown>): { distance: number; occlusion: number; cutoff: number; gain: number; doppler: number };
+export function toneSamples(opts?: { sampleRate?: number; duration?: number; frequency?: number; harmonics?: number; noise?: number; seed?: number }): Float32Array;
+// 物理の本物化（凸形状CCD。ccdShape 既定 'core'、'convex' で形状そのまま）
+export const CCD_STATUS: Readonly<Record<string, string>>;
+export interface ConvexShape { kind: 'sphere' | 'box' | 'capsule'; radius?: number; halfExtents?: number[]; halfLength?: number; boundingRadius: number; coreRadius: number; }
+export function sphereShape(radius: number): ConvexShape;
+export function boxShape(halfExtents: number[]): ConvexShape;
+export function capsuleShape(radius: number, halfLength: number): ConvexShape;
+export function supportPoint(shape: ConvexShape, position: number[], quat: number[], dir: number[], out?: number[]): number[];
+export function supportRadius(shape: ConvexShape, quat: number[], dir: number[]): number;
+export function convexDistance(shapeA: ConvexShape, posA: number[], quatA: number[], shapeB: ConvexShape, posB: number[], quatB: number[], out?: Record<string, unknown>): { distance: number; normal: number[]; pointA: number[]; pointB: number[]; intersect: boolean; iterations: number };
+export function sweepConvex(shapeA: ConvexShape, posA0: number[], quatA0: number[], posA1: number[], quatA1: number[], shapeB: ConvexShape, posB0: number[], quatB0: number[], posB1: number[], quatB1: number[], out?: Record<string, unknown>, opts?: { maxIterations?: number; epsilon?: number }): boolean;
+export function sweepConvexPlane(shapeA: ConvexShape, posA0: number[], quatA0: number[], posA1: number[], quatA1: number[], planeNormal: number[], planeOffset: number, out?: Record<string, unknown>, opts?: { maxIterations?: number; epsilon?: number }): boolean;

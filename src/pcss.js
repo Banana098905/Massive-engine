@@ -4,7 +4,7 @@
  * ここは純粋関数だけ。実際の描画は renderer.js / shaders.js が同じ式を
  * GLSL で実行する。式を変えるときは両方を同時に変えること。
  *
- * 仕組み（方向光＝太陽の影だけ）:
+ * 仕組み（方向光＝太陽の影と、点光源・スポットのローカル影）:
  * 1. 遮蔽物探索: 影マップの生深度をポアソン円盤16タップで読み、
  *    受け面より手前にある遮蔽物の平均深度を求める。
  * 2. 半影半径: 遮蔽物から受け面までの距離（光方向、ワールド単位）に
@@ -18,10 +18,15 @@
  *                            pcss: { enabled: true, lightSize: 0.18, maxRadius: 28 } };
  *   new DirectionalLight(color, intensity,
  *     { castShadow: true, shadow: { pcss: { enabled: true, lightSize: 0.3 } } });
+ * 点・スポットも同じ形（light.shadow.pcss）で個別に有効化できる。
+ * scene.shadowSettings.pcss は影を持つ全光源へ効き、ライト側が優先。
  * 既定は OFF で、従来の固定半径 PCF と完全同一（互換維持）。
  *
  * 正直な制限（偽装しない。PARTIAL）:
- * - 方向光の影（単一マップ / CSM）だけ。点光源・スポットの影は従来PCFのまま。
+ * - 点・スポットは透視投影の深度を距離へ戻して半影半径を決める近似。
+ *   距離は光源の正面方向の距離で、面の端では斜め距離とずれる。
+ *   遮蔽物探索はタイル内だけ（隣タイルへは出ない）で、半径は
+ *   maxRadius（タイルのテクセル）で頭打ちになる。
  * - 遮蔽物探索は16タップの近似。小さい遮蔽物はタップの間を抜けて
  *   光が漏れることがある。半径は maxRadius（テクセル）で頭打ちになる。
  * - 深度は直交投影の線形深度として扱う（方向光なので正しい）。
@@ -43,7 +48,7 @@ export const DEFAULT_PCSS_SETTINGS = Object.freeze({
 export const PCSS_STATUS = Object.freeze({
   implementation: 'PARTIAL',
   verified: 'NOT VERIFIED',
-  note: '方向光の影だけの遮蔽距離依存PCSS（遮蔽物探索16タップ+可変半径PCF）。点/スポット影は従来PCF。実描画・実GPUは未確認。'
+  note: '方向光+点/スポットの遮蔽距離依存PCSS（遮蔽物探索16タップ+可変半径PCF）。点/スポットは透視深度→距離換算の近似。実描画・実GPUは未確認。'
 });
 
 /** 範囲外はクランプ、非有限は既定値へ戻す（例外は投げない）。true は有効化の略記。 */
@@ -108,4 +113,40 @@ export function pcssPenumbraRadiusTexels(o = {}) {
 export function pcssSeparationWorld(receiverDepth, blockerDepth, depthRangeWorld) {
   if (![receiverDepth, blockerDepth, depthRangeWorld].every(Number.isFinite)) return 0;
   return Math.max(0, receiverDepth - blockerDepth) * Math.max(0, depthRangeWorld);
+}
+
+/**
+ * 透視投影の影深度（0..1）→ 光源正面方向の距離（ワールド単位）。
+ * 点・スポットのローカル影（near=0.05、far=light.range で描く）の
+ * 遮蔽物・受け面距離を求める。GLSL と同じ式。
+ */
+export function pcssPerspectiveDepthToDistance(depth, near, far) {
+  const n = Number.isFinite(near) && near > 0 ? near : 0.05;
+  const f = Number.isFinite(far) && far > n ? far : n + 1;
+  const d = clampRange(depth, 0, 1, 1);
+  return 2 * n * f / (f + n - (d * 2 - 1) * (f - n));
+}
+
+/** 距離 distance の位置で影タイルが覆うワールド幅（透視投影）。GLSL と同じ式。 */
+export function localShadowFrustumWidth(distance, fovDeg) {
+  const dist = Number.isFinite(distance) ? Math.max(0, distance) : 0;
+  const fov = clampRange(fovDeg, 1, 179, 90) * Math.PI / 180;
+  return 2 * Math.tan(fov / 2) * dist;
+}
+
+/**
+ * 点・スポットの半影半径（影タイルのテクセル数。GLSL と同じ式）。
+ * separationWorld: 遮蔽物から受け面までの光方向距離、
+ * receiverDistance: 光源から受け面までの正面距離、fovDeg: タイルの画角
+ * （点は面ごと93度、スポットは min(165, angle*2+4) 度）、
+ * tileSize: タイルのピクセル数。受け面が遠いほど同じ分離でも
+ * テクセル半径は小さくなる（ワールド半径は一定）。
+ */
+export function pcssLocalPenumbraRadiusTexels(o = {}) {
+  const width = localShadowFrustumWidth(o.receiverDistance, o.fovDeg);
+  return pcssPenumbraRadiusTexels({
+    ...o,
+    frustumWidthWorld: width > 0 ? width : 1,
+    mapSize: Number.isFinite(o.tileSize) && o.tileSize > 0 ? o.tileSize : 512
+  });
 }

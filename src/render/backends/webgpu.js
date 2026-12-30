@@ -9,8 +9,16 @@
  * - 非同期初期化（initializeAsync）。同期 initialize() は開始だけして this を返す。
  * - デバイスロストは検出して描画を止め、onDeviceLost に通知する（自動復帰はしない）。
  *
- * 未対応（v1・明示）: 影、ポストプロセス、GPU スキニング、モーフ、ライン描画、LOD/チャンクカリング、
- * コンピュートパイプライン（構造のみ）、テクスチャミップマップ生成。詳細は WEBGPU_GUIDE.md。
+ * 2026-12-30 移植: PBR 直接光（GGX）+ 法線/材質マップ + クリアコート + UV変換 +
+ * スポットライト + 方向光シャドウマップ（単一・3x3 PCF）+ IBL（equirect+SH）+
+ * トーンマッピング/ブルーム（HDR オフスクリーン）。品質段は影サイズ/ブルーム
+ * 反復の上限として効く（ctx.quality）。既定バックエンドは WebGL2 のまま。
+ *
+ * 未対応（明示・PARTIAL）: CSM/PCSS、点/スポット影、異方性、反射プローブ、
+ * キューブ直接サンプル、SSR/TAA/AO/DOF/モーションブラー等のポスト、
+ * モーフ、ライン描画、水/ガラス/鏡の表面シェーダ、テクスチャミップ生成
+ * （事前計算ミップは転送する）。未対応ポストは stats.postUnsupported に出す。
+ * 実GPU・実ブラウザは未確認（NOT VERIFIED）。詳細は WEBGPU_GUIDE.md。
  */
 import { RendererBackend } from '../interface.js';
 import { MassiveEngineError, now } from '../../util.js';
@@ -25,31 +33,19 @@ import { MeshletVisibilityBuffer, MeshletCullingPipeline, MeshletLODSelector, cu
 import { meshletRenderShader, meshletCullingShader, MESHLET_CULL_WORKGROUP } from '../../meshlet-shaders.js';
 import { gpuDrivenComputeShader, gpuDrivenRenderShader, GPU_DRIVEN_WORKGROUP } from '../../gpu-driven-shaders.js';
 import { generateDrawCommandsCPU } from '../../gpu-driven.js';
-import { wgslModule } from './webgpu-shaders.js';
+import { wgslModule, wgslShadowVertex, wgslPostModule, wgslBloomModule, FRAME_LAYOUT, OBJECT_LAYOUT, FRAME_BYTES as WGSL_FRAME_BYTES, OBJECT_BYTES as WGSL_OBJECT_BYTES, applyWebGPUClipCorrection } from './webgpu-shaders.js';
+import { EnvironmentMap, deriveAnalyticEnvironment, analyticEnvironmentKey } from '../../ibl.js';
+import { capPostEffectSettings, normalizeQualitySettings } from '../../quality.js';
+import { normalizeAnisotropySettings, isIdentityUvTransform } from '../../anisotropy.js';
 
-const MAX_DIR = 2, MAX_POINT = 8;
-const FRAME_BYTES = 512;
-const OBJECT_BYTES = 176;
+const MAX_DIR = 2, MAX_POINT = 8, MAX_SPOT = 4;
+const FRAME_BYTES = WGSL_FRAME_BYTES;
+const OBJECT_BYTES = WGSL_OBJECT_BYTES;
+const _lv = new Float64Array(16), _lp = new Float64Array(16), _lvp = new Float64Array(16);
 const INITIAL_OBJECT_SLOTS = 1024;
 const COLUMN_CORNER = [[0, 0, 0], [1, 0, 0], [0, 1, 0], [1, 1, 0], [0, 0, 1], [1, 0, 1], [0, 1, 1], [1, 1, 1]];
 const _n9 = new Float64Array(9);
 const _bmin = new Float64Array(3), _bmax = new Float64Array(3);
-
-const BLIT_WGSL = `
-@group(0) @binding(0) var samp: sampler;
-@group(0) @binding(1) var tex: texture_2d<f32>;
-struct VSOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
-@vertex
-fn vsMain(@builtin(vertex_index) vi: u32) -> VSOut {
-  let p = vec2<f32>(f32((vi << 1u) & 2u), f32(vi & 2u));
-  var o: VSOut;
-  o.pos = vec4<f32>(p * 2.0 - 1.0, 0.0, 1.0);
-  o.uv = vec2<f32>(p.x, 1.0 - p.y);
-  return o;
-}
-@fragment
-fn fsMain(in: VSOut) -> @location(0) vec4<f32> { return textureSample(tex, samp, in.uv); }
-`;
 
 const align4 = n => Math.ceil(n / 4) * 4;
 const U = () => (typeof GPUBufferUsage !== 'undefined' ? GPUBufferUsage : {});
@@ -63,7 +59,11 @@ function emptyStats() {
     geometries: 0, textures: 0, gpuBytes: 0, shadows: false, shadowCascades: 0, gpuMs: null, gpuTimer: false, uniformBytes: 0, skipped: 0, lastError: null,
     computePipelines: 0, computeDispatches: 0, computeInvocations: 0, computePasses: 0, storageBuffers: 0, storageBytes: 0,
     computeUploadBytes: 0, readbacks: 0, readbackBytes: 0, particleSystems: 0, particleInstances: 0,
-    indirectDraws: 0, gpuCulledMeshes: 0, culledInstances: 0, skinnedMeshes: 0, skinningDispatches: 0, meshletDraws: 0, meshletClusters: 0, gpuDrivenDraws: 0
+    indirectDraws: 0, gpuCulledMeshes: 0, culledInstances: 0, skinnedMeshes: 0, skinningDispatches: 0, meshletDraws: 0, meshletClusters: 0, gpuDrivenDraws: 0,
+    // 2026-12-30: PBR/影/IBL/ポスト + 描画状態の計測（速さの数値確認用）
+    pbrDrawCalls: 0, shadowMapSize: 0, stateChanges: 0, pipelineSets: 0, bindGroupSets: 0,
+    vertexBufferSets: 0, indexBufferSets: 0, materialBindGroupCacheHits: 0,
+    ibl: 'off', post: 'off', postUnsupported: [], wgslErrors: []
   };
 }
 
@@ -104,13 +104,17 @@ export class WebGPUBackend extends RendererBackend {
     this._gpuDrivenRenderCache = new Map(); this.gpuDrivenTiming = false; this._hzbGeneration = 0; this._gpuDrivenDrawMode = 'indirect'; this._gpuDrivenCpuCounts = null; this._gpuDrivenQuerySet = null; this._gpuDrivenResolve = null; this._cameraRef = null;
     this.onDeviceLost = this.opts.onDeviceLost || null;
     this._disposedHandles = new Set();
+    this._colorFormat = null; this._shadowTexture = null; this._shadowView = null; this._shadowSize = 0; this._shadowGen = 0;
+    this._autoEnv = null; this._autoEnvKey = ''; this._env = null;
+    this._bloomA = null; this._bloomB = null; this._bloomSize = [0, 0];
+    this._lastPipelineKey = null; this._lastPipelineEntry = null;
   }
 
   /* ================================================================ 初期化 */
   get initialized() { return this.ready; }
   get capabilities() { return this._capabilities || { backend: 'webgpu', pending: true, limits: {}, extensions: {}, features: { core: {}, enhanced: {}, optional: {} }, tiers: { core: [], enhanced: [], optional: [] } }; }
   get statistics() { return Object.assign({}, this.stats, { backend: 'webgpu', resources: this._registry.size, resourceBytes: this._registry.bytes, resourceStats: this._registry.stats() }); }
-  get shadowSupported() { return false; }
+  get shadowSupported() { return true; } // 方向光1灯の単一シャドウマップ（CSM/PCSS/点スポット影は未対応）
   /** WebGPU は GPU Compute を実行できる（実装可否はデバイス/アダプタに依存）。 */
   get computeSupported() { return true; }
 
@@ -171,9 +175,13 @@ export class WebGPUBackend extends RendererBackend {
     this._objectData = new Float32Array((this._objectStride / 4) * this._objectSlots);
     const bgl0 = this._bgl0 = device.createBindGroupLayout({ entries: [{ binding: 0, visibility: SH().VERTEX | SH().FRAGMENT, buffer: { type: 'uniform' } }] });
     const bgl1 = this._bgl1 = device.createBindGroupLayout({ entries: [{ binding: 0, visibility: SH().VERTEX | SH().FRAGMENT, buffer: { type: 'uniform', hasDynamicOffset: true, minBindingSize: OBJECT_BYTES } }] });
+    // group2: sampler + map/normal/rough/metal/ao/emissive/env/brdf + 影比較サンプラー/深度
+    const texEntry = binding => ({ binding, visibility: SH().FRAGMENT, texture: { sampleType: 'float' } });
     const bgl2 = this._bgl2 = device.createBindGroupLayout({ entries: [
       { binding: 0, visibility: SH().FRAGMENT, sampler: { type: 'filtering' } },
-      { binding: 1, visibility: SH().FRAGMENT, texture: { sampleType: 'float' } }
+      texEntry(1), texEntry(2), texEntry(3), texEntry(4), texEntry(5), texEntry(6), texEntry(7), texEntry(8),
+      { binding: 9, visibility: SH().FRAGMENT, sampler: { type: 'comparison' } },
+      { binding: 10, visibility: SH().FRAGMENT, texture: { sampleType: 'depth' } }
     ] });
     this._pipelineLayout = device.createPipelineLayout({ bindGroupLayouts: [bgl0, bgl1, bgl2] });
     this._frameBG = device.createBindGroup({ layout: bgl0, entries: [{ binding: 0, resource: { buffer: this._frameUBO } }] });
@@ -181,33 +189,109 @@ export class WebGPUBackend extends RendererBackend {
     this._whiteTexture = device.createTexture({ size: [1, 1], format: 'rgba8unorm', usage: TEX().TEXTURE_BINDING | TEX().COPY_DST });
     device.queue.writeTexture({ texture: this._whiteTexture }, new Uint8Array([255, 255, 255, 255]), { bytesPerRow: 4 }, { width: 1, height: 1 });
     this._whiteView = this._whiteTexture.createView();
+    this._flatNormalTexture = device.createTexture({ size: [1, 1], format: 'rgba8unorm', usage: TEX().TEXTURE_BINDING | TEX().COPY_DST });
+    device.queue.writeTexture({ texture: this._flatNormalTexture }, new Uint8Array([128, 128, 255, 255]), { bytesPerRow: 4 }, { width: 1, height: 1 });
+    this._flatNormalView = this._flatNormalTexture.createView();
+    this._shadowSampler = device.createSampler({ compare: 'less-equal', magFilter: 'linear', minFilter: 'linear' });
+    // 影が無いフレーム用のダミー深度（1.0 でクリア済み = 全部照らされる）
+    this._dummyShadowTexture = device.createTexture({ size: [1, 1], format: 'depth32float', usage: TEX().RENDER_ATTACHMENT | TEX().TEXTURE_BINDING, label: 'dummy-shadow' });
+    this._dummyShadowView = this._dummyShadowTexture.createView();
+    {
+      const enc = device.createCommandEncoder({ label: 'dummy-shadow-clear' });
+      const pass = enc.beginRenderPass({ colorAttachments: [], depthStencilAttachment: { view: this._dummyShadowView, depthClearValue: 1, depthLoadOp: 'clear', depthStoreOp: 'store' } });
+      pass.end();
+      device.queue.submit([enc.finish()]);
+    }
+    this._shadowPipelines = new Map();
     this._depthTexture = null; this._depthView = null; this._depthSize = [0, 0];
-    // 画面へ直接描かず、一度オフスクリーンへ描いてからブリットする。
-    // 読み戻し（captureAsync）がスワップチェーンの提示タイミングに依存しなくなり、将来のポストプロセスにも使える。
-    const blitModule = device.createShaderModule({ code: BLIT_WGSL, label: 'massive-blit' });
-    const blitBGL = this._blitBGL = device.createBindGroupLayout({ entries: [
+    // 画面へ直接描かず、一度オフスクリーンへ描いてからポスト（トーンマッピング/
+    // ブルーム合成、無効時は素通し）でスワップチェーンへ出す。読み戻し
+    // （captureAsync）が提示タイミングに依存しない。HDR ポスト有効時は
+    // オフスクリーンを rgba16float にする（1.0 超えを保持）。
+    this._colorFormat = this.format;
+    const postModule = this._shaderModuleChecked(wgslPostModule(), 'massive-post');
+    this._postBGL = device.createBindGroupLayout({ entries: [
       { binding: 0, visibility: SH().FRAGMENT, sampler: { type: 'filtering' } },
-      { binding: 1, visibility: SH().FRAGMENT, texture: { sampleType: 'float' } }
+      { binding: 1, visibility: SH().FRAGMENT, texture: { sampleType: 'float' } },
+      { binding: 2, visibility: SH().FRAGMENT, texture: { sampleType: 'float' } },
+      { binding: 3, visibility: SH().FRAGMENT, buffer: { type: 'uniform' } }
     ] });
-    const blitLayout = device.createPipelineLayout({ bindGroupLayouts: [blitBGL] });
-    this._blitPipeline = device.createRenderPipeline({
-      layout: blitLayout,
-      vertex: { module: blitModule, entryPoint: 'vsMain' },
-      fragment: { module: blitModule, entryPoint: 'fsMain', targets: [{ format: this.format }] },
+    this._postPipeline = device.createRenderPipeline({
+      layout: device.createPipelineLayout({ bindGroupLayouts: [this._postBGL] }),
+      vertex: { module: postModule, entryPoint: 'vsMain' },
+      fragment: { module: postModule, entryPoint: 'fsMain', targets: [{ format: this.format }] },
       primitive: { topology: 'triangle-list', cullMode: 'none' },
       depthStencil: undefined
     });
+    this._postUBO = device.createBuffer({ size: 32, usage: U().UNIFORM | U().COPY_DST, label: 'post-uniforms' });
+    const bloomModule = this._shaderModuleChecked(wgslBloomModule(), 'massive-bloom');
+    this._bloomBGL = device.createBindGroupLayout({ entries: [
+      { binding: 0, visibility: SH().FRAGMENT, sampler: { type: 'filtering' } },
+      { binding: 1, visibility: SH().FRAGMENT, texture: { sampleType: 'float' } },
+      { binding: 2, visibility: SH().FRAGMENT, buffer: { type: 'uniform' } }
+    ] });
+    this._bloomPipeline = device.createRenderPipeline({
+      layout: device.createPipelineLayout({ bindGroupLayouts: [this._bloomBGL] }),
+      vertex: { module: bloomModule, entryPoint: 'vsMain' },
+      fragment: { module: bloomModule, entryPoint: 'fsMain', targets: [{ format: 'rgba16float' }] },
+      primitive: { topology: 'triangle-list', cullMode: 'none' },
+      depthStencil: undefined
+    });
+    this._bloomUBO = device.createBuffer({ size: 32, usage: U().UNIFORM | U().COPY_DST, label: 'bloom-uniforms' });
     this._blitSampler = device.createSampler({ magFilter: 'linear', minFilter: 'linear' });
-    this._colorTexture = null; this._colorView = null; this._colorBindGroup = null; this._colorSize = [0, 0];
+    this._colorTexture = null; this._colorView = null; this._colorSize = [0, 0];
   }
 
-  _ensureColorTarget(width, height) {
-    if (this._colorTexture && this._colorSize[0] === width && this._colorSize[1] === height) return;
+  _ensureColorTarget(width, height, format = this.format) {
+    if (this._colorTexture && this._colorSize[0] === width && this._colorSize[1] === height && this._colorFormat === format) return;
     if (this._colorTexture) this._colorTexture.destroy();
-    this._colorTexture = this.device.createTexture({ size: [width, height], format: this.format, usage: TEX().RENDER_ATTACHMENT | TEX().TEXTURE_BINDING | TEX().COPY_SRC, label: 'offscreen-color' });
+    this._colorFormat = format;
+    this._colorTexture = this.device.createTexture({ size: [width, height], format, usage: TEX().RENDER_ATTACHMENT | TEX().TEXTURE_BINDING | TEX().COPY_SRC, label: 'offscreen-color' });
     this._colorView = this._colorTexture.createView();
-    this._colorBindGroup = this.device.createBindGroup({ layout: this._blitBGL, entries: [{ binding: 0, resource: this._blitSampler }, { binding: 1, resource: this._colorView }] });
     this._colorSize = [width, height];
+  }
+
+  /** 方向光シャドウマップ（depth32float）。サイズ変更で材質バインドグループを無効化する。 */
+  _ensureShadowMap(size) {
+    const maxTex = (this.device.limits && this.device.limits.maxTextureDimension2D) || 8192;
+    const s = Math.max(64, Math.min(4096, maxTex, Math.round(size) || 1024));
+    if (this._shadowTexture && this._shadowSize === s) return s;
+    if (this._shadowTexture) this._shadowTexture.destroy();
+    this._shadowTexture = this.device.createTexture({ size: [s, s], format: 'depth32float', usage: TEX().RENDER_ATTACHMENT | TEX().TEXTURE_BINDING, label: 'directional-shadow' });
+    this._shadowView = this._shadowTexture.createView();
+    this._shadowSize = s; this._shadowGen++;
+    this._textureBGs.clear();
+    return s;
+  }
+
+  _ensureBloomTargets(width, height) {
+    const w = Math.max(1, width >> 1), h = Math.max(1, height >> 1);
+    if (this._bloomA && this._bloomSize[0] === w && this._bloomSize[1] === h) return;
+    for (const t of [this._bloomA, this._bloomB]) if (t) t.texture.destroy();
+    const mk = label => {
+      const texture = this.device.createTexture({ size: [w, h], format: 'rgba16float', usage: TEX().RENDER_ATTACHMENT | TEX().TEXTURE_BINDING, label });
+      return { texture, view: texture.createView() };
+    };
+    this._bloomA = mk('bloom-a'); this._bloomB = mk('bloom-b');
+    this._bloomSize = [w, h];
+  }
+
+  /** WGSL モジュールを作り、コンパイル結果を非同期で stats.wgslErrors へ記録する（実ブラウザのみ意味を持つ）。 */
+  _shaderModuleChecked(code, label) {
+    const m = this.device.createShaderModule({ code, label });
+    if (m && typeof m.getCompilationInfo === 'function') {
+      m.getCompilationInfo().then(info => {
+        for (const msg of (info && info.messages) || []) {
+          if (msg.type === 'error') {
+            const text = label + ' ' + (msg.lineNum || 0) + ':' + (msg.linePos || 0) + ' ' + msg.message;
+            if (!this.stats.wgslErrors.includes(text)) this.stats.wgslErrors.push(text);
+            this.stats.lastError = text;
+            if (typeof console !== 'undefined') console.error('WebGPU WGSL error: ' + text);
+          }
+        }
+      }).catch(() => { /* コンパイル情報が取れない環境では記録しない（偽らない） */ });
+    }
+    return m;
   }
 
   _ensureObjectCapacity(n) {
@@ -312,6 +396,7 @@ export class WebGPUBackend extends RendererBackend {
       normal: geo.normals ? this._makeBuffer(geo.normals, U().VERTEX | U().STORAGE) : null,
       uv: geo.uvs ? this._makeBuffer(geo.uvs, U().VERTEX | U().STORAGE) : null,
       color: geo.colors ? this._makeBuffer(geo.colors, U().VERTEX | U().STORAGE) : null,
+      tangent: geo.tangents ? this._makeBuffer(geo.tangents, U().VERTEX | U().STORAGE) : null,
       index: geo.indices ? this._makeBuffer(geo.indices, U().INDEX) : null,
       indexFormat: geo.indices instanceof Uint32Array ? 'uint32' : 'uint16',
       indexCount: geo.indexCount, vertexCount: geo.vertexCount, triangleCount: geo.triangleCount
@@ -321,17 +406,24 @@ export class WebGPUBackend extends RendererBackend {
   }
   _freeGeometry(geo) {
     const g = geo._gpu.get(this); if (!g) return;
-    for (const b of [g.position, g.normal, g.uv, g.color, g.index]) if (b) b.destroy();
+    for (const b of [g.position, g.normal, g.uv, g.color, g.tangent, g.index]) if (b) b.destroy();
     geo._gpu.delete(this); this._resources.delete(geo);
   }
   _textureData(tex) {
     const w = tex.width, h = tex.height, src = tex.source;
     if (!(w > 0 && h > 0)) return null;
-    const gpuTex = this.device.createTexture({ size: [w, h], format: 'rgba8unorm', usage: TEX().TEXTURE_BINDING | TEX().COPY_DST | TEX().RENDER_ATTACHMENT });
+    // 事前計算ミップ（IBL の GGX 事前フィルタ等）があれば全レベル転送する。
+    // ミップ生成自体はしない（無いテクスチャはレベル0のみ。PARTIAL）。
+    const mips = (tex.mipLevels && tex.mipLevels.length > 1) ? tex.mipLevels : null;
+    const gpuTex = this.device.createTexture({ size: [w, h], format: 'rgba8unorm', mipLevelCount: mips ? mips.length : 1, usage: TEX().TEXTURE_BINDING | TEX().COPY_DST | TEX().RENDER_ATTACHMENT });
     if (src && src.data) {
       let data = src.data instanceof Uint8Array ? src.data : new Uint8Array(src.data.buffer, src.data.byteOffset, src.data.length);
       if (tex.flipY) { const flipped = new Uint8Array(data.length); for (let y = 0; y < h; y++) flipped.set(data.subarray((h - 1 - y) * w * 4, (h - y) * w * 4), y * w * 4); data = flipped; }
       this.device.queue.writeTexture({ texture: gpuTex }, data, { bytesPerRow: w * 4, rowsPerImage: h }, { width: w, height: h });
+      if (mips) for (let i = 1; i < mips.length; i++) {
+        const lv = mips[i];
+        this.device.queue.writeTexture({ texture: gpuTex, mipLevel: i }, lv.data, { bytesPerRow: lv.width * 4, rowsPerImage: lv.height }, { width: lv.width, height: lv.height });
+      }
     } else {
       try { this.device.queue.copyExternalImageToTexture({ source: src }, { texture: gpuTex, flipY: !!tex.flipY }, { width: w, height: h }); }
       catch (e) { gpuTex.destroy(); throw new MassiveEngineError('テクスチャの転送に失敗: ' + (e && e.message ? e.message : e), 'E_TEXTURE_UPLOAD', e); }
@@ -351,7 +443,7 @@ export class WebGPUBackend extends RendererBackend {
   _freeTexture(tex) {
     const g = tex._gpu.get(this); if (!g) return;
     g.texture.destroy(); tex._gpu.delete(this); this._resources.delete(tex);
-    for (const k of Array.from(this._textureBGs.keys())) if (k.startsWith(tex.id + ':')) this._textureBGs.delete(k);
+    this._textureBGs.clear(); // 破棄テクスチャを参照する材質バインドグループを残さない
   }
   _instanced(mesh) {
     const need = Math.max(1, mesh.count);
@@ -654,7 +746,7 @@ export class WebGPUBackend extends RendererBackend {
     const pipeline = device.createRenderPipeline({
       layout: this._gpuDrivenLayout,
       vertex: { module, entryPoint: 'vsMain', buffers: [] },
-      fragment: { module, entryPoint: 'fsMain', targets: [{ format: this.format, blend: blendState }] },
+      fragment: { module, entryPoint: 'fsMain', targets: [{ format: this._colorFormat || this.format, blend: blendState }] },
       primitive: { topology: 'triangle-list', cullMode: material && material.doubleSided ? 'none' : 'back', frontFace: 'ccw' },
       depthStencil: { format: 'depth24plus', depthWriteEnabled: material ? !!material.depthWrite : true, depthCompare: material && material.depthTest === false ? 'always' : 'less-equal' },
       multisample: { count: 1 }
@@ -686,7 +778,7 @@ export class WebGPUBackend extends RendererBackend {
       pass.setPipeline(state.pipeline);
       pass.setBindGroup(0, this._frameBG);
       pass.setBindGroup(1, this._objectBG, [(baseSlot + g) * this._objectStride]);
-      pass.setBindGroup(2, this._textureBindGroup(state.material ? state.material.map : null));
+      pass.setBindGroup(2, this._materialBindGroup(state.material));
       pass.setBindGroup(3, state.bindGroup);
       if (this._gpuDrivenDrawMode === 'cpu') pass.draw(scene.commands.maxDrawVertices, Math.min((this._gpuDrivenCpuCounts || [])[g] || 0, scene.maxCommandsPerGroup));
       else pass.drawIndirect(scene.commands.args.handle, g * 16);
@@ -695,13 +787,54 @@ export class WebGPUBackend extends RendererBackend {
     }
     return groups;
   }
+  /** 材質フィールドを Object uniform へ（OBJECT_LAYOUT）。receiveShadow はメッシュ側の属性。 */
+  _writeMaterialFields(mat, base, receiveShadow) {
+    const d = this._objectData, L = OBJECT_LAYOUT;
+    const m = mat || {};
+    const color = m.color || [1, 1, 1], emissive = m.emissive || [0, 0, 0];
+    d[base + L.color] = color[0]; d[base + L.color + 1] = color[1]; d[base + L.color + 2] = color[2];
+    d[base + L.color + 3] = m.opacity === undefined ? 1 : m.opacity;
+    d[base + L.emissive] = emissive[0]; d[base + L.emissive + 1] = emissive[1]; d[base + L.emissive + 2] = emissive[2];
+    d[base + L.emissive + 3] = m.shininess === undefined ? 32 : m.shininess;
+    d[base + L.params] = m.specular === undefined ? 0.15 : m.specular;
+    d[base + L.params + 1] = m.alphaTest || 0;
+    d[base + L.params + 2] = m.unlit ? 1 : 0;
+    d[base + L.params + 3] = m.map ? 1 : 0;
+    d[base + L.pbrParams] = m.pbr && !m.unlit ? 1 : 0;
+    d[base + L.pbrParams + 1] = m.metallic || 0;
+    d[base + L.pbrParams + 2] = m.roughness === undefined ? 0.5 : m.roughness;
+    d[base + L.pbrParams + 3] = m.envMapIntensity === undefined ? 1 : m.envMapIntensity;
+    d[base + L.pbrParams2] = m.clearcoat || 0;
+    d[base + L.pbrParams2 + 1] = m.clearcoatRoughness === undefined ? 0.08 : m.clearcoatRoughness;
+    d[base + L.pbrParams2 + 2] = m.normalScale === undefined ? 1 : m.normalScale;
+    d[base + L.pbrParams2 + 3] = receiveShadow ? 1 : 0;
+    d[base + L.mapFlags] = m.map ? 1 : 0;
+    d[base + L.mapFlags + 1] = m.normalMap && !m.unlit ? 1 : 0;
+    d[base + L.mapFlags + 2] = m.roughnessMap ? 1 : 0;
+    d[base + L.mapFlags + 3] = m.metallicMap ? 1 : 0;
+    d[base + L.mapFlags2] = m.aoMap ? 1 : 0;
+    d[base + L.mapFlags2 + 1] = m.emissiveMap ? 1 : 0;
+    // UV変換（R13）: 恒等ならフラグを立てない。異方性は WebGPU 未対応（PARTIAL）。
+    const aniso = (m.mapRepeat || m.mapOffset || m.mapRotation) ? normalizeAnisotropySettings(m) : null;
+    const uvOn = !!(aniso && !isIdentityUvTransform(aniso) && (m.map || m.normalMap || m.roughnessMap || m.metallicMap || m.aoMap || m.emissiveMap));
+    d[base + L.mapFlags2 + 2] = uvOn ? 1 : 0;
+    d[base + L.mapFlags2 + 3] = 0;
+    if (uvOn) {
+      d[base + L.uvTransform] = aniso.mapRepeat[0]; d[base + L.uvTransform + 1] = aniso.mapRepeat[1];
+      d[base + L.uvTransform + 2] = aniso.mapOffset[0]; d[base + L.uvTransform + 3] = aniso.mapOffset[1];
+      d[base + L.uvRot] = Math.cos(aniso.mapRotation); d[base + L.uvRot + 1] = Math.sin(aniso.mapRotation);
+    } else {
+      d[base + L.uvTransform] = 1; d[base + L.uvTransform + 1] = 1;
+      d[base + L.uvTransform + 2] = 0; d[base + L.uvTransform + 3] = 0;
+      d[base + L.uvRot] = 1; d[base + L.uvRot + 1] = 0;
+    }
+    d[base + L.uvRot + 2] = 0; d[base + L.uvRot + 3] = 0;
+  }
   _writeMaterialObject(mat, slot) {
     const d = this._objectData, base = slot * (this._objectStride / 4);
     for (let i = 0; i < 16; i++) d[base + i] = (i % 5 === 0) ? 1 : 0;
     for (let i = 0; i < 16; i++) d[base + 16 + i] = (i % 5 === 0) ? 1 : 0;
-    d[base + 32] = mat ? mat.color[0] : 1; d[base + 33] = mat ? mat.color[1] : 1; d[base + 34] = mat ? mat.color[2] : 1; d[base + 35] = mat ? mat.opacity : 1;
-    d[base + 36] = mat ? mat.emissive[0] : 0; d[base + 37] = mat ? mat.emissive[1] : 0; d[base + 38] = mat ? mat.emissive[2] : 0; d[base + 39] = mat ? mat.shininess : 32;
-    d[base + 40] = mat ? mat.specular : 0; d[base + 41] = mat ? mat.alphaTest : 0; d[base + 42] = mat && mat.unlit ? 1 : 0; d[base + 43] = mat && mat.map ? 1 : 0;
+    this._writeMaterialFields(mat, base, false);
   }
 
   /* ---------------- Meshlet / Cluster（P4-B） ---------------- */
@@ -778,7 +911,7 @@ export class WebGPUBackend extends RendererBackend {
         : undefined;
     const pipeline = device.createRenderPipeline({
       layout, vertex: { module, entryPoint: 'vsMain', buffers: [] },
-      fragment: { module, entryPoint: 'fsMain', targets: [{ format: this.format, blend: blendState }] },
+      fragment: { module, entryPoint: 'fsMain', targets: [{ format: this._colorFormat || this.format, blend: blendState }] },
       primitive: { topology: 'triangle-list', cullMode: mat.doubleSided ? 'none' : 'back', frontFace: 'ccw' },
       depthStencil: { format: 'depth24plus', depthWriteEnabled: !!mat.depthWrite, depthCompare: mat.depthTest ? 'less-equal' : 'always' },
       multisample: { count: 1 }
@@ -1026,21 +1159,52 @@ export class WebGPUBackend extends RendererBackend {
 
   /* ================================================================ パイプライン */
   _shaderModule(flags) {
-    const key = `${flags.instanced ? 1 : 0}${flags.uv ? 1 : 0}${flags.vcolor ? 1 : 0}`;
+    const key = `${flags.instanced ? 1 : 0}${flags.uv ? 1 : 0}${flags.vcolor ? 1 : 0}${flags.tangent ? 1 : 0}`;
     let m = this._shaderModules.get(key);
-    if (!m) { m = this.device.createShaderModule({ code: wgslModule(flags), label: 'massive-wgsl-' + key }); this._shaderModules.set(key, m); }
+    if (!m) { m = this._shaderModuleChecked(wgslModule(flags), 'massive-wgsl-' + key); this._shaderModules.set(key, m); }
     return m;
   }
-  _pipeline(flags, { blend = 'none', doubleSided = false, depthWrite = true, depthTest = true } = {}) {
-    const key = `${flags.instanced ? 1 : 0}${flags.uv ? 1 : 0}${flags.vcolor ? 1 : 0}|${blend}|${doubleSided ? 1 : 0}|${depthWrite ? 1 : 0}|${depthTest ? 1 : 0}`;
-    let entry = this._pipelines.get(key);
+  _shadowPipeline(instanced) {
+    let entry = this._shadowPipelines.get(instanced);
     if (entry) return entry;
+    const module = this._shaderModuleChecked(wgslShadowVertex({ instanced }), 'massive-shadow-' + (instanced ? 'inst' : 'mesh'));
+    const buffers = [{ arrayStride: 12, attributes: [{ shaderLocation: 0, offset: 0, format: 'float32x3' }] }];
+    const slots = { position: 0 };
+    if (instanced) {
+      slots.matrix = 1;
+      buffers.push({ arrayStride: 64, stepMode: 'instance', attributes: [0, 1, 2, 3].map(k => ({ shaderLocation: 4 + k, offset: k * 16, format: 'float32x4' })) });
+    }
+    entry = {
+      pipeline: this.device.createRenderPipeline({
+        layout: device0Layout(this),
+        vertex: { module, entryPoint: 'vsMain', buffers },
+        primitive: { topology: 'triangle-list', cullMode: 'back', frontFace: 'ccw' },
+        depthStencil: { format: 'depth32float', depthWriteEnabled: true, depthCompare: 'less-equal', depthBias: 1, depthBiasSlopeScale: 1 },
+        multisample: { count: 1 }
+      }),
+      slots
+    };
+    function device0Layout(self) {
+      if (!self._shadowLayout) self._shadowLayout = self.device.createPipelineLayout({ bindGroupLayouts: [self._bgl0, self._bgl1] });
+      return self._shadowLayout;
+    }
+    this._shadowPipelines.set(instanced, entry);
+    return entry;
+  }
+  _pipeline(flags, { blend = 'none', doubleSided = false, depthWrite = true, depthTest = true } = {}) {
+    const format = this._colorFormat || this.format;
+    const key = `${flags.instanced ? 1 : 0}${flags.uv ? 1 : 0}${flags.vcolor ? 1 : 0}${flags.tangent ? 1 : 0}|${blend}|${doubleSided ? 1 : 0}|${depthWrite ? 1 : 0}|${depthTest ? 1 : 0}|${format}`;
+    // 直前と同じ条件なら文字列キー生成後の Map 参照も省く（連続描画の高速化）
+    if (this._lastPipelineKey === key && this._lastPipelineEntry) return this._lastPipelineEntry;
+    let entry = this._pipelines.get(key);
+    if (entry) { this._lastPipelineKey = key; this._lastPipelineEntry = entry; return entry; }
     const module = this._shaderModule(flags), buffers = [], slots = {};
     let slot = 0;
     slots.position = slot; buffers.push({ arrayStride: 12, attributes: [{ shaderLocation: 0, offset: 0, format: 'float32x3' }] }); slot++;
     slots.normal = slot; buffers.push({ arrayStride: 12, attributes: [{ shaderLocation: 1, offset: 0, format: 'float32x3' }] }); slot++;
     if (flags.uv) { slots.uv = slot; buffers.push({ arrayStride: 8, attributes: [{ shaderLocation: 2, offset: 0, format: 'float32x2' }] }); slot++; }
     if (flags.vcolor) { slots.color = slot; buffers.push({ arrayStride: 12, attributes: [{ shaderLocation: 3, offset: 0, format: 'float32x3' }] }); slot++; }
+    if (flags.tangent) { slots.tangent = slot; buffers.push({ arrayStride: 16, attributes: [{ shaderLocation: 9, offset: 0, format: 'float32x4' }] }); slot++; }
     if (flags.instanced) {
       slots.matrix = slot; buffers.push({ arrayStride: 64, stepMode: 'instance', attributes: [0, 1, 2, 3].map(k => ({ shaderLocation: 4 + k, offset: k * 16, format: 'float32x4' })) }); slot++;
       slots.instColor = slot; buffers.push({ arrayStride: 16, stepMode: 'instance', attributes: [{ shaderLocation: 8, offset: 0, format: 'float32x4' }] }); slot++;
@@ -1054,7 +1218,7 @@ export class WebGPUBackend extends RendererBackend {
       pipeline: this.device.createRenderPipeline({
         layout: this._pipelineLayout,
         vertex: { module, entryPoint: 'vsMain', buffers },
-        fragment: { module, entryPoint: 'fsMain', targets: [{ format: this.format, blend: blendState }] },
+        fragment: { module, entryPoint: 'fsMain', targets: [{ format, blend: blendState }] },
         primitive: { topology: 'triangle-list', cullMode: doubleSided ? 'none' : 'back', frontFace: 'ccw' },
         depthStencil: { format: 'depth24plus', depthWriteEnabled: !!depthWrite, depthCompare: depthTest ? 'less-equal' : 'always' },
         multisample: { count: 1 }
@@ -1062,6 +1226,7 @@ export class WebGPUBackend extends RendererBackend {
       slots
     };
     this._pipelines.set(key, entry); this.stats.pipelines = this._pipelines.size;
+    this._lastPipelineKey = key; this._lastPipelineEntry = entry;
     return entry;
   }
   _sampler(tex) {
@@ -1070,20 +1235,44 @@ export class WebGPUBackend extends RendererBackend {
     let s = this._samplers.get(key);
     if (!s) {
       const addr = v => v === 'repeat' ? 'repeat' : v === 'mirror' ? 'mirror-repeat' : 'clamp-to-edge';
-      s = this.device.createSampler({ addressModeU: addr(ws), addressModeV: addr(wt), magFilter: magF === 'nearest' ? 'nearest' : 'linear', minFilter: minF === 'nearest' ? 'nearest' : 'linear' });
+      s = this.device.createSampler({ addressModeU: addr(ws), addressModeV: addr(wt), magFilter: magF === 'nearest' ? 'nearest' : 'linear', minFilter: minF === 'nearest' ? 'nearest' : 'linear', mipmapFilter: minF === 'mipmap' ? 'linear' : 'nearest' });
       this._samplers.set(key, s);
     }
     return s;
   }
-  _textureBindGroup(tex) {
-    const g = this._texture(tex), key = (tex ? tex.id : 'white') + ':' + (tex ? tex.minFilter + tex.magFilter + tex.wrapS + tex.wrapT : 'default');
+  /**
+   * 材質バインドグループ（group2 全スロット）。マップが無いスロットは白/平坦法線、
+   * env が無ければ白、影が無ければダミー深度を張る（シェーダ側フラグで無効化）。
+   * キャッシュキーは各テクスチャ id+version と env/影世代。同じ材質の連続描画は
+   * 描画ループ側の直前キャッシュでも当たる（stats.materialBindGroupCacheHits）。
+   */
+  _materialBindGroup(mat) {
+    const env = this._env;
+    const idv = t => t ? t.id + '.' + t.version : '-';
+    const key = [mat ? idv(mat.map) : '-', mat ? idv(mat.normalMap) : '-', mat ? idv(mat.roughnessMap) : '-',
+      mat ? idv(mat.metallicMap) : '-', mat ? idv(mat.aoMap) : '-', mat ? idv(mat.emissiveMap) : '-',
+      env ? idv(env.texture) : '-', env && env.brdfLut ? idv(env.brdfLut) : '-',
+      this._shadowGen, mat && mat.map ? mat.map.minFilter + mat.map.wrapS + mat.map.wrapT : ''].join('|');
     let bg = this._textureBGs.get(key);
-    if (!bg) {
-      bg = this.device.createBindGroup({ layout: this._bgl2, entries: [{ binding: 0, resource: this._sampler(tex) }, { binding: 1, resource: g ? g.view : this._whiteView }] });
-      this._textureBGs.set(key, bg); this.stats.bindGroups = this._textureBGs.size;
-    }
+    if (bg) return bg;
+    const view = t => { const g = t ? this._texture(t) : null; return g ? g.view : this._whiteView; };
+    bg = this.device.createBindGroup({ layout: this._bgl2, entries: [
+      { binding: 0, resource: this._sampler(mat ? mat.map : null) },
+      { binding: 1, resource: view(mat ? mat.map : null) },
+      { binding: 2, resource: mat && mat.normalMap ? view(mat.normalMap) : this._flatNormalView },
+      { binding: 3, resource: view(mat ? mat.roughnessMap : null) },
+      { binding: 4, resource: view(mat ? mat.metallicMap : null) },
+      { binding: 5, resource: view(mat ? mat.aoMap : null) },
+      { binding: 6, resource: view(mat ? mat.emissiveMap : null) },
+      { binding: 7, resource: view(env ? env.texture : null) },
+      { binding: 8, resource: view(env ? env.brdfLut : null) },
+      { binding: 9, resource: this._shadowSampler },
+      { binding: 10, resource: this._shadowView || this._dummyShadowView }
+    ] });
+    this._textureBGs.set(key, bg); this.stats.bindGroups = this._textureBGs.size;
     return bg;
   }
+  _textureBindGroup(tex) { return this._materialBindGroup(tex ? { map: tex } : null); }
 
   /* ================================================================ 描画 */
   _writeObject(mesh, slot) {
@@ -1094,31 +1283,123 @@ export class WebGPUBackend extends RendererBackend {
     d[base + 20] = _n9[3]; d[base + 21] = _n9[4]; d[base + 22] = _n9[5]; d[base + 23] = 0;
     d[base + 24] = _n9[6]; d[base + 25] = _n9[7]; d[base + 26] = _n9[8]; d[base + 27] = 0;
     d[base + 28] = 0; d[base + 29] = 0; d[base + 30] = 0; d[base + 31] = 1;
-    const mat = mesh.material;
-    d[base + 32] = mat.color[0]; d[base + 33] = mat.color[1]; d[base + 34] = mat.color[2]; d[base + 35] = mat.opacity;
-    d[base + 36] = mat.emissive[0]; d[base + 37] = mat.emissive[1]; d[base + 38] = mat.emissive[2]; d[base + 39] = mat.shininess;
-    d[base + 40] = mat.specular; d[base + 41] = mat.alphaTest; d[base + 42] = mat.unlit ? 1 : 0; d[base + 43] = mat.map ? 1 : 0;
+    this._writeMaterialFields(mesh.material, base, !!mesh.receiveShadow);
   }
-  _writeFrame(camera, scene, dirs, pts, ambient, time) {
-    const d = this._frameData, vp = camera.viewProjection;
-    for (let i = 0; i < 16; i++) d[i] = vp[i];
-    d[16] = camera._world[12]; d[17] = camera._world[13]; d[18] = camera._world[14]; d[19] = 0;
-    d[20] = ambient[0]; d[21] = ambient[1]; d[22] = ambient[2]; d[23] = 0;
+  _writeFrame(camera, scene, dirs, pts, ambient, time, spots = [], shadow = null) {
+    const d = this._frameData, L = FRAME_LAYOUT;
+    const vp = applyWebGPUClipCorrection(camera.viewProjection);
+    for (let i = 0; i < 16; i++) d[L.viewProj + i] = vp[i];
+    const sm = shadow ? applyWebGPUClipCorrection(shadow.mat) : null;
+    for (let i = 0; i < 16; i++) d[L.shadowMat + i] = sm ? sm[i] : (i % 5 === 0 ? 1 : 0);
+    d[L.camPos] = camera._world[12]; d[L.camPos + 1] = camera._world[13]; d[L.camPos + 2] = camera._world[14]; d[L.camPos + 3] = 0;
+    d[L.ambient] = ambient[0]; d[L.ambient + 1] = ambient[1]; d[L.ambient + 2] = ambient[2]; d[L.ambient + 3] = 0;
     for (let i = 0; i < MAX_DIR; i++) {
-      const l = dirs[i], o = 24 + i * 4;
-      if (l) { const dd = l.direction, len = Math.hypot(dd[0], dd[1], dd[2]) || 1; d[o] = dd[0] / len; d[o + 1] = dd[1] / len; d[o + 2] = dd[2] / len; d[o + 3] = 0; d[32 + i * 4] = l.color[0] * l.intensity; d[32 + i * 4 + 1] = l.color[1] * l.intensity; d[32 + i * 4 + 2] = l.color[2] * l.intensity; }
-      else { d[o] = 0; d[o + 1] = -1; d[o + 2] = 0; d[o + 3] = 0; d[32 + i * 4] = d[32 + i * 4 + 1] = d[32 + i * 4 + 2] = 0; }
+      const l = dirs[i], o = L.dirDir + i * 4, c = L.dirColor + i * 4;
+      if (l) { const dd = l.direction, len = Math.hypot(dd[0], dd[1], dd[2]) || 1; d[o] = dd[0] / len; d[o + 1] = dd[1] / len; d[o + 2] = dd[2] / len; d[o + 3] = 0; d[c] = l.color[0] * l.intensity; d[c + 1] = l.color[1] * l.intensity; d[c + 2] = l.color[2] * l.intensity; d[c + 3] = 0; }
+      else { d[o] = 0; d[o + 1] = -1; d[o + 2] = 0; d[o + 3] = 0; d[c] = d[c + 1] = d[c + 2] = d[c + 3] = 0; }
     }
     for (let i = 0; i < MAX_POINT; i++) {
-      const l = pts[i], o = 40 + i * 4;
-      if (l) { d[o] = l._world[12]; d[o + 1] = l._world[13]; d[o + 2] = l._world[14]; d[o + 3] = l.range; d[72 + i * 4] = l.color[0] * l.intensity; d[72 + i * 4 + 1] = l.color[1] * l.intensity; d[72 + i * 4 + 2] = l.color[2] * l.intensity; d[72 + i * 4 + 3] = 0; }
-      else { d[o] = d[o + 1] = d[o + 2] = 0; d[o + 3] = 1; d[72 + i * 4] = d[72 + i * 4 + 1] = d[72 + i * 4 + 2] = 0; }
+      const l = pts[i], o = L.pointPos + i * 4, c = L.pointColor + i * 4;
+      if (l) { d[o] = l._world[12]; d[o + 1] = l._world[13]; d[o + 2] = l._world[14]; d[o + 3] = l.range; d[c] = l.color[0] * l.intensity; d[c + 1] = l.color[1] * l.intensity; d[c + 2] = l.color[2] * l.intensity; d[c + 3] = 0; }
+      else { d[o] = d[o + 1] = d[o + 2] = 0; d[o + 3] = 1; d[c] = d[c + 1] = d[c + 2] = d[c + 3] = 0; }
     }
-    d[104] = dirs.length; d[105] = pts.length; d[106] = time || 0; d[107] = 0;
+    for (let i = 0; i < MAX_SPOT; i++) {
+      const l = spots[i], o = L.spotPos + i * 4, dir = L.spotDir + i * 4, c = L.spotColor + i * 4, prm = L.spotParam + i * 4;
+      if (l) {
+        const dd = l.direction, len = Math.hypot(dd[0], dd[1], dd[2]) || 1, outer = l.angle * Math.PI / 180;
+        d[o] = l._world[12]; d[o + 1] = l._world[13]; d[o + 2] = l._world[14]; d[o + 3] = 0;
+        d[dir] = dd[0] / len; d[dir + 1] = dd[1] / len; d[dir + 2] = dd[2] / len; d[dir + 3] = Math.cos(outer);
+        d[c] = l.color[0] * l.intensity; d[c + 1] = l.color[1] * l.intensity; d[c + 2] = l.color[2] * l.intensity; d[c + 3] = Math.max(0.001, l.range);
+        d[prm] = Math.max(Math.cos(outer * (1 - l.penumbra)), Math.cos(outer) + 1e-4); d[prm + 1] = d[prm + 2] = d[prm + 3] = 0;
+      } else {
+        d[o] = d[o + 1] = d[o + 2] = d[o + 3] = 0;
+        d[dir] = 0; d[dir + 1] = -1; d[dir + 2] = 0; d[dir + 3] = 1;
+        d[c] = d[c + 1] = d[c + 2] = 0; d[c + 3] = 1;
+        d[prm] = 1; d[prm + 1] = d[prm + 2] = d[prm + 3] = 0;
+      }
+    }
+    d[L.counts] = dirs.length; d[L.counts + 1] = pts.length; d[L.counts + 2] = spots.length; d[L.counts + 3] = time || 0;
     const fog = scene.fog && scene.fog.enabled ? scene.fog : null;
-    if (fog) { d[108] = fog.color[0]; d[109] = fog.color[1]; d[110] = fog.color[2]; d[111] = fog.near; d[112] = fog.far; d[113] = fog.heightFalloff || 0; d[114] = fog.baseHeight || 0; d[115] = 1; }
-    else { d[108] = d[109] = d[110] = 0; d[111] = 0; d[112] = 1; d[113] = 0; d[114] = 0; d[115] = 0; }
+    if (fog) { d[L.fogColor] = fog.color[0]; d[L.fogColor + 1] = fog.color[1]; d[L.fogColor + 2] = fog.color[2]; d[L.fogColor + 3] = fog.near; d[L.fogParams] = fog.far; d[L.fogParams + 1] = fog.heightFalloff || 0; d[L.fogParams + 2] = fog.baseHeight || 0; d[L.fogParams + 3] = 1; }
+    else { d[L.fogColor] = d[L.fogColor + 1] = d[L.fogColor + 2] = 0; d[L.fogColor + 3] = 0; d[L.fogParams] = 1; d[L.fogParams + 1] = d[L.fogParams + 2] = 0; d[L.fogParams + 3] = 0; }
+    // IBL（equirect + SH）。env が無ければ無効フラグ（解析近似へ）。
+    const env = this._env;
+    for (let i = 0; i < 9; i++) {
+      const o = L.envSh + i * 4;
+      d[o] = env && env.sh ? env.sh[i * 3] : 0;
+      d[o + 1] = env && env.sh ? env.sh[i * 3 + 1] : 0;
+      d[o + 2] = env && env.sh ? env.sh[i * 3 + 2] : 0;
+      d[o + 3] = 0;
+    }
+    d[L.envParams] = env ? env.intensity : 0;
+    d[L.envParams + 1] = env ? Math.max(1, env.mipCount || 1) : 1;
+    d[L.envParams + 2] = env ? 1 : 0;
+    d[L.envParams + 3] = 1; // equirect は RGBE 格納（EnvironmentMap.texture）
+    d[L.envParams2] = env && env.brdfLut ? 1 : 0;
+    d[L.envParams2 + 1] = shadow ? 1 : 0;
+    d[L.envParams2 + 2] = shadow ? 1 / shadow.size : 0;
+    d[L.envParams2 + 3] = shadow ? shadow.darkness : 1;
+    d[L.shadowParams] = shadow ? shadow.bias : 0;
+    d[L.shadowParams + 1] = shadow ? shadow.normalBias : 0;
+    d[L.shadowParams + 2] = shadow ? shadow.softness : 1;
+    d[L.shadowParams + 3] = 0;
     this.device.queue.writeBuffer(this._frameUBO, 0, d);
+  }
+
+  /** 環境の決定（WebGL2 と同じ優先順位）: scene.environment > environmentAuto > 解析近似。 */
+  _updateEnvironment(scene, sunLight) {
+    if (scene.environment) {
+      this._env = scene.environment;
+      this.stats.ibl = 'equirect' + (scene.environment.cubeMap ? ' (cube env sampled as equirect)' : '');
+      return;
+    }
+    const auto = scene.environmentAuto;
+    if (!auto) { this._env = null; this.stats.ibl = 'analytic-approx'; return; }
+    let sunDirection = null;
+    if (sunLight) {
+      const dd = sunLight.direction, l = Math.hypot(dd[0], dd[1], dd[2]) || 1;
+      sunDirection = [-dd[0] / l, -dd[1] / l, -dd[2] / l];
+    }
+    const opts = deriveAnalyticEnvironment({
+      background: scene.background, sunDirection,
+      sunColor: sunLight ? sunLight.color : undefined,
+      sunIntensity: sunLight ? sunLight.intensity : undefined,
+      overrides: auto === true ? {} : auto,
+    });
+    const key = analyticEnvironmentKey(opts);
+    if (!this._autoEnv || key !== this._autoEnvKey) {
+      if (this._autoEnv) this._autoEnv.dispose();
+      this._autoEnv = EnvironmentMap.analytic(opts);
+      this._autoEnvKey = key;
+      this._textureBGs.clear();
+    }
+    this._autoEnv.intensity = opts.intensity;
+    this._env = this._autoEnv;
+    this.stats.ibl = 'analytic-auto-equirect';
+  }
+
+  /**
+   * ポスト設定の解決。対応は toneMapping / bloom のみ。他の有効効果は
+   * stats.postUnsupported に名前を出す（黙って無視・偽装しない）。
+   */
+  _resolvePost(ctx) {
+    const post = ctx.postProcessing && ctx.postProcessing.effects ? ctx.postProcessing : null;
+    const unsupported = [];
+    let tone = null, bloom = null;
+    if (post && post.enabled !== false) {
+      for (const [name, eff] of post.effects) {
+        if (!eff || !eff.enabled) continue;
+        if (name === 'toneMapping') tone = eff;
+        else if (name === 'bloom') bloom = capPostEffectSettings('bloom', eff, ctx.quality || 'high');
+        else unsupported.push(name);
+      }
+      if (post.customShaders && post.customShaders.size) unsupported.push('customShaders');
+    }
+    this.stats.postUnsupported = unsupported;
+    this.stats.post = (tone || bloom)
+      ? [tone ? 'tonemapping:' + tone.mode : null, bloom ? 'bloom' : null].filter(Boolean).join('+')
+      : 'off';
+    return { tone, bloom, hdr: !!(tone || bloom) };
   }
 
   render(scene, camera, ctx = {}) {
@@ -1126,21 +1407,29 @@ export class WebGPUBackend extends RendererBackend {
     if (!this.ready || this.lost) return false;
     const W = this.canvas.width, H = this.canvas.height; if (!(W > 0 && H > 0)) return false;
     const st = this.stats; for (const k of Object.keys(st)) if (typeof st[k] === 'number' && k !== 'pipelines' && k !== 'bindGroups' && k !== 'programs' && !k.startsWith('compute') && !k.startsWith('storage') && !k.startsWith('readback')) st[k] = 0;
+    st.shadows = false; st.shadowCascades = 0;
     const t0 = now();
     scene.updateMatrices();
     camera.updateCamera(W / Math.max(1, H));
     this.frustum.setFromMatrix(camera.viewProjection);
     const lists = scene.collect(this._lists);
     const cam = [camera._world[12], camera._world[13], camera._world[14]];
-    // ライト
-    const ambient = [0, 0, 0], dirs = [], pts = [];
+    // ライト（影つき方向光を先頭へ。シェーダは dir[0] にだけ影を掛ける）
+    const ambient = [0, 0, 0], dirs = [], pts = [], spots = [];
+    let caster = null;
     for (const l of lists.lights) {
       if (l.type === 'AmbientLight') { ambient[0] += l.color[0] * l.intensity; ambient[1] += l.color[1] * l.intensity; ambient[2] += l.color[2] * l.intensity; }
-      else if (l.type === 'DirectionalLight') dirs.push(l);
+      else if (l.type === 'DirectionalLight') { dirs.push(l); if (l.castShadow && !caster) caster = l; }
       else if (l.type === 'PointLight') { l.updateWorldMatrix(); pts.push(l); }
+      else if (l.type === 'SpotLight') { l.updateWorldMatrix(); spots.push(l); }
     }
-    if (pts.length > MAX_POINT) pts.sort((a, b) => Math.hypot(a._world[12] - cam[0], a._world[13] - cam[1], a._world[14] - cam[2]) - Math.hypot(b._world[12] - cam[0], b._world[13] - cam[1], b._world[14] - cam[2]));
-    dirs.length = Math.min(dirs.length, MAX_DIR); pts.length = Math.min(pts.length, MAX_POINT);
+    if (caster) { dirs.splice(dirs.indexOf(caster), 1); dirs.unshift(caster); }
+    const nearDist = l => Math.hypot(l._world[12] - cam[0], l._world[13] - cam[1], l._world[14] - cam[2]);
+    if (pts.length > MAX_POINT) pts.sort((a, b) => nearDist(a) - nearDist(b));
+    if (spots.length > MAX_SPOT) spots.sort((a, b) => nearDist(a) - nearDist(b));
+    dirs.length = Math.min(dirs.length, MAX_DIR); pts.length = Math.min(pts.length, MAX_POINT); spots.length = Math.min(spots.length, MAX_SPOT);
+    this._updateEnvironment(scene, dirs[0] || null);
+    const post = this._resolvePost(ctx);
     // 可視物の収集
     const opaque = [], transp = [];
     for (const m of lists.meshes) {
@@ -1155,38 +1444,123 @@ export class WebGPUBackend extends RendererBackend {
     transp.sort((a, b) => ((a.renderOrder || 0) - (b.renderOrder || 0)) || (dist(b) - dist(a)));
     const total = opaque.length + transp.length;
     const gpuGroupReserve = this._gpuDriven && this._gpuDriven.scene ? this._gpuDriven.scene.groupCount : 0;
-    this._ensureObjectCapacity(Math.max(1, total + gpuGroupReserve));
+    let casterCount = 0;
+    for (const m of lists.meshes) if (m.castShadow && !m.material.transparent && m.material.alphaTest <= 0 && m.geometry.mode === 'triangles') casterCount++;
+    for (const m of lists.instanced) if (m.castShadow && !m.material.transparent && m.material.alphaTest <= 0 && m.geometry.mode === 'triangles' && m.count) casterCount++;
+    this._ensureObjectCapacity(Math.max(1, total + casterCount + gpuGroupReserve));
+    // 方向光の影（単一マップ。品質段 shadowMapSize が上限、ctx.shadows が入切）
+    let shadow = null;
+    const quality = normalizeQualitySettings(ctx.quality || 'high');
+    if (ctx.shadows && caster) {
+      const sh = caster.shadow || {};
+      const size = this._ensureShadowMap(Math.min(sh.mapSize || 2048, ctx.shadowMapSize || quality.shadowMapSize));
+      const e = sh.extent || 30;
+      const c = sh.target || ctx.shadowCenter || [cam[0] - camera._world[8] * e, cam[1] - camera._world[9] * e, cam[2] - camera._world[10] * e];
+      const dd = caster.direction, dl = Math.hypot(dd[0], dd[1], dd[2]) || 1, Ld = [dd[0] / dl, dd[1] / dl, dd[2] / dl];
+      mat4.lookAt(_lv, [c[0] - Ld[0] * e * 2, c[1] - Ld[1] * e * 2, c[2] - Ld[2] * e * 2], c, Math.abs(Ld[1]) > 0.99 ? [1, 0, 0] : [0, 1, 0]);
+      mat4.ortho(_lp, -e, e, -e, e, 0.01, e * 4.5); mat4.multiply(_lvp, _lp, _lv);
+      const ss = scene.shadowSettings || {};
+      shadow = {
+        mat: Float64Array.from(_lvp), size,
+        bias: sh.bias === undefined ? 0.0006 : sh.bias,
+        normalBias: sh.normalBias === undefined ? 0.03 : sh.normalBias,
+        softness: Number.isFinite(ss.softness) ? Math.max(0, Math.min(4, ss.softness)) : 1,
+        darkness: Number.isFinite(ss.darkness) ? Math.max(0, Math.min(1, ss.darkness)) : 1,
+      };
+      st.shadows = true; st.shadowCascades = 1; st.shadowMapSize = size;
+    }
     // コマンド
     let encoder, pass, swap, cullPlan = new Map(), skinPlan = new Map(), meshletPlan = new Map();
     try {
       encoder = this.device.createCommandEncoder({ label: 'massive-frame' });
       swap = this.context.getCurrentTexture();
-      this._ensureDepth(W, H); this._ensureColorTarget(W, H);
+      this._ensureDepth(W, H);
+      this._ensureColorTarget(W, H, post.hdr ? 'rgba16float' : this.format);
+      if (post.bloom) this._ensureBloomTargets(W, H);
       // Resize 時は HZB を「参照を記録する前」に作り直す（破棄済みテクスチャ参照を防ぐ）。
       if (this._hzb) this._ensureHZB(W, H);
       skinPlan = this._prepareSkinning(encoder, opaque.concat(transp));
       meshletPlan = this._prepareMeshlets(encoder, opaque.concat(transp), camera);
       this._prepareGPUDriven(encoder, camera);
       cullPlan = this._prepareInstancedCulling(encoder, lists.instanced, camera);
+    } catch (e) { throw new MassiveEngineError('WebGPU のレンダーパス開始に失敗: ' + (e && e.message ? e.message : e), 'E_WEBGPU_RENDER', e); }
+    this._writeFrame(camera, scene, dirs, pts, ambient, ctx.time || 0, spots, shadow);
+    let slot = 0;
+    // 影パス: castShadow の不透明物だけを深度へ（透明・alphaTest は WebGL2 と同じく除外）
+    if (shadow) {
+      const sp = encoder.beginRenderPass({
+        colorAttachments: [],
+        depthStencilAttachment: { view: this._shadowView, depthClearValue: 1, depthLoadOp: 'clear', depthStoreOp: 'store' }
+      });
+      sp.setBindGroup(0, this._frameBG);
+      let lastShadowPipeline = null, lastShadowPos = null, lastShadowMatrix = null, lastShadowIndex = null;
+      const drawShadow = o => {
+        const instanced = o.type === 'InstancedMesh';
+        const g = this._geometry(o.geometry);
+        const entry = this._shadowPipeline(instanced);
+        if (lastShadowPipeline !== entry.pipeline) { sp.setPipeline(entry.pipeline); lastShadowPipeline = entry.pipeline; st.pipelineSets++; st.stateChanges++; }
+        sp.setBindGroup(1, this._objectBG, [slot * this._objectStride]); st.bindGroupSets++;
+        if (lastShadowPos !== g.position) { sp.setVertexBuffer(entry.slots.position, g.position); lastShadowPos = g.position; st.vertexBufferSets++; st.stateChanges++; }
+        if (instanced) {
+          const ig = this._instanced(o);
+          if (lastShadowMatrix !== ig.matrix) { sp.setVertexBuffer(entry.slots.matrix, ig.matrix); lastShadowMatrix = ig.matrix; st.vertexBufferSets++; st.stateChanges++; }
+          if (g.index) { if (lastShadowIndex !== g.index) { sp.setIndexBuffer(g.index, g.indexFormat); lastShadowIndex = g.index; st.indexBufferSets++; st.stateChanges++; } sp.drawIndexed(g.indexCount, o.count); }
+          else sp.draw(g.vertexCount, o.count);
+        } else if (g.index) {
+          if (lastShadowIndex !== g.index) { sp.setIndexBuffer(g.index, g.indexFormat); lastShadowIndex = g.index; st.indexBufferSets++; st.stateChanges++; }
+          sp.drawIndexed(g.indexCount);
+        } else sp.draw(g.vertexCount);
+        this._writeObject(o, slot); slot++;
+        st.shadowDrawCalls++;
+      };
+      for (const m of lists.meshes) {
+        if (!m.castShadow || m.material.transparent || m.material.alphaTest > 0 || m.geometry.mode !== 'triangles') continue;
+        drawShadow(m);
+      }
+      for (const m of lists.instanced) {
+        if (!m.castShadow || m.material.transparent || m.material.alphaTest > 0 || m.geometry.mode !== 'triangles' || !m.count) continue;
+        drawShadow(m);
+      }
+      sp.end();
+    }
+    try {
       pass = encoder.beginRenderPass({
         colorAttachments: [{ view: this._colorView, clearValue: { r: scene.background[0], g: scene.background[1], b: scene.background[2], a: 1 }, loadOp: 'clear', storeOp: 'store' }],
         depthStencilAttachment: { view: this._depthView, depthClearValue: 1, depthLoadOp: 'clear', depthStoreOp: 'store' }
       });
     } catch (e) { throw new MassiveEngineError('WebGPU のレンダーパス開始に失敗: ' + (e && e.message ? e.message : e), 'E_WEBGPU_RENDER', e); }
-    this._writeFrame(camera, scene, dirs, pts, ambient, ctx.time || 0);
-    pass.setBindGroup(0, this._frameBG);
-    let slot = 0;
+    pass.setBindGroup(0, this._frameBG); st.bindGroupSets++;
+    // 描画状態キャッシュ: 同じパイプライン/材質BG/頂点・インデックスバッファの
+    // 連続描画では set* を省く（不透明は材質・ジオメトリ順にソート済み）。
+    // 見た目は変えない。省いた分は stats.stateChanges 等の実測で確認できる。
+    const state = { pipeline: null, matBG: null, mat: null, vbuf: new Map(), index: null, indexFormat: null, group3: null };
+    const setPipeline = p => { if (state.pipeline !== p) { pass.setPipeline(p); state.pipeline = p; st.pipelineSets++; st.stateChanges++; } };
+    const setMatBG = mat => {
+      if (state.mat === mat && state.matBG) { st.materialBindGroupCacheHits++; return; }
+      const bg = this._materialBindGroup(mat);
+      if (state.matBG !== bg) { pass.setBindGroup(2, bg); state.matBG = bg; st.bindGroupSets++; st.stateChanges++; }
+      state.mat = mat;
+    };
+    const setVBuf = (slotIdx, buf) => {
+      if (state.vbuf.get(slotIdx) !== buf) { pass.setVertexBuffer(slotIdx, buf); state.vbuf.set(slotIdx, buf); st.vertexBufferSets++; st.stateChanges++; }
+    };
+    const setIndex = g => {
+      if (state.index !== g.index || state.indexFormat !== g.indexFormat) {
+        pass.setIndexBuffer(g.index, g.indexFormat); state.index = g.index; state.indexFormat = g.indexFormat;
+        st.indexBufferSets++; st.stateChanges++;
+      }
+    };
     const draw = (o, transparent) => {
       const mat = o.material, instanced = o.type === 'InstancedMesh';
       const g = this._geometry(o.geometry);
+      if (mat.pbr && !mat.unlit) st.pbrDrawCalls++;
       const mp = !instanced ? meshletPlan.get(o) : null;
       if (mp) {
         const rs = this._meshletRenderState(mp.entry, o, g, mat, transparent);
-        pass.setPipeline(rs.pipeline);
-        pass.setBindGroup(0, this._frameBG);
-        pass.setBindGroup(1, this._objectBG, [slot * this._objectStride]);
-        pass.setBindGroup(2, this._textureBindGroup(mat.map));
-        pass.setBindGroup(3, rs.bindGroup);
+        setPipeline(rs.pipeline);
+        pass.setBindGroup(1, this._objectBG, [slot * this._objectStride]); st.bindGroupSets++;
+        setMatBG(mat);
+        if (state.group3 !== rs.bindGroup) { pass.setBindGroup(3, rs.bindGroup); state.group3 = rs.bindGroup; st.bindGroupSets++; st.stateChanges++; }
         if (mp.mode === 'gpu') pass.drawIndirect(mp.entry.visibility.args.handle, 0);
         else pass.draw(mp.entry.hierarchy.maxTrianglesPerMeshlet * 3, mp.visible);
         this._writeObject(o, slot); slot++;
@@ -1194,26 +1568,27 @@ export class WebGPUBackend extends RendererBackend {
         if (mp.mode === 'gpu') st.indirectDraws++; else st.instances += mp.visible;
         return;
       }
-      const flags = { instanced, uv: !!g.uv, vcolor: !!(mat.vertexColors && g.color) };
+      const flags = { instanced, uv: !!g.uv, vcolor: !!(mat.vertexColors && g.color), tangent: !!g.tangent };
       const entry = this._pipeline(flags, { blend: transparent ? (mat.blending === 'additive' ? 'additive' : 'alpha') : 'none', doubleSided: mat.doubleSided, depthWrite: mat.depthWrite, depthTest: mat.depthTest });
-      pass.setPipeline(entry.pipeline);
-      pass.setBindGroup(1, this._objectBG, [slot * this._objectStride]);
-      pass.setBindGroup(2, this._textureBindGroup(mat.map));
-      pass.setVertexBuffer(entry.slots.position, g.position);
-      pass.setVertexBuffer(entry.slots.normal, g.normal);
-      if (flags.uv) pass.setVertexBuffer(entry.slots.uv, g.uv);
-      if (flags.vcolor) pass.setVertexBuffer(entry.slots.color, g.color);
+      setPipeline(entry.pipeline);
+      pass.setBindGroup(1, this._objectBG, [slot * this._objectStride]); st.bindGroupSets++;
+      setMatBG(mat);
+      setVBuf(entry.slots.position, g.position);
+      setVBuf(entry.slots.normal, g.normal);
+      if (flags.uv) setVBuf(entry.slots.uv, g.uv);
+      if (flags.vcolor) setVBuf(entry.slots.color, g.color);
+      if (flags.tangent) setVBuf(entry.slots.tangent, g.tangent);
       const plan = instanced ? cullPlan.get(o) : null;
       if (instanced) {
         const src = plan ? plan.cull : this._instanced(o);
-        pass.setVertexBuffer(entry.slots.matrix, plan ? src.outMatrix : src.matrix);
-        pass.setVertexBuffer(entry.slots.instColor, plan ? src.outColor : src.color);
+        setVBuf(entry.slots.matrix, plan ? src.outMatrix : src.matrix);
+        setVBuf(entry.slots.instColor, plan ? src.outColor : src.color);
       }
       const skin = !instanced ? skinPlan.get(o) : null;
-      if (skin) { skin.integration.apply(pass, entry.slots); st.skinnedMeshes++; st.skinningDispatches++; }
+      if (skin) { skin.integration.apply(pass, entry.slots); state.vbuf.clear(); st.skinnedMeshes++; st.skinningDispatches++; }
       let drawn = instanced ? o.count : 1;
       if (g.index) {
-        pass.setIndexBuffer(g.index, g.indexFormat);
+        setIndex(g);
         if (instanced && plan && plan.mode === 'gpu') { pass.drawIndexedIndirect(plan.cull.args, 0); drawn = -1; }
         else if (instanced) { const n = plan ? plan.visible : o.count; pass.drawIndexed(g.indexCount, n); drawn = n; }
         else pass.drawIndexed(g.indexCount);
@@ -1230,8 +1605,11 @@ export class WebGPUBackend extends RendererBackend {
     for (const o of opaque) draw(o, false);
     for (const o of transp) draw(o, true);
     // GPU Particle: Compute 済みの storage buffer をそのまま描画する（CPU readback なし）。
+    // 注意: 粒子パイプラインはキャンバス形式前提。HDR ポスト併用時は形式不一致に
+    // なり得るため、その組み合わせは未対応として stats に出す。
     for (const sys of this._particleSystems) {
       if (!sys.visible || sys.disposed) continue;
+      if (post.hdr && !st.postUnsupported.includes('gpuParticlesWithHdrPost')) st.postUnsupported.push('gpuParticlesWithHdrPost');
       st.drawCalls += sys._encodeRender(pass, camera);
       st.particleSystems = (st.particleSystems || 0) + 1;
       st.particleInstances = (st.particleInstances || 0) + sys.capacity;
@@ -1240,9 +1618,45 @@ export class WebGPUBackend extends RendererBackend {
     pass.end();
     // このフレームの深度から HZB を作る（次フレームの Occlusion 判定用）。
     if (this._hzbWanted()) this._buildHZB(encoder, camera);
-    // オフスクリーン → スワップチェーンへブリット
+    // ブルーム: 明部抽出 → 横/縦ぼかしを品質段上限の反復だけ
+    let bloomView = this._whiteView;
+    if (post.bloom) {
+      const bw = this._bloomSize[0], bh = this._bloomSize[1];
+      const bloomData = new Float32Array(8);
+      const encodeBloom = (srcView, dstView, mode, dirX, dirY, radius) => {
+        bloomData[0] = mode; bloomData[1] = post.bloom.threshold; bloomData[2] = post.bloom.softKnee || 0; bloomData[3] = radius;
+        bloomData[4] = dirX; bloomData[5] = dirY; bloomData[6] = 1 / bw; bloomData[7] = 1 / bh;
+        this.device.queue.writeBuffer(this._bloomUBO, 0, bloomData);
+        const bp = encoder.beginRenderPass({ colorAttachments: [{ view: dstView, clearValue: { r: 0, g: 0, b: 0, a: 1 }, loadOp: 'clear', storeOp: 'store' }] });
+        bp.setPipeline(this._bloomPipeline);
+        bp.setBindGroup(0, this.device.createBindGroup({ layout: this._bloomBGL, entries: [
+          { binding: 0, resource: this._blitSampler }, { binding: 1, resource: srcView },
+          { binding: 2, resource: { buffer: this._bloomUBO } }
+        ] }));
+        bp.draw(3); bp.end();
+      };
+      encodeBloom(this._colorView, this._bloomA.view, 0, 0, 0, 1);
+      let src = this._bloomA, dst = this._bloomB;
+      const iterations = Math.max(1, Math.min(6, post.bloom.iterations || 3));
+      for (let i = 0; i < iterations; i++) {
+        const radius = (post.bloom.radius || 1) * (1 + i * 0.75);
+        encodeBloom(src.view, dst.view, 1, 1, 0, radius);
+        encodeBloom(dst.view, src.view, 1, 0, 1, radius);
+      }
+      bloomView = src.view;
+    }
+    // ポスト合成（トーンマッピング/ブルーム、無効時は素通し）→ スワップチェーン
+    const toneMode = post.tone ? ({ aces: 1, reinhard: 2, filmic: 3 }[post.tone.mode] || 1) : 0;
+    this.device.queue.writeBuffer(this._postUBO, 0, new Float32Array([
+      toneMode, post.tone ? post.tone.exposure : 1, post.bloom ? 1 : 0, post.bloom ? post.bloom.intensity : 0, 0, 0, 0, 0
+    ]));
     const blit = encoder.beginRenderPass({ colorAttachments: [{ view: swap.createView(), clearValue: { r: 0, g: 0, b: 0, a: 1 }, loadOp: 'clear', storeOp: 'store' }] });
-    blit.setPipeline(this._blitPipeline); blit.setBindGroup(0, this._colorBindGroup); blit.draw(3); blit.end();
+    blit.setPipeline(this._postPipeline);
+    blit.setBindGroup(0, this.device.createBindGroup({ layout: this._postBGL, entries: [
+      { binding: 0, resource: this._blitSampler }, { binding: 1, resource: this._colorView },
+      { binding: 2, resource: bloomView }, { binding: 3, resource: { buffer: this._postUBO } }
+    ] }));
+    blit.draw(3); blit.end();
     const used = slot + gpuDrivenGroups;
     if (used > 0) this.device.queue.writeBuffer(this._objectUBO, 0, this._objectData.subarray(0, used * (this._objectStride / 4)));
     this.device.queue.submit([encoder.finish()]);
@@ -1253,7 +1667,7 @@ export class WebGPUBackend extends RendererBackend {
     return true;
   }
   _countResources(kind) { let n = 0; for (const r of this._resources) { if (kind === 'geometry' && r.positions) n++; else if (kind === 'texture' && r.wrapS !== undefined) n++; } return n; }
-  _estimateGpuBytes() { let b = this._registry.bytes + FRAME_BYTES + this._objectStride * this._objectSlots; for (const r of this._resources) { if (r.positions) { const g = r._gpu.get(this); if (g) b += (g.position ? g.position.size : 0) + (g.index ? g.index.size : 0) + (g.normal ? g.normal.size : 0) + (g.uv ? g.uv.size : 0) + (g.color ? g.color.size : 0); } else if (r.wrapS !== undefined) { const g = r._gpu.get(this); if (g) b += g.width * g.height * 4; } else if (r.matrices) { const ig = r._gpu.get(this); if (ig) b += ig.capacity * 80; } } if (this._depthTexture) b += this._depthSize[0] * this._depthSize[1] * 4; return b; }
+  _estimateGpuBytes() { let b = this._registry.bytes + FRAME_BYTES + this._objectStride * this._objectSlots; for (const r of this._resources) { if (r.positions) { const g = r._gpu.get(this); if (g) b += (g.position ? g.position.size : 0) + (g.index ? g.index.size : 0) + (g.normal ? g.normal.size : 0) + (g.uv ? g.uv.size : 0) + (g.color ? g.color.size : 0); } else if (r.wrapS !== undefined) { const g = r._gpu.get(this); if (g) b += g.width * g.height * 4; } else if (r.matrices) { const ig = r._gpu.get(this); if (ig) b += ig.capacity * 80; } } if (this._depthTexture) b += this._depthSize[0] * this._depthSize[1] * 4; if (this._colorTexture) b += this._colorSize[0] * this._colorSize[1] * (this._colorFormat === 'rgba16float' ? 8 : 4); if (this._shadowTexture) b += this._shadowSize * this._shadowSize * 4; if (this._bloomA) b += this._bloomSize[0] * this._bloomSize[1] * 16; return b; }
 
   /* ================================================================ 読み戻し */
   readPixels() { throw new MassiveEngineError('WebGPU の読み戻しは非同期です。readPixelsAsync() を使ってください。', 'E_BACKEND_UNSUPPORTED'); }
@@ -1261,17 +1675,33 @@ export class WebGPUBackend extends RendererBackend {
     if (!this.ready || this.lost) throw new MassiveEngineError('WebGPU バックエンドが利用できません。', 'E_BACKEND_NOT_READY');
     const tex = this._colorTexture; // オフスクリーン（ブリット前）なので提示後も内容が保持される
     if (!tex) throw new MassiveEngineError('描画してから captureAsync() を呼んでください。', 'E_BACKEND_STATE');
-    const bytesPerRow = Math.ceil(w * 4 / 256) * 256;
+    const hdr = this._colorFormat === 'rgba16float';
+    const bpp = hdr ? 8 : 4;
+    const bytesPerRow = Math.ceil(w * bpp / 256) * 256;
     const buffer = this.device.createBuffer({ size: bytesPerRow * h, usage: U().COPY_DST | U().MAP_READ });
     const encoder = this.device.createCommandEncoder({ label: 'readback' });
     encoder.copyTextureToBuffer({ texture: tex, origin: { x, y } }, { buffer, bytesPerRow }, { width: w, height: h });
     this.device.queue.submit([encoder.finish()]);
     await buffer.mapAsync(typeof GPUMapMode !== 'undefined' ? GPUMapMode.READ : 1);
-    const src = new Uint8Array(buffer.getMappedRange()), out = new Uint8Array(w * h * 4);
-    for (let row = 0; row < h; row++) out.set(src.subarray(row * bytesPerRow, row * bytesPerRow + w * 4), row * w * 4);
+    const mapped = buffer.getMappedRange(), out = new Uint8Array(w * h * 4);
+    if (hdr) {
+      // rgba16float（HDR ポスト有効時）は half float を 0..255 へ変換して返す
+      const src16 = new Uint16Array(mapped);
+      const half = v => { const sgn = (v >> 15) & 1, exp = (v >> 10) & 31, frac = v & 1023;
+        if (exp === 0) return (sgn ? -1 : 1) * (frac / 1024) * Math.pow(2, -14);
+        if (exp === 31) return frac ? NaN : (sgn ? -Infinity : Infinity);
+        return (sgn ? -1 : 1) * (1 + frac / 1024) * Math.pow(2, exp - 15); };
+      for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+        const si = (y * bytesPerRow) / 2 + x * 4, di = (y * w + x) * 4;
+        for (let c = 0; c < 4; c++) out[di + c] = Math.max(0, Math.min(255, Math.round(half(src16[si + c]) * 255)));
+      }
+    } else {
+      const src = new Uint8Array(mapped);
+      for (let row = 0; row < h; row++) out.set(src.subarray(row * bytesPerRow, row * bytesPerRow + w * 4), row * w * 4);
+    }
     buffer.unmap(); buffer.destroy();
     // WebGL の readPixels と同じ RGBA 順に揃える（キャンバスが BGRA の場合）
-    if (this.format === 'bgra8unorm' || this.format === 'bgra8unorm-srgb') for (let i = 0; i < out.length; i += 4) { const t = out[i]; out[i] = out[i + 2]; out[i + 2] = t; }
+    if (!hdr && (this.format === 'bgra8unorm' || this.format === 'bgra8unorm-srgb')) for (let i = 0; i < out.length; i += 4) { const t = out[i]; out[i] = out[i + 2]; out[i + 2] = t; }
     return out;
   }
 
@@ -1540,6 +1970,14 @@ export class WebGPUBackend extends RendererBackend {
     if (this._depthTexture) { this._depthTexture.destroy(); this._depthTexture = null; }
     if (this._colorTexture) { this._colorTexture.destroy(); this._colorTexture = null; }
     if (this._whiteTexture) { this._whiteTexture.destroy(); this._whiteTexture = null; }
+    if (this._shadowTexture) { this._shadowTexture.destroy(); this._shadowTexture = null; }
+    if (this._dummyShadowTexture) { this._dummyShadowTexture.destroy(); this._dummyShadowTexture = null; }
+    if (this._flatNormalTexture) { this._flatNormalTexture.destroy(); this._flatNormalTexture = null; }
+    if (this._bloomA) { this._bloomA.texture.destroy(); this._bloomA = null; }
+    if (this._bloomB) { this._bloomB.texture.destroy(); this._bloomB = null; }
+    if (this._postUBO) { this._postUBO.destroy(); this._postUBO = null; }
+    if (this._bloomUBO) { this._bloomUBO.destroy(); this._bloomUBO = null; }
+    if (this._autoEnv) { this._autoEnv.dispose(); this._autoEnv = null; }
     if (this._frameUBO) { this._frameUBO.destroy(); this._frameUBO = null; }
     if (this._objectUBO) { this._objectUBO.destroy(); this._objectUBO = null; }
     this._pipelines.clear(); this._shaderModules.clear(); this._samplers.clear(); this._textureBGs.clear();

@@ -80,7 +80,8 @@ export class Engine extends Emitter {
     if (typeof o.onError === 'function') this.on('error', o.onError);
     this.backendManager = new BackendManager({ canvas, options: { antialias: o.antialias !== false, powerPreference: o.powerPreference, preserveDrawingBuffer: !!o.preserveDrawingBuffer, gpu: o.gpu, requiredFeatures: o.requiredFeatures || null, requiredLimits: o.requiredLimits || null }, preference: o.backendPreference || null });
     this.backendManager.on('fallback', e => this.emit('warning', { message: e.reason + ' ' + e.used + ' にフォールバックしました。', requested: e.requested, used: e.used }));
-    this.renderer = this.backendManager.create({ backend: o.backend || 'auto', allowFallback: !!o.allowBackendFallback, preference: o.backendPreference || null });
+    this._requestedBackend = o.backend || 'auto'; this._allowBackendFallback = !!o.allowBackendFallback;
+    this.renderer = this.backendManager.create({ backend: this._requestedBackend, allowFallback: this._allowBackendFallback, preference: o.backendPreference || null });
     /** GPU Particle のファクトリ（WebGPU のみ。WebGL2 では create() が E_BACKEND_UNSUPPORTED）。 */
     this.particles = new ParticleManager(this);
     /** GPU / CPU Frustum Culling の管理（engine.culling.setMode('gpu') で InstancedMesh 描画へ反映）。 */
@@ -241,7 +242,9 @@ export class Engine extends Emitter {
     if (this._initPromise) { await this._initPromise; return this; }
     this._initPromise = (async () => {
       if (this._pendingBackend) {
-        await this.renderer.initializeAsync({ canvas: this.canvas, options: this.options });
+        // 非同期初期化失敗時は allowBackendFallback の範囲で WebGL2 へ落とし、
+        // 理由を backendManager.fallbackReason / warning / stats に公開する。
+        this.renderer = await this.backendManager.createAsync({ backend: this._requestedBackend, allowFallback: this._allowBackendFallback, preference: this.options.backendPreference || null });
         if (this.disposed) return;
         this._pendingBackend = null;
         this.gl = this.renderer.gl || null;
@@ -407,6 +410,8 @@ export class Engine extends Emitter {
   /* ---------------- 描画バックエンド ---------------- */
   /** 使用中のバックエンド名（'webgl2' | 'webgpu'）。Native は未実装。 */
   get backendName() { return this.backendManager ? this.backendManager.backendName : null; }
+  /** フォールバックが起きた場合の理由（起きていなければ null）。 */
+  get backendFallbackReason() { return this.backendManager ? this.backendManager.fallbackReason : null; }
   /** 非同期バックエンドの初期化が完了しているか。 */
   get isBackendReady() { return !this._pendingBackend && !!this.renderer; }
   /** バックエンドの能力レポート（limits / extensions / core・enhanced・optional の分類）。 */
@@ -431,7 +436,18 @@ export class Engine extends Emitter {
       renderScale: this.quality.renderScale * ADAPTIVE_STEPS[this.adaptive.enabled ? this.adaptive.level : 0].scale, qualityLevel: this.adaptive.level, canvasWidth: this.canvas.width, canvasHeight: this.canvas.height,
       quality: this.qualityName, frameP50Ms: this._frameStat.percentile(0.5), adaptiveEnabled: this.adaptive.enabled, adaptiveTargetFps: this.adaptive.targetFps,
       initMs: this._initMs, frames: this._frameCount, jobsPending: this.jobs.pending,
-      uploadBytes: r.uploadBytes, vertices: r.vertices, textureBytes: r.textureBytes, visibilityCulled: r.visibilityCulled
+      uploadBytes: r.uploadBytes, vertices: r.vertices, textureBytes: r.textureBytes, visibilityCulled: r.visibilityCulled,
+      // バックエンドと描画状態（速さの確認用。未対応バックエンドでは null/0）
+      backend: this.backendName,
+      backendFallback: this.backendManager ? this.backendManager.fallbackUsed : false,
+      backendFallbackReason: this.backendManager ? this.backendManager.fallbackReason : null,
+      stateChanges: r.stateChanges || 0, programSwitches: r.programSwitches || 0,
+      textureBinds: r.textureBinds || 0, uniformUploads: r.uniformUploads || 0,
+      materialCacheHits: r.materialCacheHits || 0, materialCacheMisses: r.materialCacheMisses || 0,
+      pipelineSets: r.pipelineSets || 0, bindGroupSets: r.bindGroupSets || 0,
+      pbrDrawCalls: r.pbrDrawCalls || 0, shadowMapSize: r.shadowMapSize || 0,
+      ibl: r.ibl || null, post: r.post || null,
+      postUnsupported: r.postUnsupported ? r.postUnsupported.slice() : []
     };
   }
   getStats() { if (!this.stats || !('fps' in this.stats)) this._publishStats(); return Object.assign({}, this.stats); }

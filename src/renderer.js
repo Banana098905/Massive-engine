@@ -4,19 +4,42 @@ import { vertexSource, fragmentSource, MAX_DIR, MAX_POINT, MAX_SPOT, MAX_SHADOW_
 import { RendererBackend } from './render/interface.js';
 import { sortTransparent, reflectionMatrix, reflectionPlaneForMesh, obliqueClipProjection } from './transparent.js';
 import { parseColor } from './util.js';
-import { EnvironmentMap, deriveAnalyticEnvironment, analyticEnvironmentKey } from './ibl.js';
+import { EnvironmentMap, deriveAnalyticEnvironment, analyticEnvironmentKey, halfToFloat } from './ibl.js';
 import { selectReflectionProbes } from './reflection-probe.js';
-import { gerstnerWaves, waterDetailWaves } from './water.js';
+import { gerstnerWaves, waterDetailWaves, causticsWaveCountForResolution, CAUSTICS_IOR } from './water.js';
 import { normalizeColorSpace, srgbToLinearRGB, SRGB_ENCODE_GLSL } from './color-space.js';
 import { normalizeAntialiasSettings, normalizeDepthOfFieldSettings, normalizeMotionBlurSettings, normalizeVignetteSettings, normalizeColorGradeSettings, normalizeBloomFinishSettings, resolveColorGrade } from './camera-finish.js';
 import { normalizeSsrSettings } from './ssr.js';
 import { resolvePcssSettings } from './pcss.js';
 import { normalizeTaaSettings, taaJitter, jitteredViewProjection } from './taa.js';
 import { normalizeVolumetricSettings } from './volumetric.js';
-import { normalizeAoSettings } from './gi.js';
+import { normalizeAoSettings, normalizeDynamicGiSettings, dynamicGiChangeMagnitude, dynamicGiScoreForChange, selectDynamicGiRecaptures } from './gi.js';
 import { capPostEffectSettings, normalizeQualitySettings } from './quality.js';
+import { normalizeAnisotropySettings, isIdentityUvTransform } from './anisotropy.js';
+import { VELOCITY_ENCODE_MAX } from './velocity.js';
+import { normalizeWindSettings } from './vegetation.js';
 
 const WRAP = g => ({ repeat: g.REPEAT, clamp: g.CLAMP_TO_EDGE, mirror: g.MIRRORED_REPEAT });
+/** シェーダフラグの固定順序。プログラムキーを文字列生成せずビットマスク（数値）にする。 */
+export const PROGRAM_FLAG_ORDER = Object.freeze([
+  'DEPTH_ONLY', 'INSTANCED', 'MAP', 'VCOLOR', 'UNLIT', 'ALPHATEST', 'SHADOW_RECV', 'CSM',
+  'MORPH', 'FADE', 'FOG', 'PBR', 'NORMALMAP', 'TANGENT', 'ANISO', 'UVTRANSFORM', 'IBL',
+  'ENV_CUBE', 'PROBE_CUBE', 'BRDFLUT', 'PROBE', 'PBRMAPS', 'SURFACE', 'GERSTNER', 'SPOT',
+  'LSHADOW', 'SUNDISC', 'PHYSKY', 'SSR_GBUFFER', 'AO_INDIRECT', 'PCSS', 'LOCAL_PCSS',
+  'WIND', 'LINEAR', 'MAP_SRGB', 'EMISSIVE_SRGB'
+]);
+const PROGRAM_FLAG_BIT = new Map(PROGRAM_FLAG_ORDER.map((name, i) => [name, 2 ** i]));
+/** フラグ集合 → 数値キー。未知フラグが立っていたら null（呼び出し側で文字列キーへ）。 */
+export function programFlagMask(flags) {
+  let mask = 0;
+  for (const k of Object.keys(flags)) {
+    if (!flags[k]) continue;
+    const bit = PROGRAM_FLAG_BIT.get(k);
+    if (bit === undefined) return null;
+    mask += bit;
+  }
+  return mask;
+}
 const _f32 = new Float32Array(16), _n9 = new Float32Array(9);
 const _bmin = new Float64Array(3), _bmax = new Float64Array(3);
 const _lv = mat4.create(), _lp = mat4.create(), _lvp = mat4.create(), _sm = mat4.create();
@@ -31,13 +54,24 @@ export class WebGL2Renderer extends RendererBackend {
     this.gl = gl; this.disposed = false; this.lost = false;
     this._resources = new Set(); this.frustum = new Frustum(); this._lists = { lights: [], meshes: [], instanced: [], probes: [] }; this._probes = []; this._curProbes = []; this._capturingProbe = false;
     this._opaque = []; this._transp = []; this._frame = 0; this._pass = 0;
-    this.stats = { drawCalls: 0, triangles: 0, instances: 0, visibleObjects: 0, culledObjects: 0, visibleChunks: 0, culledChunks: 0, shadowDrawCalls: 0, uploadMs: 0, uploadBytes: 0, vertices: 0, textureBytes: 0, visibilityCulled: 0, programs: 0, geometries: 0, textures: 0, gpuBytes: 0, shadows: false, shadowCascades: 0, gpuMs: null, gpuTimer: false };
+    this.stats = { drawCalls: 0, triangles: 0, instances: 0, visibleObjects: 0, culledObjects: 0, visibleChunks: 0, culledChunks: 0, shadowDrawCalls: 0, uploadMs: 0, uploadBytes: 0, vertices: 0, textureBytes: 0, visibilityCulled: 0, programs: 0, geometries: 0, textures: 0, gpuBytes: 0, shadows: false, shadowCascades: 0, gpuMs: null, gpuTimer: false, stateChanges: 0, programSwitches: 0, textureBinds: 0, uniformUploads: 0, materialCacheHits: 0, materialCacheMisses: 0 };
     this._init();
   }
   _init() {
     const gl = this.gl;
     this.programs = new Map(); this._bytes = { geo: 0, tex: 0, inst: 0, shadow: 0 };
     this._st = { prog: null, vao: null, depthTest: null, depthWrite: null, blend: null, additive: false, cull: null, tex0: null, tex1: null, tex2: null, tex3: null, tex4: null };
+    this._matCache = null; // 直前の (program, material, depth, 値スナップショット)
+    // uniform 送信回数を数える薄いラッパ（材質+オブジェクト分。フレーム分は含まない）
+    this._gu = {
+      uniform1f: (a, b) => { this.stats.uniformUploads++; gl.uniform1f(a, b); },
+      uniform1i: (a, b) => { this.stats.uniformUploads++; gl.uniform1i(a, b); },
+      uniform2f: (a, b, c) => { this.stats.uniformUploads++; gl.uniform2f(a, b, c); },
+      uniform3f: (a, b, c, d) => { this.stats.uniformUploads++; gl.uniform3f(a, b, c, d); },
+      uniform3fv: (a, b) => { this.stats.uniformUploads++; gl.uniform3fv(a, b); },
+      uniform4f: (a, b, c, d, e) => { this.stats.uniformUploads++; gl.uniform4f(a, b, c, d, e); }
+    };
+    this._normalMatCache = new WeakMap();
     gl.enable(gl.DEPTH_TEST); gl.depthFunc(gl.LEQUAL); gl.enable(gl.CULL_FACE); gl.cullFace(gl.BACK);
     gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
     gl.vertexAttrib3f(1, 0, 1, 0); gl.vertexAttrib2f(2, 0, 0); gl.vertexAttrib3f(3, 1, 1, 1);
@@ -52,7 +86,7 @@ export class WebGL2Renderer extends RendererBackend {
     this.hdrSupported = !!this._hdrExt;
     this.hdrFallbackReason = this.hdrSupported ? null : 'EXT_color_buffer_half_float / EXT_color_buffer_float が無いため RGBA16F へ描画できません';
     this.stats.hdr = 'off'; this.stats.hdrReason = null;
-    this._linear = false; this.stats.colorSpace = 'legacy'; this.stats.colorSpaceReason = null;
+    this._linear = false; this._linearPrev = null; this.stats.colorSpace = 'legacy'; this.stats.colorSpaceReason = null;
     this._postTarget = null; this._postProgram = null; this._postVao = null; this._postRevision = -1;
     this._bloomA = null; this._bloomB = null; this._brightProgram = null; this._blurProgram = null;
     this._msaa = null; this._aoA = null; this._aoB = null; this._aoProgram = null; this._aoBlurProgram = null;
@@ -71,12 +105,24 @@ export class WebGL2Renderer extends RendererBackend {
     this._taaProgram = null; this._taaKey = '';
     // R8: ボリュメトリクス（既定OFF。低解像度レイマーチ、MRT 2出力）
     this.stats.volumetric = 'off'; this._volTarget = null; this._volProgram = null;
+    // 物体速度バッファ（既定OFF。剛体のみ、専用パス。src/velocity.js）
+    this.stats.velocityBuffer = 'off'; this._velocityTarget = null; this._velocityPrograms = null;
+    this._velocityPrev = new WeakMap(); this._velocityTex = null; this._velocityEncoded = false;
+    // 点・スポットのPCSS（既定OFF。光源ごとの設定は vec4 配列で送る）
+    this._localPcssOn = false;
+    this._pointPcss = new Float32Array(MAX_POINT * 4); this._spotPcss = new Float32Array(MAX_SPOT * 4);
+    this._volLocalInfo = { count: 0, unoccluded: 0 };
     // R9: GI（プローブ格子の間接光 + SSAO間接光化。既定OFF互換）
     this.stats.giProbes = 0; this.stats.atmosphere = 'off'; this._atmoLutTex = null; this._atmoLutKey = null; this._aoIndirectTex = null; this._aoIndirectSize = [1, 1]; this._aoDepthTarget = null;
     this._volShadow = null; this._volTime = 0; this._volDummyArray = null;
     this._prevViewProjection = null; this._invViewProjection = mat4.create();
     // 解析環境（scene.environmentAuto）のキャッシュ。本格 IBL があれば使わない
-    this._autoEnv = null; this._autoEnvKey = ''; this.stats.environment = 'analytic-shader'; this.stats.reflectionProbes = 0; this.stats.probeCaptures = 0;
+    this._autoEnv = null; this._autoEnvKey = ''; this._autoEnvCube = false; this.stats.environment = 'analytic-shader'; this.stats.reflectionProbes = 0; this.stats.probeCaptures = 0;
+    // HDRプローブ捕捉+キューブIBL / 動的GI（どちらも既定OFF。statsで状態と理由を公開）
+    this.stats.probeCaptureMode = 'off'; this.stats.probeCaptureFallbackReason = null;
+    this.stats.dynamicGi = 'off'; this.stats.giRecaptures = 0; this.stats.giRecaptureReasons = {};
+    this.stats.giLastRecaptureReason = null; this.stats.giPendingProbes = 0;
+    this._giSnapshot = null; this._giAccum = new Map(); this._giProbePos = new Map();
   }
   /** コンテキスト消失時: すべてのGPUハンドルを無効化（CPU側データは保持）。 */
   handleContextLost() {
@@ -90,26 +136,29 @@ export class WebGL2Renderer extends RendererBackend {
 
   /* ---------- プログラム ---------- */
   _program(flags) {
-    const key = Object.keys(flags).filter(k => flags[k]).sort().join('|');
+    // 毎描画の Object.keys/filter/sort/join を避け、数値マスクをキーにする。
+    const mask = programFlagMask(flags);
+    const key = mask === null ? Object.keys(flags).filter(k => flags[k]).sort().join('|') : mask;
     let p = this.programs.get(key);
     if (p) return p;
-    const gl = this.gl, f = {}; for (const k of key.split('|')) if (k) f[k] = true;
+    const gl = this.gl, f = {}; for (const k of Object.keys(flags)) if (flags[k]) f[k] = true;
+    const keyLabel = Object.keys(f).sort().join('|');
     const compile = (type, src) => {
       const s = gl.createShader(type); gl.shaderSource(s, src); gl.compileShader(s);
-      if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) { const log = gl.getShaderInfoLog(s) || ''; gl.deleteShader(s); throw new MassiveEngineError('シェーダのコンパイルに失敗 [' + key + ']: ' + log, 'E_SHADER'); }
+      if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) { const log = gl.getShaderInfoLog(s) || ''; gl.deleteShader(s); throw new MassiveEngineError('シェーダのコンパイルに失敗 [' + keyLabel + ']: ' + log, 'E_SHADER'); }
       return s;
     };
     const vs = compile(gl.VERTEX_SHADER, vertexSource(f)), fs = compile(gl.FRAGMENT_SHADER, fragmentSource(f));
     const prog = gl.createProgram(); gl.attachShader(prog, vs); gl.attachShader(prog, fs); gl.linkProgram(prog); gl.deleteShader(vs); gl.deleteShader(fs);
     if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) { const log = gl.getProgramInfoLog(prog) || ''; gl.deleteProgram(prog); throw new MassiveEngineError('プログラムのリンクに失敗 [' + key + ']: ' + log, 'E_SHADER'); }
-    p = { program: prog, locs: {}, pass: -1, key, flags: f };
+    p = { program: prog, locs: {}, pass: -1, key: keyLabel, flags: f };
     this.programs.set(key, p); this.stats.programs = this.programs.size; return p;
   }
   /** R3: linear のときだけ作者指定色（sRGB）をリニアへ変換する。legacy は素通し。 */
   _lin(rgb) { return this._linear ? srgbToLinearRGB(rgb) : rgb; }
   _loc(p, n) { let l = p.locs[n]; if (l === undefined) { l = this.gl.getUniformLocation(p.program, n); p.locs[n] = l; } return l; }
-  _use(p) { if (this._st.prog !== p) { this.gl.useProgram(p.program); this._st.prog = p; } }
-  _bindVAO(v) { if (this._st.vao !== v) { this.gl.bindVertexArray(v); this._st.vao = v; } }
+  _use(p) { if (this._st.prog !== p) { this.gl.useProgram(p.program); this._st.prog = p; this.stats.stateChanges++; this.stats.programSwitches++; } }
+  _bindVAO(v) { if (this._st.vao !== v) { this.gl.bindVertexArray(v); this._st.vao = v; this.stats.stateChanges++; } }
 
   _ensurePostTarget(w, h, float = false, ssr = false) {
     const gl = this.gl; let t = this._postTarget;
@@ -400,15 +449,175 @@ void main(){
     return T.tex;
   }
 
+
+  /** 物体速度バッファ用ターゲット（RGBA16F、無ければ RGBA8 符号化 + 深度）。 */
+  _ensureVelocityTarget(w, h, float) {
+    const gl = this.gl; let t = this._velocityTarget;
+    if (t && t.w === w && t.h === h && t.float === float) return t;
+    if (t) { gl.deleteFramebuffer(t.fbo); gl.deleteTexture(t.tex); gl.deleteRenderbuffer(t.depth); }
+    t = { w, h, float, fbo: gl.createFramebuffer(), tex: gl.createTexture(), depth: gl.createRenderbuffer() };
+    gl.activeTexture(gl.TEXTURE5); gl.bindTexture(gl.TEXTURE_2D, t.tex);
+    if (float) gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA16F, w, h, 0, gl.RGBA, gl.HALF_FLOAT, null);
+    else gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, w, h, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    gl.bindRenderbuffer(gl.RENDERBUFFER, t.depth);
+    gl.renderbufferStorage(gl.RENDERBUFFER, gl.DEPTH_COMPONENT24, w, h);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, t.fbo);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, t.tex, 0);
+    gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.RENDERBUFFER, t.depth);
+    const ok = gl.checkFramebufferStatus(gl.FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE;
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.bindTexture(gl.TEXTURE_2D, null); gl.bindRenderbuffer(gl.RENDERBUFFER, null);
+    this._invalidateTexState();
+    if (!ok) { gl.deleteFramebuffer(t.fbo); gl.deleteTexture(t.tex); gl.deleteRenderbuffer(t.depth); this._velocityTarget = null; return null; }
+    this._velocityTarget = t; return t;
+  }
+  _velocityProgram(instanced) {
+    if (!this._velocityPrograms) this._velocityPrograms = {};
+    const key = instanced ? 'instanced' : 'mesh';
+    if (this._velocityPrograms[key]) return this._velocityPrograms[key];
+    const gl = this.gl;
+    const vs = `#version 300 es
+precision highp float;
+layout(location=0) in vec3 a_position;
+${instanced ? 'layout(location=4) in vec4 a_i0;\nlayout(location=5) in vec4 a_i1;\nlayout(location=6) in vec4 a_i2;\nlayout(location=7) in vec4 a_i3;' : ''}
+uniform mat4 u_viewProj;
+uniform mat4 u_curViewProj;
+uniform mat4 u_prevViewProj;
+uniform mat4 u_model;
+uniform mat4 u_prevModel;
+uniform float u_prevValid;
+out vec4 v_curClip;
+out vec4 v_prevClip;
+out float v_valid;
+void main(){
+${instanced ? '  mat4 im = mat4(a_i0, a_i1, a_i2, a_i3);\n  vec4 wp = u_model * (im * vec4(a_position, 1.0));\n  vec4 prevWp = u_prevModel * (im * vec4(a_position, 1.0));' : '  vec4 wp = u_model * vec4(a_position, 1.0);\n  vec4 prevWp = u_prevModel * vec4(a_position, 1.0);'}
+  gl_Position = u_viewProj * wp;
+  v_curClip = u_curViewProj * wp;
+  v_prevClip = u_prevViewProj * prevWp;
+  v_valid = u_prevValid;
+}`;
+    const fs = `#version 300 es
+precision highp float;
+uniform float u_encoded;
+in vec4 v_curClip;
+in vec4 v_prevClip;
+in float v_valid;
+out vec4 outColor;
+void main(){
+  float zero = u_encoded > 0.5 ? 0.5 : 0.0;
+  if (v_valid < 0.5 || v_curClip.w <= 0.0 || v_prevClip.w <= 0.0) { outColor = vec4(zero, zero, 0.0, 1.0); return; }
+  vec2 curUv = v_curClip.xy / v_curClip.w * 0.5 + 0.5;
+  vec2 prevUv = v_prevClip.xy / v_prevClip.w * 0.5 + 0.5;
+  vec2 vel = curUv - prevUv;
+  if (u_encoded > 0.5) vel = clamp(vel / ${(2 * VELOCITY_ENCODE_MAX).toFixed(1)} + 0.5, 0.0, 1.0);
+  outColor = vec4(vel, 1.0, 1.0);
+}`;
+    const compile = (type, src) => { const sh = gl.createShader(type); gl.shaderSource(sh, src); gl.compileShader(sh);
+      if (!gl.getShaderParameter(sh, gl.COMPILE_STATUS)) throw new MassiveEngineError(gl.getShaderInfoLog(sh) || 'velocity shader compile failed', 'E_SHADER'); return sh; };
+    const a = compile(gl.VERTEX_SHADER, vs), b = compile(gl.FRAGMENT_SHADER, fs), prog = gl.createProgram();
+    gl.attachShader(prog, a); gl.attachShader(prog, b); gl.linkProgram(prog); gl.deleteShader(a); gl.deleteShader(b);
+    if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) throw new MassiveEngineError(gl.getProgramInfoLog(prog) || 'velocity shader link failed', 'E_SHADER');
+    const entry = { p: prog, locs: {}, u(n) { if (!(n in this.locs)) this.locs[n] = gl.getUniformLocation(this.p, n); return this.locs[n]; } };
+    this._velocityPrograms[key] = entry; return entry;
+  }
+  /**
+   * 物体速度パス。不透明物だけを前フレームのモデル行列+カメラ行列で
+   * 再投影し、画面空間速度（UV/フレーム）を書く。剛体変換のみで、
+   * 透明物・alphaTest・線・モーフ・フェードは書かない（カメラ再投影へ
+   * 戻る。PARTIAL）。インスタンスは全体の移動だけ（spin・個別行列は対象外）。
+   * rasterVp は本パスと同じ（TAAジッタ込み）で画素を合わせ、速度自体は
+   * ジッタ無しの現在VPで定義する。
+   */
+  _renderVelocity(opaque, camera, rasterVp, w, h, lodBias = 1) {
+    const gl = this.gl;
+    const float = this.hdrSupported;
+    const T = this._ensureVelocityTarget(w, h, float) || (float ? this._ensureVelocityTarget(w, h, false) : null);
+    if (!T) { this._velocityTex = null; this.stats.velocityBuffer = 'unsupported (velocity framebuffer incomplete)'; return null; }
+    this._velocityEncoded = !T.float;
+    gl.bindFramebuffer(gl.FRAMEBUFFER, T.fbo); gl.viewport(0, 0, w, h);
+    const zero = T.float ? 0 : 0.5;
+    gl.clearColor(zero, zero, 0, 1); gl.depthMask(true); gl.enable(gl.DEPTH_TEST); gl.disable(gl.BLEND);
+    gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+    const prevVp = this._prevViewProjection ? Float32Array.from(this._prevViewProjection) : Float32Array.from(camera.viewProjection);
+    const curVp = Float32Array.from(camera.viewProjection);
+    let currentProg = null;
+    const setup = (instanced, mesh) => {
+      const prog = this._velocityProgram(instanced);
+      if (prog !== currentProg) {
+        gl.useProgram(prog.p); currentProg = prog;
+        gl.uniformMatrix4fv(prog.u('u_viewProj'), false, rasterVp);
+        gl.uniformMatrix4fv(prog.u('u_curViewProj'), false, curVp);
+        gl.uniformMatrix4fv(prog.u('u_prevViewProj'), false, prevVp);
+        gl.uniform1f(prog.u('u_encoded'), T.float ? 0 : 1);
+      }
+      const prev = this._velocityPrev.get(mesh);
+      const valid = !!(prev && prev.frame === this._frame - 1 && this._prevViewProjection);
+      for (let i = 0; i < 16; i++) _f32[i] = mesh._world[i];
+      gl.uniformMatrix4fv(prog.u('u_model'), false, _f32);
+      gl.uniformMatrix4fv(prog.u('u_prevModel'), false, valid ? Float32Array.from(prev.mat) : _f32);
+      gl.uniform1f(prog.u('u_prevValid'), valid ? 1 : 0);
+      if (mesh.material.doubleSided) gl.disable(gl.CULL_FACE); else { gl.enable(gl.CULL_FACE); gl.cullFace(gl.BACK); }
+      return prog;
+    };
+    for (const o of opaque) {
+      const geo = o.geometry, mat = o.material;
+      if (mat.transparent || mat.alphaTest > 0 || geo.mode !== 'triangles') continue;
+      if (geo.morph && o.morphRange) continue;
+      if (o.fade !== undefined && o.fade !== null) continue;
+      if (o.type === 'Mesh') {
+        setup(false, o);
+        const g = this._geo(geo); this._bindVAO(g.vao);
+        if (g.index) gl.drawElements(g.mode, g.count, g.indexType, 0); else gl.drawArrays(g.mode, 0, g.count);
+        this.stats.drawCalls++; this.stats.triangles += geo.triangleCount;
+      } else {
+        setup(true, o);
+        const ig = this._inst(o), cam = [camera._world[12], camera._world[13], camera._world[14]];
+        const lods = o.lods, bias = lodBias || 1;
+        for (let c = 0; c < o.chunkCount; c++) {
+          const ch = o.chunks[c]; if (ch.boundsDirty) o.computeChunkBounds(c);
+          const n = Math.min(o.chunkSize, o.count - c * o.chunkSize); if (n <= 0) continue;
+          mat4.transformAABB(_bmin, _bmax, ch.min, ch.max, o._world);
+          const cx = (_bmin[0] + _bmax[0]) / 2, cy = (_bmin[1] + _bmax[1]) / 2, cz = (_bmin[2] + _bmax[2]) / 2;
+          const rad = Math.hypot(_bmax[0] - _bmin[0], _bmax[1] - _bmin[1], _bmax[2] - _bmin[2]) / 2;
+          if (o.frustumCulled && !this.frustum.intersectsAABB(_bmin, _bmax)) continue;
+          const dist = Math.max(0, Math.hypot(cx - cam[0], cy - cam[1], cz - cam[2]) - rad);
+          if (dist > o.maxDistance) continue;
+          let level = 0; const eff = dist / bias; for (let l = 1; l < lods.length; l++) if (eff >= lods[l].distance) level = l;
+          const lgeo = lods[level].geometry, g = this._geo(lgeo), cg = this._chunkGpu(o, ig, c);
+          if (ch.uploadDirty) this._uploadChunk(o, c, cg);
+          this._bindVAO(this._chunkVao(cg, level, g));
+          if (g.index) gl.drawElementsInstanced(g.mode, g.count, g.indexType, 0, n); else gl.drawArraysInstanced(g.mode, 0, g.count, n);
+          this.stats.drawCalls++; this.stats.triangles += lgeo.triangleCount * n;
+        }
+      }
+    }
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    this._st.prog = null; this._st.vao = null; this._st.depthTest = null; this._st.depthWrite = null;
+    this._st.blend = null; this._st.cull = null;
+    this._velocityTex = T.tex;
+    this.stats.velocityBuffer = T.float ? 'on (rigid only)' : 'on (rigid only, RGBA8 encoded)';
+    return T.tex;
+  }
+  /** 速度パス用に今フレームのモデル行列を保存する（次フレームの前行列）。 */
+  _storePrevModels(lists) {
+    for (const list of [lists.meshes, lists.instanced]) for (const o of list) {
+      let entry = this._velocityPrev.get(o);
+      if (!entry) { entry = { frame: -1, mat: new Float64Array(16) }; this._velocityPrev.set(o, entry); }
+      entry.frame = this._frame; entry.mat.set(o._world);
+    }
+  }
+
   /** R7: TAA履歴を捨てる（カメラカット・シーン切替時）。次フレームは現在色のみ。 */
-  resetTaaHistory() { this._taaHistoryValid = false; this._taaFrame = 0; }
+  resetTaaHistory() { this._taaHistoryValid = false; this._taaFrame = 0; this._velocityPrev = new WeakMap(); }
   /**
    * R7: TAA解決。現在のシーン色と、前フレームの蓄積（履歴）を
-   * 深度からのカメラ再投影で混ぜる。ゴースト対策は近傍3x3の
-   * 分散クリッピング + 画面速度による重み低下。物体速度バッファは
-   * 無い（PARTIAL）。戻り値は解決済みテクスチャ（次フレームの履歴）。
+   * 深度からのカメラ再投影で混ぜる。velocityBuffer 有効時は有効な
+   * 物体速度がある画素でそちらを使う。ゴースト対策は近傍3x3の
+   * 分散クリッピング + 画面速度による重み低下。
+   * 戻り値は解決済みテクスチャ（次フレームの履歴）。
    */
-  _renderTAA(colorTex, depthTex, w, h, taa, hdr, jitterPx) {
+  _renderTAA(colorTex, depthTex, w, h, taa, hdr, jitterPx, velocityTex = null) {
     const gl = this.gl;
     const names = ['_taaHistoryA', '_taaHistoryB'];
     const readIdx = this._taaHistoryIndex, writeIdx = 1 - readIdx;
@@ -422,6 +631,7 @@ void main(){
     const prog = this._fullscreenProgram('_taaProgram', `#version 300 es
 precision highp float; precision highp sampler2D;
 uniform sampler2D uCurrent; uniform sampler2D uHistory; uniform sampler2D uDepth;
+uniform sampler2D uVelocity; uniform int uUseVelocity; uniform int uVelocityEncoded;
 uniform vec2 uResolution; uniform vec2 uJitterPx;
 uniform mat4 uInvViewProj; uniform mat4 uPrevViewProj;
 uniform vec4 uParams; // historyWeight, clampGamma, maxVelocity, historyValid
@@ -430,14 +640,25 @@ void main(){
   vec2 uv = gl_FragCoord.xy / uResolution;
   vec3 current = texture(uCurrent, uv).rgb;
   if (uParams.w < 0.5 || uParams.x <= 0.0) { outColor = vec4(current, 1.0); return; }
-  // ジッタでずれたサンプル位置を戻してワールド座標を復元する
+  // ジッタでずれたサンプル位置を戻す
   vec2 sampleUv = uv - uJitterPx / uResolution;
-  float depth = texture(uDepth, uv).r;
-  vec4 world = uInvViewProj * vec4(sampleUv * 2.0 - 1.0, depth * 2.0 - 1.0, 1.0);
-  if (abs(world.w) < 1e-9) { outColor = vec4(current, 1.0); return; }
-  vec4 prevClip = uPrevViewProj * vec4(world.xyz / world.w, 1.0);
-  if (prevClip.w <= 0.0) { outColor = vec4(current, 1.0); return; }
-  vec2 prevUv = prevClip.xy / prevClip.w * 0.5 + 0.5;
+  vec2 prevUv;
+  float velocityPx;
+  vec4 velSample = uUseVelocity == 1 ? texture(uVelocity, uv) : vec4(0.0);
+  if (uUseVelocity == 1 && velSample.b > 0.5) {
+    // 物体速度（剛体のみ）がある画素はそちらで再投影する
+    vec2 vel = uVelocityEncoded == 1 ? (velSample.rg - 0.5) * ${(2 * VELOCITY_ENCODE_MAX).toFixed(1)} : velSample.rg;
+    prevUv = sampleUv - vel;
+    velocityPx = length(vel * uResolution);
+  } else {
+    float depth = texture(uDepth, uv).r;
+    vec4 world = uInvViewProj * vec4(sampleUv * 2.0 - 1.0, depth * 2.0 - 1.0, 1.0);
+    if (abs(world.w) < 1e-9) { outColor = vec4(current, 1.0); return; }
+    vec4 prevClip = uPrevViewProj * vec4(world.xyz / world.w, 1.0);
+    if (prevClip.w <= 0.0) { outColor = vec4(current, 1.0); return; }
+    prevUv = prevClip.xy / prevClip.w * 0.5 + 0.5;
+    velocityPx = length((sampleUv - prevUv) * uResolution);
+  }
   if (prevUv.x < 0.0 || prevUv.x > 1.0 || prevUv.y < 0.0 || prevUv.y > 1.0) { outColor = vec4(current, 1.0); return; }
   vec3 history = texture(uHistory, prevUv).rgb;
   // 近傍3x3の平均と標準偏差で履歴をクリッピング（分散クリッピング）
@@ -450,7 +671,6 @@ void main(){
   mean /= 9.0;
   vec3 sd = sqrt(max(sq / 9.0 - mean * mean, vec3(0.0)));
   history = clamp(history, mean - uParams.y * sd, mean + uParams.y * sd);
-  float velocityPx = length((sampleUv - prevUv) * uResolution);
   float t = clamp(1.0 - velocityPx / uParams.z, 0.0, 1.0);
   float weight = uParams.x * t * t;
   outColor = vec4(mix(current, history, weight), 1.0);
@@ -461,6 +681,9 @@ void main(){
     gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, colorTex); gl.uniform1i(prog.u('uCurrent'), 0);
     gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, read.tex); gl.uniform1i(prog.u('uHistory'), 1);
     gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_2D, depthTex); gl.uniform1i(prog.u('uDepth'), 2);
+    gl.activeTexture(gl.TEXTURE3); gl.bindTexture(gl.TEXTURE_2D, velocityTex || colorTex); gl.uniform1i(prog.u('uVelocity'), 3);
+    gl.uniform1i(prog.u('uUseVelocity'), velocityTex ? 1 : 0);
+    gl.uniform1i(prog.u('uVelocityEncoded'), velocityTex && this._velocityEncoded ? 1 : 0);
     gl.uniform2f(prog.u('uResolution'), w, h);
     gl.uniform2f(prog.u('uJitterPx'), jitterPx[0], jitterPx[1]);
     gl.uniformMatrix4fv(prog.u('uInvViewProj'), false, Float32Array.from(this._invViewProjection));
@@ -469,7 +692,8 @@ void main(){
       (this._taaHistoryValid && this._prevViewProjection) ? 1 : 0);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
     gl.bindTexture(gl.TEXTURE_2D, null); gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, null);
-    gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_2D, null); gl.activeTexture(gl.TEXTURE0);
+    gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_2D, null);
+    gl.activeTexture(gl.TEXTURE3); gl.bindTexture(gl.TEXTURE_2D, null); gl.activeTexture(gl.TEXTURE0);
     this._invalidateTexState();
     this._taaHistoryIndex = writeIdx; this._taaHistoryValid = true;
     this.stats.drawCalls++; this.stats.triangles++;
@@ -512,6 +736,8 @@ void main(){
    * R8: ボリュメトリクス。深度からレイを伸ばし、高度霧+雲スラブ+水中媒質を
    * 単一散乱で積分する。太陽散乱は Henyey-Greenstein 位相関数に影マップの
    * 遮蔽を掛ける（光の筋）。影が無いフレームは遮蔽なし（stats に出す）。
+   * 点・スポットも距離減衰+円錐+位相関数で散乱し、遮蔽はローカル影
+   * アトラスに載った光源だけ（載っていない光源は遮蔽なし。PARTIAL）。
    * 戻り値は { inscatter, transmittance } テクスチャ。合成はトーンマップ前。
    * 式は src/volumetric.js の CPU 参照と同じ。制限は同ファイル冒頭（PARTIAL）。
    */
@@ -539,6 +765,14 @@ uniform vec4 uCloud;
 uniform vec4 uWater;
 uniform int uSteps;
 uniform int uShadowArray;
+uniform sampler2D uLocalShadowMap;
+uniform vec4 uLocalPos[12];
+uniform vec4 uLocalColor[12];
+uniform vec4 uLocalDir[12];
+uniform vec4 uLocalParam[12];
+uniform mat4 uLocalMats[14];
+uniform vec4 uLocalParams;
+uniform vec2 uMultiScatter;
 layout(location = 0) out vec4 outInscatter;
 layout(location = 1) out vec4 outTransmittance;
 vec3 worldAt(vec2 uv, float depth){
@@ -562,6 +796,20 @@ float fbm(vec3 p){
   float v = 0.0; float a = 0.55;
   for (int i = 0; i < 3; i++) { v += a * noise3(p); p = p * 2.13 + vec3(7.7); a *= 0.5; }
   return v;
+}
+int volCubeFace(vec3 d){ vec3 a = abs(d); if (a.x >= a.y && a.x >= a.z) return d.x > 0.0 ? 0 : 1; if (a.y >= a.z) return d.y > 0.0 ? 2 : 3; return d.z > 0.0 ? 4 : 5; }
+float localShadowAt(int idx, vec3 p){
+  float slot = uLocalParam[idx].y;
+  if (slot < 0.0) return 1.0;
+  int tile = int(slot + 0.5);
+  if (uLocalColor[idx].w < 0.5) tile += volCubeFace(p - uLocalPos[idx].xyz);
+  vec4 sp = uLocalMats[tile] * vec4(p, 1.0);
+  if (sp.w <= 0.0) return 1.0;
+  vec3 sc = sp.xyz / sp.w;
+  if (sc.x < 0.0 || sc.x > 1.0 || sc.y < 0.0 || sc.y > 1.0 || sc.z < 0.0 || sc.z > 1.0) return 1.0;
+  vec2 origin = vec2(float(tile % 4), float(tile / 4)) / 4.0;
+  float d = texture(uLocalShadowMap, origin + sc.xy / 4.0).r;
+  return sc.z - uLocalParam[idx].z <= d ? 1.0 : 0.0;
 }
 float shadowAt(vec3 p){
   if (uWater.w < 0.5) return 1.0;
@@ -592,10 +840,13 @@ void main(){
     float extinction;
     vec3 absorption;
     vec3 scatterColor;
+    float msThickness;
+    float msAlbedo;
     if (p.y < uWater.x) {
       extinction = uWater.y;
       absorption = extinction * vec3(1.8, 0.75, 0.45);
       scatterColor = uWaterColor;
+      msThickness = 8.0; msAlbedo = 0.55;
     } else {
       float fog = uFog.x * exp(-max(p.y - uFog.z, 0.0) / uFog.y);
       float cloud = 0.0;
@@ -611,11 +862,45 @@ void main(){
       extinction = fog + cloud;
       absorption = vec3(extinction);
       scatterColor = extinction > 0.0 ? (uFogColor * fog + uCloudColor * cloud) / extinction : uFogColor;
+      msThickness = extinction > 0.0
+        ? (fog * uFog.y * 3.0 + cloud * uCloud.z * 2.0) / extinction : uFog.y * 3.0;
+      msAlbedo = 0.92;
     }
     if (extinction <= 0.0) continue;
     float shadow = shadowAt(p);
+    vec3 localRadiance = vec3(0.0);
+    int localCount = int(uLocalParams.z + 0.5);
+    for (int li = 0; li < 12; li++) {
+      if (li >= localCount) break;
+      vec3 toLightVec = uLocalPos[li].xyz - p;
+      float dist = length(toLightVec);
+      float range = uLocalPos[li].w * uLocalParams.y;
+      float wgt = clamp(1.0 - (dist * dist) / max(range * range, 1e-6), 0.0, 1.0);
+      float att = wgt * wgt;
+      if (att <= 0.0 || dist <= 1e-6) continue;
+      vec3 toLight = toLightVec / dist;
+      float cone = 1.0;
+      if (uLocalColor[li].w > 0.5) {
+        cone = smoothstep(uLocalDir[li].w, uLocalParam[li].x, dot(-toLight, uLocalDir[li].xyz));
+        if (cone <= 0.0) continue;
+      }
+      float lphase = (1.0 - g * g) / pow(max(1.0 + g * g - 2.0 * g * dot(dir, toLight), 1e-6), 1.5);
+      localRadiance += uLocalColor[li].rgb
+        * (uLocalParams.x * att * cone * lphase * localShadowAt(li, p));
+    }
     vec3 radiance = scatterColor * uSunParams.z
-      + uSunColor * uSunParams.x * phase * shadow;
+      + uSunColor * uSunParams.x * phase * shadow + localRadiance;
+    if (uMultiScatter.x > 0.0 && uMultiScatter.y > 1.5) {
+      /* 二重散乱（volumetricMultiScatterSource と同式）: 等方化した
+         直接光が層の光学的厚さに応じた再散乱率で回り込む。
+         影は部分的に埋まり、光の筋が柔らかくなる。order=3 は閉包。 */
+      float rescatter = msAlbedo * (1.0 - exp(-extinction * msThickness));
+      float msFactor = uMultiScatter.y > 2.5
+        ? rescatter / (1.0 - 0.5 * rescatter) : rescatter;
+      float shadowFill = shadow + (1.0 - shadow) * 0.65 * min(msFactor, 1.0);
+      radiance += uMultiScatter.x * msFactor
+        * (uSunColor * uSunParams.x * shadowFill + localRadiance);
+    }
     vec3 segT = exp(-absorption * dt);
     vec3 ratio = extinction / max(absorption, vec3(1e-6));
     inscatter += transmittance * radiance * ratio * (1.0 - segT);
@@ -670,7 +955,60 @@ void main(){
     gl.uniform4f(prog.u('uCloud'), vol.cloudCoverage, vol.cloudBase, vol.cloudThickness, vol.cloudDensity);
     gl.uniform4f(prog.u('uWater'), vol.waterLevel, vol.underwaterDensity, this._volTime, shadow ? 1 : 0);
     gl.uniform1i(prog.u('uSteps'), vol.steps);
+    // 点・スポットの散乱（近い順に品質段の上限まで。遮蔽は影アトラスに載った光源だけ）
+    const localCap = vol.maxLocalLights > 0 ? vol.maxLocalLights : 12;
+    const localList = [];
+    if (vol.localLightIntensity > 0 && vol.localLightRadiusScale > 0 && localCap > 0) {
+      for (let i = 0; i < this._nPt; i++) localList.push({ type: 0, index: i,
+        pos: [this._ptP[i * 3], this._ptP[i * 3 + 1], this._ptP[i * 3 + 2]],
+        color: [this._ptC[i * 4], this._ptC[i * 4 + 1], this._ptC[i * 4 + 2]], range: this._ptC[i * 4 + 3],
+        dir: [0, -1, 0], cosOuter: -1, cosInner: 1,
+        slot: this._localOn ? this._pointShadow[i] : -1, bias: 0.0006 });
+      for (let i = 0; i < this._nSpot; i++) localList.push({ type: 1, index: i,
+        pos: [this._spotP[i * 4], this._spotP[i * 4 + 1], this._spotP[i * 4 + 2]],
+        color: [this._spotC[i * 4], this._spotC[i * 4 + 1], this._spotC[i * 4 + 2]], range: this._spotC[i * 4 + 3],
+        dir: [this._spotD[i * 4], this._spotD[i * 4 + 1], this._spotD[i * 4 + 2]],
+        cosOuter: this._spotD[i * 4 + 3], cosInner: this._spotX[i * 4],
+        slot: this._localOn ? this._spotX[i * 4 + 1] : -1, bias: this._spotX[i * 4 + 2] });
+      localList.sort((a, b) => Math.hypot(a.pos[0] - cam[0], a.pos[1] - cam[1], a.pos[2] - cam[2])
+        - Math.hypot(b.pos[0] - cam[0], b.pos[1] - cam[1], b.pos[2] - cam[2]));
+      localList.length = Math.min(localList.length, localCap);
+    }
+    const lPos = new Float32Array(48), lColor = new Float32Array(48), lDir = new Float32Array(48), lParam = new Float32Array(48);
+    let unoccluded = 0;
+    localList.forEach((l, i) => {
+      lPos.set([...l.pos, l.range], i * 4);
+      lColor.set([...l.color, l.type], i * 4);
+      lDir.set([...l.dir, l.cosOuter], i * 4);
+      lParam.set([l.cosInner, l.slot, l.bias, 0], i * 4);
+      if (l.slot < 0) unoccluded++;
+    });
+    this._volLocalInfo = { count: localList.length, unoccluded };
+    gl.uniform4fv(prog.u('uLocalPos[0]'), lPos);
+    gl.uniform4fv(prog.u('uLocalColor[0]'), lColor);
+    gl.uniform4fv(prog.u('uLocalDir[0]'), lDir);
+    gl.uniform4fv(prog.u('uLocalParam[0]'), lParam);
+    gl.uniformMatrix4fv(prog.u('uLocalMats[0]'), false, this._localMats);
+    gl.uniform4f(prog.u('uLocalParams'), vol.localLightIntensity, vol.localLightRadiusScale, localList.length, this._local ? this._local.tile : 0);
+    gl.uniform2f(prog.u('uMultiScatter'), vol.multiScatter, vol.multiScatterOrder);
+    const localShadowTex = this._localOn && this._local && localList.some(l => l.slot >= 0);
+    gl.activeTexture(gl.TEXTURE3);
+    if (localShadowTex) {
+      gl.bindTexture(gl.TEXTURE_2D, this._local.tex);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_COMPARE_MODE, gl.NONE);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+    } else gl.bindTexture(gl.TEXTURE_2D, depthTex);
+    gl.uniform1i(prog.u('uLocalShadowMap'), 3);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
+    if (localShadowTex) {
+      gl.activeTexture(gl.TEXTURE3); gl.bindTexture(gl.TEXTURE_2D, this._local.tex);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_COMPARE_MODE, gl.COMPARE_REF_TO_TEXTURE);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_COMPARE_FUNC, gl.LEQUAL);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    }
+    gl.activeTexture(gl.TEXTURE3); gl.bindTexture(gl.TEXTURE_2D, null);
     if (shadow) {
       const target = shadow.array ? gl.TEXTURE_2D_ARRAY : gl.TEXTURE_2D;
       gl.activeTexture(gl.TEXTURE1); gl.bindTexture(target, this._shadow.tex);
@@ -710,7 +1048,8 @@ void main(){
       : 'fxaa+msaa' + (this.stats.msaa || ' unavailable');
     if (this._taaOn) this.stats.antialias = 'taa' + (fxaaOn ? '+fxaa' : '') + (aa.enabled && aa.mode !== 'fxaa' ? ' (msaa disabled)' : '');
     this.stats.dof = !dof.enabled ? 'off' : perspective ? 'on' : 'unsupported (perspective camera only)';
-    this.stats.motionBlur = !motion.enabled ? 'off' : !perspective ? 'unsupported (perspective camera only)' : this._prevViewProjection ? 'on (camera only)' : 'warming up (first frame)';
+    this.stats.motionBlur = !motion.enabled ? 'off' : !perspective ? 'unsupported (perspective camera only)' : this._prevViewProjection
+      ? (motion.velocityBuffer && this._velocityTex ? 'on (object velocity)' : 'on (camera only)') : 'warming up (first frame)';
     // R9: mode:'indirect' は主パスで間接光へ適用済み。ここでは最終色に掛けない。
     const aoNorm = normalizeAoSettings(capPostEffectSettings('ao', ao, this._quality || 'high'));
     if (!aoNorm.enabled) this.stats.ao = 'off';
@@ -735,6 +1074,8 @@ void main(){
       const notes = [];
       if (!this._volShadow) notes.push('no shadow map: shafts unoccluded');
       if (this._nDir <= 0) notes.push('no directional light');
+      if (this._volLocalInfo.count > 0 && this._volLocalInfo.unoccluded > 0)
+        notes.push('local lights partly unoccluded');
       if (this._camera._world[13] < vol.waterLevel) notes.push('underwater');
       this.stats.volumetric = 'on' + (notes.length ? ' (' + notes.join('; ') + ')' : '');
     }
@@ -773,6 +1114,7 @@ uniform sampler2D uVolInscatter; uniform sampler2D uVolTransmittance; uniform in
 uniform int uFxaa; uniform float uFxaaStrength;
 uniform int uDof; uniform vec4 uDofParams; uniform vec2 uDofLens; uniform vec2 uCamNearFar;
 uniform int uMotion; uniform vec2 uMotionParams; uniform int uMotionSamples;
+uniform sampler2D uVelocityTex; uniform int uUseVelocity; uniform int uVelocityEncoded;
 uniform mat4 uPrevViewProj; uniform mat4 uInvViewProj;
 uniform int uGrade; uniform vec4 uGradeParams;
 uniform int uVignette; uniform vec3 uVignetteParams;
@@ -798,6 +1140,11 @@ float cocPx(float depth){
   return uDofLens.y * min(1.0, rel * 2.0 * strength);
 }
 vec2 motionVelocity(vec2 uv){
+  if (uUseVelocity == 1) {
+    vec4 velSample = texture(uVelocityTex, uv);
+    if (velSample.b > 0.5)
+      return uVelocityEncoded == 1 ? (velSample.rg - 0.5) * ${(2 * VELOCITY_ENCODE_MAX).toFixed(1)} : velSample.rg;
+  }
   float d = texture(uDepth, uv).r;
   vec4 world = uInvViewProj * vec4(uv * 2.0 - 1.0, d * 2.0 - 1.0, 1.0);
   if (world.w == 0.0) return vec2(0.0);
@@ -943,6 +1290,11 @@ void main(){
     gl.uniform1i(get('uMotion'), motionOn ? 1 : 0);
     gl.uniform2f(get('uMotionParams'), motion.strength, motion.shutter);
     gl.uniform1i(get('uMotionSamples'), motion.samples);
+    // 物体速度は unit 8（ポストパス内）
+    gl.uniform1i(get('uVelocityTex'), 8); gl.activeTexture(gl.TEXTURE8);
+    gl.bindTexture(gl.TEXTURE_2D, motion.velocityBuffer && this._velocityTex ? this._velocityTex : srcTex);
+    gl.uniform1i(get('uUseVelocity'), motion.velocityBuffer && this._velocityTex ? 1 : 0);
+    gl.uniform1i(get('uVelocityEncoded'), this._velocityEncoded ? 1 : 0);
     if (motionOn) {
       gl.uniformMatrix4fv(get('uPrevViewProj'), false, Float32Array.from(this._prevViewProjection));
       gl.uniformMatrix4fv(get('uInvViewProj'), false, Float32Array.from(this._invViewProjection));
@@ -958,7 +1310,7 @@ void main(){
     gl.uniform1i(get('uOutline'), ou.enabled ? 1 : 0); gl.uniform1f(get('uEdge'), ou.threshold || .12); gl.uniform3fv(get('uOutlineColor'), ou.color || [0, 0, 0]);
     for (const [n, v, type] of bindings) { const loc = get(n); if (type === 'float') gl.uniform1f(loc, v); else gl['uniform' + type.slice(-1) + 'fv'](loc, v); }
     gl.drawArrays(gl.TRIANGLES, 0, 3);
-    gl.bindTexture(gl.TEXTURE_2D, null); gl.activeTexture(gl.TEXTURE6); gl.bindTexture(gl.TEXTURE_2D, null); gl.activeTexture(gl.TEXTURE4); gl.bindTexture(gl.TEXTURE_2D, null); gl.activeTexture(gl.TEXTURE3); gl.bindTexture(gl.TEXTURE_2D, null); gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_2D, null); gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, null); gl.activeTexture(gl.TEXTURE5); gl.bindTexture(gl.TEXTURE_2D, null); gl.activeTexture(gl.TEXTURE7); gl.bindTexture(gl.TEXTURE_2D, null); gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, null);
+    gl.bindTexture(gl.TEXTURE_2D, null); gl.activeTexture(gl.TEXTURE6); gl.bindTexture(gl.TEXTURE_2D, null); gl.activeTexture(gl.TEXTURE4); gl.bindTexture(gl.TEXTURE_2D, null); gl.activeTexture(gl.TEXTURE3); gl.bindTexture(gl.TEXTURE_2D, null); gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_2D, null); gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, null); gl.activeTexture(gl.TEXTURE5); gl.bindTexture(gl.TEXTURE_2D, null); gl.activeTexture(gl.TEXTURE7); gl.bindTexture(gl.TEXTURE_2D, null); gl.activeTexture(gl.TEXTURE8); gl.bindTexture(gl.TEXTURE_2D, null); gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, null);
     gl.bindVertexArray(null); gl.depthMask(true); gl.enable(gl.DEPTH_TEST);
     this._st.prog = null; this._st.vao = null; this._st.depthTest = true; this._st.depthWrite = true; this._invalidateTexState();
     this.stats.drawCalls++; this.stats.triangles++;
@@ -1020,7 +1372,69 @@ void main(){
     this._invalidateTexState();
     return this._atmoLutTex;
   }
-  _invalidateTexState() { this._st.tex0 = this._st.tex1 = this._st.tex2 = this._st.tex3 = this._st.tex4 = null; }
+  /** 二重散乱 LUT テクスチャ（RGBA8、F を 0.5 倍で格納。unit13 用）。
+   *  暗部・明部の階調は粗い（PARTIAL。透過率 LUT と同じ扱い）。 */
+  _atmoMsLutTexture(lut) {
+    if (this._atmoMsLutTex && this._atmoMsLutKey === lut) return this._atmoMsLutTex;
+    const gl = this.gl;
+    if (!this._atmoMsLutTex) this._atmoMsLutTex = gl.createTexture();
+    const { width, height, data } = lut;
+    const bytes = new Uint8Array(width * height * 4);
+    for (let i = 0; i < width * height; i++) {
+      bytes[i * 4] = Math.max(0, Math.min(255, Math.round(data[i * 3] * 0.5 * 255)));
+      bytes[i * 4 + 1] = Math.max(0, Math.min(255, Math.round(data[i * 3 + 1] * 0.5 * 255)));
+      bytes[i * 4 + 2] = Math.max(0, Math.min(255, Math.round(data[i * 3 + 2] * 0.5 * 255)));
+      bytes[i * 4 + 3] = 255;
+    }
+    gl.activeTexture(gl.TEXTURE5); // アップロード専用ユニット
+    gl.bindTexture(gl.TEXTURE_2D, this._atmoMsLutTex);
+    gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, 0);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, width, height, 0, gl.RGBA, gl.UNSIGNED_BYTE, bytes);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    this._atmoMsLutKey = lut;
+    this._invalidateTexState();
+    return this._atmoMsLutTex;
+  }
+  _invalidateTexState() { this._st.tex0 = this._st.tex1 = this._st.tex2 = this._st.tex3 = this._st.tex4 = null; this._st.cube4 = this._st.cube14 = this._st.cube15 = null; }
+  /**
+   * キューブマップIBL用テクスチャ（EnvironmentMap.texture の cubeMipLevels）。
+   * 面順 +X,-X,+Y,-Y,+Z,-Z、flipYなし。rgbe8 は RGBA8、rgba16f は
+   * RGBA16F/HALF_FLOAT（半精度の線形フィルタは WebGL2 コア）。
+   */
+  _texCube(tex) {
+    if (!tex || !tex.cubeMipLevels) return null;
+    let g = tex._gpu.get(this);
+    if (g && g.cubeHandle && g.cubeVersion === tex.version) return g.cubeHandle;
+    const gl = this.gl;
+    if (!g) { g = { handle: gl.createTexture(), version: -1, bytes: 0 }; tex._gpu.set(this, g); this._resources.add(tex); }
+    if (!g.cubeHandle) g.cubeHandle = gl.createTexture();
+    gl.activeTexture(gl.TEXTURE5); // アップロード専用ユニット
+    gl.bindTexture(gl.TEXTURE_CUBE_MAP, g.cubeHandle);
+    gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, 0);
+    const half = tex.cubeFormat === 'rgba16f';
+    tex.cubeMipLevels.forEach((lv, level) => {
+      lv.faces.forEach((f, face) => {
+        if (half) gl.texImage2D(gl.TEXTURE_CUBE_MAP_POSITIVE_X + face, level, gl.RGBA16F, f.width, f.height, 0, gl.RGBA, gl.HALF_FLOAT, f.data);
+        else gl.texImage2D(gl.TEXTURE_CUBE_MAP_POSITIVE_X + face, level, gl.RGBA8, f.width, f.height, 0, gl.RGBA, gl.UNSIGNED_BYTE, f.data);
+      });
+    });
+    const levels = tex.cubeMipLevels.length;
+    gl.texParameteri(gl.TEXTURE_CUBE_MAP, gl.TEXTURE_BASE_LEVEL, 0);
+    gl.texParameteri(gl.TEXTURE_CUBE_MAP, gl.TEXTURE_MAX_LEVEL, levels - 1);
+    gl.texParameteri(gl.TEXTURE_CUBE_MAP, gl.TEXTURE_MIN_FILTER, levels > 1 ? gl.LINEAR_MIPMAP_LINEAR : gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_CUBE_MAP, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_CUBE_MAP, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_CUBE_MAP, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_CUBE_MAP, gl.TEXTURE_WRAP_R, gl.CLAMP_TO_EDGE);
+    g.cubeVersion = tex.version;
+    this._bytes.tex += tex.byteSize - g.bytes; g.bytes = tex.byteSize; this.stats.textures = this._countRes('tex');
+    this._invalidateTexState();
+    return g.cubeHandle;
+  }
+  _bindCubeTex(unit, handle) { const k = 'cube' + unit; if (this._st[k] !== handle) { const gl = this.gl; gl.activeTexture(gl.TEXTURE0 + unit); gl.bindTexture(gl.TEXTURE_CUBE_MAP, handle); this._st[k] = handle; } }
   _tex(tex) {
     if (!tex.ready) return this._whiteTex();
     let g = tex._gpu.get(this);
@@ -1047,8 +1461,8 @@ void main(){
     this._invalidateTexState();
     return g.handle;
   }
-  _freeTexture(tex) { const g = tex._gpu.get(this); if (g) { if (!this.gl.isContextLost()) this.gl.deleteTexture(g.handle); this._bytes.tex -= g.bytes; tex._gpu.delete(this); this._resources.delete(tex); this.stats.textures = this._countRes('tex'); this._invalidateTexState(); } }
-  _bindTex(unit, handle) { const k = 'tex' + unit; if (this._st[k] !== handle) { const gl = this.gl; gl.activeTexture(gl.TEXTURE0 + unit); gl.bindTexture(gl.TEXTURE_2D, handle); this._st[k] = handle; } }
+  _freeTexture(tex) { const g = tex._gpu.get(this); if (g) { if (!this.gl.isContextLost()) { this.gl.deleteTexture(g.handle); if (g.cubeHandle) this.gl.deleteTexture(g.cubeHandle); } this._bytes.tex -= g.bytes; tex._gpu.delete(this); this._resources.delete(tex); this.stats.textures = this._countRes('tex'); this._invalidateTexState(); } }
+  _bindTex(unit, handle) { const k = 'tex' + unit; if (this._st[k] !== handle) { const gl = this.gl; gl.activeTexture(gl.TEXTURE0 + unit); gl.bindTexture(gl.TEXTURE_2D, handle); this._st[k] = handle; this.stats.stateChanges++; this.stats.textureBinds++; } }
 
   /* ---------- インスタンスメッシュ ---------- */
   _inst(mesh) {
@@ -1213,6 +1627,7 @@ void main(){
     for (const { light, index } of spots) {
       const pos = [light._world[12], light._world[13], light._world[14]], d = light.direction, l = Math.hypot(d[0], d[1], d[2]) || 1, dir = [d[0] / l, d[1] / l, d[2] / l];
       this._spotX[index * 4 + 1] = slot; this._spotX[index * 4 + 2] = light.shadow.bias;
+      this._spotX[index * 4 + 3] = Math.min(165, light.angle * 2 + 4); // PCSS の frustum 幅換算用
       draw(slot++, pos, dir, Math.abs(dir[1]) > 0.99 ? [1, 0, 0] : [0, 1, 0], Math.min(165, light.angle * 2 + 4), light.range);
     }
     gl.disable(gl.POLYGON_OFFSET_FILL); gl.colorMask(true, true, true, true); gl.bindFramebuffer(gl.FRAMEBUFFER, null);
@@ -1236,12 +1651,12 @@ void main(){
   /* ---------- 描画 ---------- */
   _renderState(mat, transparent) {
     const gl = this.gl, st = this._st, dt = mat.depthTest, dw = mat.depthWrite, bl = transparent, cu = !mat.doubleSided;
-    if (st.depthTest !== dt) { dt ? gl.enable(gl.DEPTH_TEST) : gl.disable(gl.DEPTH_TEST); st.depthTest = dt; }
-    if (st.depthWrite !== dw) { gl.depthMask(dw); st.depthWrite = dw; }
-    if (st.blend !== bl) { bl ? gl.enable(gl.BLEND) : gl.disable(gl.BLEND); st.blend = bl; }
+    if (st.depthTest !== dt) { dt ? gl.enable(gl.DEPTH_TEST) : gl.disable(gl.DEPTH_TEST); st.depthTest = dt; this.stats.stateChanges++; }
+    if (st.depthWrite !== dw) { gl.depthMask(dw); st.depthWrite = dw; this.stats.stateChanges++; }
+    if (st.blend !== bl) { bl ? gl.enable(gl.BLEND) : gl.disable(gl.BLEND); st.blend = bl; this.stats.stateChanges++; }
     // R5: WebGL2 に disablei/colorMaski は無い。透明パスでは drawBuffers を色だけに絞る（drawLists 側）
-    if (bl) { const add = mat.blending === 'additive'; if (st.additive !== add) { add ? gl.blendFunc(gl.SRC_ALPHA, gl.ONE) : gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA); st.additive = add; } }
-    if (st.cull !== cu) { cu ? gl.enable(gl.CULL_FACE) : gl.disable(gl.CULL_FACE); st.cull = cu; }
+    if (bl) { const add = mat.blending === 'additive'; if (st.additive !== add) { add ? gl.blendFunc(gl.SRC_ALPHA, gl.ONE) : gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA); st.additive = add; this.stats.stateChanges++; } }
+    if (st.cull !== cu) { cu ? gl.enable(gl.CULL_FACE) : gl.disable(gl.CULL_FACE); st.cull = cu; this.stats.stateChanges++; }
   }
   _flagsFor(mesh, geo, mat, instanced, shadowRecv) {
     const normalMap = !!(mat.normalMap && !mat.unlit);
@@ -1253,11 +1668,28 @@ void main(){
       ? selectReflectionProbes(this._probes, [mesh._world[12], mesh._world[13], mesh._world[14]])
       : [];
     const hasProbe = this._curProbes.length > 0;
+    // キューブ直接サンプルは、選ばれた全プローブがキューブを持つときだけ
+    // （2DとCubeのサンプラーを同じユニットへ混ぜられないため。混在時は
+    // 従来の equirect 経路で正しく描く。PARTIAL）
+    const probeCube = hasProbe && this._curProbes.every(x => x.probe.environment.cubeMap);
+    const envCube = !!(this._env && this._env.cubeMap);
     const lut = (this._env && this._env.brdfLut) || (hasProbe && this._curProbes[0].probe.environment.brdfLut);
-    return { INSTANCED: instanced, MAP: !!(mat.map), VCOLOR: !!(mat.vertexColors && geo.colors), UNLIT: mat.unlit || geo.mode === 'lines', ALPHATEST: mat.alphaTest > 0, SHADOW_RECV: !!(shadowRecv && mesh.receiveShadow && !mat.unlit), CSM: !!(shadowRecv && mesh.receiveShadow && !mat.unlit && this._csmN > 1), MORPH: !!(geo.morph && mesh.morphRange), FADE: mesh.fade !== undefined && mesh.fade !== null && !mat.transparent, FOG: !!(this._fog && !mesh.skipFog), PBR: !!(mat.pbr && !mat.unlit), NORMALMAP: normalMap, TANGENT: !!(normalMap && geo.tangents), IBL: !!((this._env || hasProbe) && mat.pbr && !mat.unlit && geo.mode !== 'lines'), BRDFLUT: !!(lut && mat.pbr && !mat.unlit), PROBE: hasProbe, PBRMAPS: !!(mat.pbr && !mat.unlit && (mat.roughnessMap || mat.metallicMap || mat.aoMap || mat.emissiveMap)), SURFACE: !!(mat.surface && !mat.unlit), GERSTNER: !!(mat.surface && mat.surface.type === 'water' && !mat.unlit && (mat.surface.settings.gerstnerStrength ?? 1) > 0 && (mat.surface.settings.waveAmplitude ?? 0.08) > 0), SPOT: !!(this._nSpot && !mat.unlit && geo.mode !== 'lines'), LSHADOW: !!(this._localOn && mesh.receiveShadow && !mat.unlit && geo.mode !== 'lines'), SUNDISC: !!(mat.sunDisc && mat.sunDisc.enabled), PHYSKY: !!(mat.physicalSky && mat.physicalSky.enabled && mat.physicalSky.lut),
+    // R13: 異方性は PBR 直接光のみ（水・ガラス・鏡の表面シェーダは対象外）。
+    // anisotropy=0 / 恒等UV ではフラグが立たず従来シェーダと完全同一。
+    // 高速路: 異方性なし+恒等UV（既定の大多数）では正規化オブジェクトを作らない。
+    const rawRepeat = mat.mapRepeat, rawOffset = mat.mapOffset;
+    const uvIdentityRaw = (!rawRepeat || (rawRepeat[0] === 1 && rawRepeat[1] === 1))
+      && (!rawOffset || (rawOffset[0] === 0 && rawOffset[1] === 0)) && !mat.mapRotation;
+    const anisoSettings = (mat.anisotropy > 0 || !uvIdentityRaw) ? normalizeAnisotropySettings(mat) : null;
+    const aniso = !!(mat.pbr && !mat.unlit && !mat.surface && anisoSettings && anisoSettings.anisotropy > 0);
+    const pbrMaps = !!(mat.pbr && !mat.unlit && (mat.roughnessMap || mat.metallicMap || mat.aoMap || mat.emissiveMap));
+    const uvTransform = !!((mat.map || normalMap || pbrMaps) && anisoSettings && !isIdentityUvTransform(anisoSettings));
+    return { INSTANCED: instanced, MAP: !!(mat.map), VCOLOR: !!(mat.vertexColors && geo.colors), UNLIT: mat.unlit || geo.mode === 'lines', ALPHATEST: mat.alphaTest > 0, SHADOW_RECV: !!(shadowRecv && mesh.receiveShadow && !mat.unlit), CSM: !!(shadowRecv && mesh.receiveShadow && !mat.unlit && this._csmN > 1), MORPH: !!(geo.morph && mesh.morphRange), FADE: mesh.fade !== undefined && mesh.fade !== null && !mat.transparent, FOG: !!(this._fog && !mesh.skipFog), PBR: !!(mat.pbr && !mat.unlit), NORMALMAP: normalMap, TANGENT: !!((normalMap || aniso) && geo.tangents), ANISO: aniso, UVTRANSFORM: uvTransform, IBL: !!((this._env || hasProbe) && mat.pbr && !mat.unlit && geo.mode !== 'lines'), ENV_CUBE: !!(envCube && mat.pbr && !mat.unlit && geo.mode !== 'lines'), PROBE_CUBE: probeCube, BRDFLUT: !!(lut && mat.pbr && !mat.unlit), PROBE: hasProbe, PBRMAPS: pbrMaps, SURFACE: !!(mat.surface && !mat.unlit), GERSTNER: !!(mat.surface && mat.surface.type === 'water' && !mat.unlit && (mat.surface.settings.gerstnerStrength ?? 1) > 0 && (mat.surface.settings.waveAmplitude ?? 0.08) > 0), SPOT: !!(this._nSpot && !mat.unlit && geo.mode !== 'lines'), LSHADOW: !!(this._localOn && mesh.receiveShadow && !mat.unlit && geo.mode !== 'lines'), SUNDISC: !!(mat.sunDisc && mat.sunDisc.enabled), PHYSKY: !!(mat.physicalSky && mat.physicalSky.enabled && mat.physicalSky.lut),
       SSR_GBUFFER: !!this._ssrActive,
       AO_INDIRECT: !!(this._aoIndirectTex && !mat.unlit && !mat.transparent && geo.mode !== 'lines' && !mat.surface),
       PCSS: !!(shadowRecv && mesh.receiveShadow && !mat.unlit && this._pcssOn),
+      LOCAL_PCSS: !!(this._localOn && mesh.receiveShadow && !mat.unlit && geo.mode !== 'lines' && this._localPcssOn),
+      WIND: !!(Number.isFinite(mat.windStrength) && mat.windStrength > 0 && !mat.surface && geo.mode !== 'lines'),
       LINEAR: !!this._linear,
       MAP_SRGB: !!(this._linear && mat.map && mat.map.colorSpace !== 'linear'),
       EMISSIVE_SRGB: !!(this._linear && mat.emissiveMap && mat.emissiveMap.colorSpace !== 'linear') };
@@ -1270,7 +1702,7 @@ void main(){
    * 太陽・背景が変わったときだけ量子化キーで焼き直し、intensity は即時反映。
    */
   _updateAutoEnvironment(scene, sunLight) {
-    if (scene.environment) { this._env = scene.environment; this.stats.environment = scene.environment.prefiltered ? 'ibl-ggx' : 'ibl'; return; }
+    if (scene.environment) { this._env = scene.environment; this.stats.environment = (scene.environment.prefiltered ? 'ibl-ggx' : 'ibl') + (scene.environment.cubeMap ? '-cube' : ''); return; }
     const auto = scene.environmentAuto;
     if (!auto) { this._env = null; this.stats.environment = 'analytic-shader'; return; }
     let sunDirection = null;
@@ -1290,14 +1722,16 @@ void main(){
       for (const k of ['skyTop', 'skyHorizon', 'ground', 'groundHorizon', 'sunColor']) opts[k] = srgbToLinearRGB(opts[k]);
     }
     const key = analyticEnvironmentKey(opts);
-    if (!this._autoEnv || key !== this._autoEnvKey) {
+    const wantCube = !!(auto && typeof auto === 'object' && auto.cubeMap);
+    if (!this._autoEnv || key !== this._autoEnvKey || wantCube !== this._autoEnvCube) {
       if (this._autoEnv) this._autoEnv.dispose();
-      this._autoEnv = EnvironmentMap.analytic(opts);
+      this._autoEnv = EnvironmentMap.analytic({ ...opts, cubeMap: wantCube, cubeResolution: auto.cubeResolution, cubeFormat: auto.cubeFormat });
       this._autoEnvKey = key;
+      this._autoEnvCube = wantCube;
     }
     this._autoEnv.intensity = opts.intensity;
     this._env = this._autoEnv;
-    this.stats.environment = this._autoEnv.prefiltered ? 'analytic-auto-ggx' : 'analytic-auto';
+    this.stats.environment = (this._autoEnv.prefiltered ? 'analytic-auto-ggx' : 'analytic-auto') + (this._autoEnv.cubeMap ? '-cube' : '');
   }
   /** R6: 影テクスチャをユニット1へ。PCSS 時は生深度を読むため比較モードを切り、
    *  NEAREST にする（手動PCFがフィルタを担う）。従来は比較モード+LINEAR（ハードウェアPCF）。
@@ -1322,10 +1756,17 @@ void main(){
     if (p.flags.IBL) {
       // 全体環境が無くプローブだけの場合も、ダミーを張って強さ0にする（プローブ側で上書きされる）
       const env = this._env;
-      gl.uniform1i(L('u_envMap'), 4); this._bindTex(4, env ? this._tex(env.texture) : this._whiteTex());
+      if (p.flags.ENV_CUBE && env) {
+        gl.uniform1i(L('u_envCube'), 4); this._bindCubeTex(4, this._texCube(env.texture));
+        gl.uniform1f(L('u_envMipCount'), env.cubeMipCount);
+        gl.uniform4f(L('u_envParam'), env.cubeFormat === 'rgba16f' ? 0 : 1, 0, 0, 0);
+      } else {
+        gl.uniform1i(L('u_envMap'), 4); this._bindTex(4, env ? this._tex(env.texture) : this._whiteTex());
+        gl.uniform1f(L('u_envMipCount'), env ? env.mipCount : 1);
+        gl.uniform4f(L('u_envParam'), 1, 0, 0, 0);
+      }
       gl.uniform3fv(L('u_envSh'), env ? env.sh : new Float32Array(27));
       gl.uniform1f(L('u_envIntensity'), env ? env.intensity : 0);
-      gl.uniform1f(L('u_envMipCount'), env ? env.mipCount : 1);
       if (p.flags.BRDFLUT) {
         const lut = (env && env.brdfLut) || (this._probes.find(pr => pr.environment && pr.environment.brdfLut) || {}).environment?.brdfLut;
         if (lut) { gl.uniform1i(L('u_brdfLut'), 13); this._bindTex(13, this._tex(lut)); }
@@ -1335,6 +1776,19 @@ void main(){
     if (p.flags.LSHADOW) {
       gl.uniformMatrix4fv(L('u_localMats'), false, this._localMats); gl.uniform1fv(L('u_pointShadow'), this._pointShadow); gl.uniform1f(L('u_localSoft'), Math.max(0.0, this._shadowSoft)); gl.uniform1f(L('u_localDark'), this._shadowDark); gl.uniform1f(L('u_localTile'), this._local.tile);
       gl.uniform1i(L('u_localMap'), 8); gl.activeTexture(gl.TEXTURE8); gl.bindTexture(gl.TEXTURE_2D, this._local.tex); // unit7 は段階3 u_reflectTex 使用中のため 8 へ
+      // 点・スポットPCSS時は生深度を読む（比較モードを切り NEAREST）。従来は比較+LINEAR。
+      if (p.flags.LOCAL_PCSS) {
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_COMPARE_MODE, gl.NONE);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+        gl.uniform4fv(L('u_pointPcss[0]'), this._pointPcss);
+        gl.uniform4fv(L('u_spotPcss[0]'), this._spotPcss);
+      } else {
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_COMPARE_MODE, gl.COMPARE_REF_TO_TEXTURE);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_COMPARE_FUNC, gl.LEQUAL);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+      }
     }
     if (p.flags.SHADOW_RECV) {
       gl.uniform1f(L('u_shadowSoft'), this._shadowSoft); gl.uniform1f(L('u_shadowDark'), this._shadowDark);
@@ -1351,58 +1805,135 @@ void main(){
       }
     }
   }
+  /**
+   * 材質 uniform の値スナップショット。直前と同じ (program, material, depth) で
+   * 値も不変なら再送を省く（不透明は材質順ソート済みなので同一材質が連続する）。
+   * 位置依存・時間依存のもの（PROBE / AO_INDIRECT / SURFACE / PHYSKY / SUNDISC）は
+   * キャッシュ対象外。テクスチャ bind はヒット時も _bindTex で再主張する
+   * （状態キャッシュ済みなら GL 呼び出しなし、他パスに潰されていたら張り直す）。
+   */
+  _materialSnapshot(mat) {
+    const tex = t => t ? t.id + '.' + t.version : '-';
+    const rep = mat.mapRepeat, off = mat.mapOffset, wd = mat.windDirection;
+    return [
+      this._linear ? 1 : 0, mat.colorSpace || '',
+      mat.color[0], mat.color[1], mat.color[2], mat.emissive[0], mat.emissive[1], mat.emissive[2],
+      mat.opacity, mat.specular, mat.shininess, mat.alphaTest,
+      mat.metallic, mat.roughness, mat.envMapIntensity, mat.clearcoat, mat.clearcoatRoughness,
+      mat.normalScale, mat.anisotropy, mat.anisotropyRotation, mat.mapRotation, mat.ssr,
+      rep ? rep[0] : 1, rep ? rep[1] : 1, off ? off[0] : 0, off ? off[1] : 0,
+      mat.windStrength, mat.windGust, mat.windFrequency, mat.windHeight, mat.windLeafFlutter,
+      wd ? wd[0] : 1, wd ? wd[1] : 0,
+      tex(mat.map), tex(mat.normalMap), tex(mat.roughnessMap), tex(mat.metallicMap), tex(mat.aoMap), tex(mat.emissiveMap)
+    ];
+  }
   _setMaterial(p, mat, depth) {
-    if (depth) return; const gl = this.gl, L = n => this._loc(p, n);
+    // 深度パスで送るのは風 uniform だけ。風が無ければ何もしない。
+    if (depth && !p.flags.WIND) return;
+    const gl = this.gl, L = n => this._loc(p, n);
+    const cacheable = !mat.surface && !p.flags.PHYSKY && !p.flags.SUNDISC && !p.flags.PROBE && !p.flags.AO_INDIRECT;
+    if (cacheable) {
+      const snap = this._materialSnapshot(mat);
+      const c = this._matCache;
+      if (c && c.p === p && c.mat === mat && c.depth === !!depth
+        && c.snap.length === snap.length && c.snap.every((v, i) => v === snap[i])) {
+        this.stats.materialCacheHits++;
+        if (!depth) {
+          if (p.flags.PBRMAPS) {
+            this._bindTex(9, mat.roughnessMap ? this._tex(mat.roughnessMap) : this._whiteTex());
+            this._bindTex(10, mat.metallicMap ? this._tex(mat.metallicMap) : this._whiteTex());
+            this._bindTex(11, mat.aoMap ? this._tex(mat.aoMap) : this._whiteTex());
+            this._bindTex(12, mat.emissiveMap ? this._tex(mat.emissiveMap) : this._whiteTex());
+          }
+          if (p.flags.NORMALMAP) this._bindTex(2, this._tex(mat.normalMap));
+          if (mat.map) this._bindTex(0, this._tex(mat.map));
+        }
+        return;
+      }
+      this.stats.materialCacheMisses++;
+      this._matCache = { p, mat, depth: !!depth, snap };
+    } else {
+      this._matCache = null;
+    }
+    const gu = this._gu;
+    // 植物の風揺れ: 影（深度パス）も同じ変位で描くため depth でも送る
+    if (p.flags.WIND) {
+      const wind = normalizeWindSettings(mat);
+      gu.uniform4f(L('u_wind'), wind.windDirection[0], wind.windDirection[1], wind.windStrength, wind.windGust);
+      gu.uniform4f(L('u_windParam'), wind.windFrequency, wind.windHeight, wind.windLeafFlutter, 0);
+    }
+    if (depth) return;
     const mc = mat.colorSpace === 'linear' ? mat.color : this._lin(mat.color);
     const me = mat.colorSpace === 'linear' ? mat.emissive : this._lin(mat.emissive);
-    gl.uniform3f(L('u_color'), mc[0], mc[1], mc[2]); gl.uniform1f(L('u_opacity'), mat.opacity);
-    gl.uniform3f(L('u_emissive'), me[0], me[1], me[2]);
-    gl.uniform1f(L('u_specular'), mat.specular); gl.uniform1f(L('u_shininess'), mat.shininess); gl.uniform1f(L('u_alphaTest'), mat.alphaTest);
-    if (p.flags.PBR) { gl.uniform1f(L('u_metallic'), mat.metallic); gl.uniform1f(L('u_roughness'), mat.roughness); gl.uniform1f(L('u_envIntensityMat'), mat.envMapIntensity ?? 1); gl.uniform1f(L('u_clearcoat'), mat.clearcoat ?? 0); gl.uniform1f(L('u_clearcoatRoughness'), mat.clearcoatRoughness ?? 0.08); }
+    gu.uniform3f(L('u_color'), mc[0], mc[1], mc[2]); gu.uniform1f(L('u_opacity'), mat.opacity);
+    gu.uniform3f(L('u_emissive'), me[0], me[1], me[2]);
+    gu.uniform1f(L('u_specular'), mat.specular); gu.uniform1f(L('u_shininess'), mat.shininess); gu.uniform1f(L('u_alphaTest'), mat.alphaTest);
+    if (p.flags.PBR) { gu.uniform1f(L('u_metallic'), mat.metallic); gu.uniform1f(L('u_roughness'), mat.roughness); gu.uniform1f(L('u_envIntensityMat'), mat.envMapIntensity ?? 1); gu.uniform1f(L('u_clearcoat'), mat.clearcoat ?? 0); gu.uniform1f(L('u_clearcoatRoughness'), mat.clearcoatRoughness ?? 0.08); }
+    // R13: スライダー等で直接書き換えられた値もここで正規化してから送る。
+    // テクスチャユニットは増やさない（uniform のみ）。
+    if (p.flags.ANISO || p.flags.UVTRANSFORM) {
+      const anisoSettings = normalizeAnisotropySettings(mat);
+      if (p.flags.ANISO) gu.uniform2f(L('u_anisotropy'), anisoSettings.anisotropy, anisoSettings.anisotropyRotation);
+      if (p.flags.UVTRANSFORM) {
+        gu.uniform4f(L('u_uvTransform'), anisoSettings.mapRepeat[0], anisoSettings.mapRepeat[1], anisoSettings.mapOffset[0], anisoSettings.mapOffset[1]);
+        gu.uniform2f(L('u_uvRotation'), Math.cos(anisoSettings.mapRotation), Math.sin(anisoSettings.mapRotation));
+      }
+    }
     if (p.flags.PBRMAPS) {
       // ユニット割当: 0 map / 1 shadow / 2 normal / 4 env / 5 upload / 6 scene / 7 reflect / 8 local / 9-12 材質マップ / 13 BRDF LUT
-      const bindMap = (unit, name, tex) => { gl.uniform1i(L(name), unit); this._bindTex(unit, tex ? this._tex(tex) : this._whiteTex()); };
+      const bindMap = (unit, name, tex) => { gu.uniform1i(L(name), unit); this._bindTex(unit, tex ? this._tex(tex) : this._whiteTex()); };
       bindMap(9, 'u_roughnessMap', mat.roughnessMap); bindMap(10, 'u_metallicMap', mat.metallicMap);
       bindMap(11, 'u_aoMap', mat.aoMap); bindMap(12, 'u_emissiveMap', mat.emissiveMap);
     }
-    if (p.flags.NORMALMAP) { gl.uniform1i(L('u_normalMap'), 2); gl.uniform1f(L('u_normalScale'), mat.normalScale); this._bindTex(2, this._tex(mat.normalMap)); }
+    if (p.flags.NORMALMAP) { gu.uniform1i(L('u_normalMap'), 2); gu.uniform1f(L('u_normalScale'), mat.normalScale); this._bindTex(2, this._tex(mat.normalMap)); }
     if (p.flags.PHYSKY) {
       // R10 物理大気。透過率LUTは unit3（メイン描画で未使用）。RGBA8。
       const a = mat.physicalSky;
-      gl.uniform3fv(L('u_atmoSunDir'), a.sunDir); gl.uniform3fv(L('u_atmoMoonDir'), a.moonDir);
-      gl.uniform4f(L('u_atmoParam'), a.turbidity, a.rayleighScale, a.mieG, a.altitude / 1000);
-      gl.uniform4f(L('u_atmoParam2'), a.sunIntensity, a.moonIntensity, a.multiScatter, a.exposure);
-      gl.uniform3fv(L('u_atmoGround'), a.groundAlbedo);
-      gl.uniform1i(L('u_atmoLut'), 3); this._bindTex(3, this._atmoLutTexture(a.lut));
-      this.stats.atmosphere = 'physical (single-scattering + lut)';
+      gu.uniform3fv(L('u_atmoSunDir'), a.sunDir); gu.uniform3fv(L('u_atmoMoonDir'), a.moonDir);
+      gu.uniform4f(L('u_atmoParam'), a.turbidity, a.rayleighScale, a.mieG, a.altitude / 1000);
+      // 二重散乱 LUT が無い（強さ0/order1）ときは強さ0で単一散乱のみ。
+      // unit13 は PHYSKY プログラム専用（空ドームは PBR/BRDF LUT と併用しない）。
+      const msOn = a.multiScatter > 0 && a.msLut;
+      gu.uniform4f(L('u_atmoParam2'), a.sunIntensity, a.moonIntensity, msOn ? a.multiScatter : 0, a.exposure);
+      gu.uniform3fv(L('u_atmoGround'), a.groundAlbedo);
+      gu.uniform3fv(L('u_atmoClosure'), a.msClosure || [1, 1, 1]);
+      gu.uniform1i(L('u_atmoLut'), 3); this._bindTex(3, this._atmoLutTexture(a.lut));
+      gu.uniform1i(L('u_atmoMsLut'), 13);
+      this._bindTex(13, msOn ? this._atmoMsLutTexture(a.msLut) : this._atmoLutTexture(a.lut));
+      this.stats.atmosphere = msOn
+        ? 'physical (single+double scattering lut' + (a.multiScatterOrder >= 3 ? ', order3 closure' : '') + ')'
+        : 'physical (single-scattering + lut)';
     }
-    if (p.flags.SUNDISC) { const d = mat.sunDisc; gl.uniform3fv(L('u_sunDir'), d.dir); gl.uniform3fv(L('u_sunTint'), this._lin(d.tint)); gl.uniform4f(L('u_sunParam'), d.sizeDeg * Math.PI / 360, d.glow, d.intensity, d.visibility); }
+    if (p.flags.SUNDISC) { const d = mat.sunDisc; gu.uniform3fv(L('u_sunDir'), d.dir); gu.uniform3fv(L('u_sunTint'), this._lin(d.tint)); gu.uniform4f(L('u_sunParam'), d.sizeDeg * Math.PI / 360, d.glow, d.intensity, d.visibility); }
     if (p.flags.PROBE) this._setProbes(p);
-    if (mat.map) { gl.uniform1i(L('u_map'), 0); this._bindTex(0, this._tex(mat.map)); }
+    if (mat.map) { gu.uniform1i(L('u_map'), 0); this._bindTex(0, this._tex(mat.map)); }
     if (p.flags.SURFACE && mat.surface) this._setSurface(p, mat);
     // R5: 水・ガラス・鏡は専用反射を持つため SSR マスク0。unlit も受けない。
-    if (p.flags.SSR_GBUFFER) gl.uniform2f(L('u_ssrParams'), (mat.surface || mat.unlit) ? 0 : (mat.ssr ?? 0), mat.roughness ?? 0.5);
+    if (p.flags.SSR_GBUFFER) gu.uniform2f(L('u_ssrParams'), (mat.surface || mat.unlit) ? 0 : (mat.ssr ?? 0), mat.roughness ?? 0.5);
     // R9: SSAO間接光マップは unit5。アップロードも unit5 を使うため、
     // 材質設定の最後に張り直す（次のメッシュでも毎回張り直される）。
-    if (p.flags.AO_INDIRECT) { gl.uniform1i(L('u_ssaoMap'), 5); gl.uniform2f(L('u_ssaoSize'), this._aoIndirectSize[0], this._aoIndirectSize[1]); gl.activeTexture(gl.TEXTURE5); gl.bindTexture(gl.TEXTURE_2D, this._aoIndirectTex); }
+    if (p.flags.AO_INDIRECT) { gu.uniform1i(L('u_ssaoMap'), 5); gu.uniform2f(L('u_ssaoSize'), this._aoIndirectSize[0], this._aoIndirectSize[1]); gl.activeTexture(gl.TEXTURE5); gl.bindTexture(gl.TEXTURE_2D, this._aoIndirectTex); }
   }
   /* R2: 反射プローブの uniform。ユニット14/15、最大2プローブ。 */
   _setProbes(p) {
     const gl = this.gl, L = n => this._loc(p, n), sel = this._curProbes;
     gl.uniform1i(L('u_probeCount'), sel.length);
-    const pos = new Float32Array(6), half = new Float32Array(6), param = new Float32Array(8), sh = new Float32Array(54);
+    const pos = new Float32Array(6), half = new Float32Array(6), param = new Float32Array(8), param2 = new Float32Array(8), sh = new Float32Array(54);
+    const cube = !!(p.flags && p.flags.PROBE_CUBE);
     for (let i = 0; i < sel.length; i++) {
       const probe = sel[i].probe, env = probe.environment, c = probe.worldPosition();
       pos.set(c, i * 3);
       half.set([probe.size[0] / 2, probe.size[1] / 2, probe.size[2] / 2], i * 3);
-      param.set([probe.intensity * env.intensity, env.mipCount, probe.blendDistance, probe.boxProjection ? 1 : 0], i * 4);
+      param.set([probe.intensity * env.intensity, cube ? env.cubeMipCount : env.mipCount, probe.blendDistance, probe.boxProjection ? 1 : 0], i * 4);
+      param2.set([cube && env.cubeFormat === 'rgba16f' ? 0 : 1, 0, 0, 0], i * 4);
       sh.set(env.sh, i * 27);
-      gl.uniform1i(L(`u_probeMap[${i}]`), 14 + i);
-      this._bindTex(14 + i, this._tex(env.texture));
+      if (cube) { gl.uniform1i(L(`u_probeCube[${i}]`), 14 + i); this._bindCubeTex(14 + i, this._texCube(env.texture)); }
+      else { gl.uniform1i(L(`u_probeMap[${i}]`), 14 + i); this._bindTex(14 + i, this._tex(env.texture)); }
     }
     gl.uniform3fv(L('u_probePos[0]'), pos);
     gl.uniform3fv(L('u_probeHalf[0]'), half);
     gl.uniform4fv(L('u_probeParam[0]'), param);
+    gl.uniform4fv(L('u_probeParam2[0]'), param2);
     gl.uniform3fv(L('u_probeSh[0]'), sh);
   }
   /**
@@ -1432,14 +1963,138 @@ void main(){
     return this._renderAO(target.depthTex, w, h, ao, camera);
   }
   /**
+   * 動的GIの変化検出スナップショット。捕捉に描かれる物だけが対象
+   * （非PBR・非surface のメッシュ/インスタンス、光、背景）。
+   * PBR材質と水・ガラス・鏡は捕捉に入らないため、動いても色移りの
+   * 源にならない（検出対象外。PARTIAL）。
+   */
+  _giSnapshotEntries(scene, lists) {
+    const entries = new Map();
+    entries.set('background', { kind: 'background', pos: null, values: [scene.background[0], scene.background[1], scene.background[2]], weight: 0.5 });
+    for (const l of lists.lights) {
+      const c = l.color, it = l.intensity;
+      const values = [c[0] * it, c[1] * it, c[2] * it];
+      let pos = null;
+      if (l.type === 'PointLight' || l.type === 'SpotLight') { l.updateWorldMatrix(); pos = [l._world[12], l._world[13], l._world[14]]; values.push(l.range); }
+      if (l.direction) values.push(l.direction[0], l.direction[1], l.direction[2]);
+      entries.set(l, { kind: 'light', pos, values, weight: 1 });
+    }
+    const addMesh = (o, instanced) => {
+      const mat = o.material;
+      if (mat.surface || mat.pbr) return;
+      o.updateWorldMatrix();
+      const w = o._world;
+      let weight = 1;
+      if (o.updateWorldBounds) {
+        o.updateWorldBounds();
+        const diag = Math.hypot(o.wmax[0] - o.wmin[0], o.wmax[1] - o.wmin[1], o.wmax[2] - o.wmin[2]);
+        weight = Math.max(0.2, Math.min(3, diag / 4));
+      }
+      const values = [mat.color[0], mat.color[1], mat.color[2],
+        mat.emissive[0], mat.emissive[1], mat.emissive[2], mat.opacity,
+        Math.hypot(w[0], w[1], w[2]), Math.hypot(w[4], w[5], w[6]), Math.hypot(w[8], w[9], w[10])];
+      if (instanced) values.push(o.count);
+      entries.set(o, { kind: 'object', pos: [w[12], w[13], w[14]], values, weight });
+    };
+    for (const o of lists.meshes) addMesh(o, false);
+    for (const o of lists.instanced) addMesh(o, true);
+    return entries;
+  }
+  /**
+   * 動的GI: 前フレームとの差から各プローブのスコアを蓄積し、
+   * 予算内で再捕捉するプローブを選ぶ。設定は scene.gi か
+   * probe.dynamicGi（格子指定）。どちらも無効なら空（従来の静的）。
+   * 戻り値 [{probe, reason, blend}]。stats に保留数も公開する。
+   */
+  _planDynamicGi(scene, lists, time) {
+    const sceneSettings = normalizeDynamicGiSettings(scene.gi || {});
+    const probeSettings = this._probes.find(pr => pr.dynamicGi && pr.dynamicGi.enabled);
+    const settings = sceneSettings.enabled ? sceneSettings
+      : probeSettings ? normalizeDynamicGiSettings(probeSettings.dynamicGi) : sceneSettings;
+    this.stats.dynamicGi = settings.enabled ? 'on' : 'off';
+    if (!settings.enabled || !this._probes.length) {
+      this._giSnapshot = null; this._giAccum.clear(); this._giProbePos.clear();
+      this.stats.giPendingProbes = 0;
+      return [];
+    }
+    const targets = sceneSettings.enabled ? this._probes
+      : this._probes.filter(pr => pr.dynamicGi && pr.dynamicGi.enabled);
+    const entries = this._giSnapshotEntries(scene, lists);
+    const prev = this._giSnapshot;
+    this._giSnapshot = entries;
+    if (!prev) { // 初回は基準を作るだけ（無駄な再捕捉をしない）
+      for (const pr of targets) this._giProbePos.set(pr, pr.worldPosition());
+      this.stats.giPendingProbes = 0;
+      return [];
+    }
+    // 変化一覧（追加・削除・変更）
+    const changes = [];
+    for (const [key, cur] of entries) {
+      const old = prev.get(key);
+      const mag = dynamicGiChangeMagnitude(old, cur);
+      if (mag > 1e-6) changes.push({ kind: cur.kind, pos: cur.pos, prevPos: old ? old.pos : null, magnitude: mag });
+    }
+    for (const [key, old] of prev) {
+      if (!entries.has(key)) changes.push({ kind: old.kind, pos: old.pos, magnitude: dynamicGiChangeMagnitude(old, null) });
+    }
+    const candidates = [];
+    for (const probe of targets) {
+      let acc = this._giAccum.get(probe);
+      if (!acc) { acc = { score: 0, reason: 'dynamic-change' }; this._giAccum.set(probe, acc); }
+      const pos = probe.worldPosition();
+      let best = 0, bestReason = acc.reason;
+      for (const ch of changes) {
+        // 移動は「去った場所」と「来た場所」の両方の間接光を変える
+        let sc = dynamicGiScoreForChange(ch.magnitude, ch.pos, pos, settings);
+        if (ch.prevPos && ch.pos) {
+          sc = 0.5 * sc + 0.5 * dynamicGiScoreForChange(ch.magnitude, ch.prevPos, pos, settings);
+        }
+        if (sc > best) { best = sc; bestReason = 'dynamic-' + ch.kind; }
+        acc.score += sc;
+      }
+      // プローブ自体の移動
+      const oldPos = this._giProbePos.get(probe);
+      if (oldPos) {
+        const moved = Math.hypot(pos[0] - oldPos[0], pos[1] - oldPos[1], pos[2] - oldPos[2]);
+        if (moved > 1e-4) { acc.score += moved * 2 * settings.sensitivity; bestReason = 'dynamic-probe-moved'; }
+      }
+      this._giProbePos.set(probe, pos);
+      if (best > 0 || bestReason === 'dynamic-probe-moved') acc.reason = bestReason;
+      // 長時間未捕捉（maxAge 指定時）
+      if (settings.maxAge > 0 && probe.environment && time - probe.lastCaptureTime >= settings.maxAge) {
+        acc.score = Math.max(acc.score, settings.threshold);
+        acc.reason = 'dynamic-age';
+      }
+      probe.dynamicScore = acc.score;
+      candidates.push({ probe, score: acc.score, reason: acc.reason, lastCaptureTime: probe.lastCaptureTime, hasEnvironment: !!probe.environment });
+    }
+    const budget = Math.min(settings.budget, (this._quality && this._quality.probeCapturesPerFrame) || 2);
+    const selected = selectDynamicGiRecaptures(candidates, { ...settings, budget }, time);
+    this.stats.giPendingProbes = candidates.filter(c => c.hasEnvironment && c.score >= settings.threshold).length - selected.length;
+    return selected.map(x => ({ probe: x.probe, reason: x.reason, blend: settings.blend }));
+  }
+  /**
    * R2: プローブ位置から6方向を描画して環境を捕捉する。
    * PBR材質と水・ガラス・鏡は描かない（自己映り込み・再帰防止。PARTIAL）。
-   * 読み戻しは LDR のため HDR の明点は潰れる（PARTIAL）。
-   * 1フレームの捕捉は最大2プローブまで（残りは次フレームへ）。
+   * 既定は LDR（RGBA8）読み戻し + equirect 焼き（従来と同一）。
+   * ただし linear 色空間では RGBA16F 捕捉を自動で試みる（リニア値の
+   * 1.0超えと暗部階調を RGBA8 で潰さないため。14番準備）。
+   * probe.captureHdr でも RGBA16F 捕捉（明点が潰れない。拡張や読み戻し
+   * 形式が無い環境では LDR へ落ち、理由を stats/probe に公開する）。
+   * probe.cubeMap でキューブマップ直接サンプル用の面も焼く。
+   * dynamicPlan は動的GIの再捕捉一覧（理由と時間ブレンド付き）。
+   * 1フレームの捕捉総数は品質段の probeCapturesPerFrame まで。
    */
-  _captureProbes(scene, lists, base, bg) {
+  _captureProbes(scene, lists, base, bg, dynamicPlan = []) {
     const gl = this.gl;
-    const due = this._probes.filter(pr => pr.shouldCapture(base.time));
+    const due = [];
+    for (const pr of this._probes) {
+      if (!pr.shouldCapture(base.time)) continue;
+      due.push({ probe: pr, reason: pr.needsUpdate ? (pr.environment ? 'invalidate' : 'initial') : pr.updateMode, blend: 1 });
+    }
+    for (const d of dynamicPlan) {
+      if (!due.some(x => x.probe === d.probe)) due.push(d);
+    }
     if (!due.length) return;
     const FACES = [
       [[1, 0, 0], [0, 1, 0]], [[-1, 0, 0], [0, 1, 0]],
@@ -1449,44 +2104,120 @@ void main(){
     const savedVp = base.vpF, savedShadow = base.shadowOn, savedCam = base.cam;
     this._capturingProbe = true;
     let captured = 0;
-    for (const probe of due) {
+    for (const item of due) {
       if (captured >= ((this._quality && this._quality.probeCapturesPerFrame) || 2)) break;
+      const probe = item.probe;
       const t0 = now();
       try {
         const res = Math.min(probe.resolution, (this._quality && this._quality.probeResolution) || probe.resolution);
-        const target = this._ensureSurfaceTarget('_probeTarget', res, res);
-        if (!target) throw new Error('プローブ捕捉用フレームバッファを作成できませんでした');
         const center = probe.worldPosition();
         const proj = new Float64Array(16);
         mat4.perspective(proj, Math.PI / 2, 1, probe.near, probe.far);
-        const faces = [];
-        for (const [fwd, up] of FACES) {
-          const view = new Float64Array(16);
-          mat4.lookAt(view, center, [center[0] + fwd[0], center[1] + fwd[1], center[2] + fwd[2]], up);
-          const vp = new Float64Array(16); mat4.multiply(vp, proj, view);
-          gl.bindFramebuffer(gl.FRAMEBUFFER, target.fbo); gl.viewport(0, 0, res, res); this._pass++;
-          base.vpF = Float32Array.from(vp); base.shadowOn = false; base.cam = center;
-          gl.clearColor(bg[0], bg[1], bg[2], 1); gl.depthMask(true); this._st.depthWrite = true;
-          gl.enable(gl.DEPTH_TEST); this._st.depthTest = true; gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
-          for (const o of lists.meshes) {
-            if (o.material.surface || o.material.pbr) continue;
-            this._renderState(o.material, !!o.material.transparent);
-            this._drawMesh(o, base, false);
-          }
-          for (const o of lists.instanced) {
-            if (o.material.surface || o.material.pbr) continue;
-            this._renderState(o.material, !!o.material.transparent);
-            this._drawInstanced(o, base, false);
-          }
-          const raw = new Uint8Array(res * res * 4);
-          gl.readPixels(0, 0, res, res, gl.RGBA, gl.UNSIGNED_BYTE, raw);
-          // readPixels は下原点。cubeFacesToEquirect は上原点なので行を反転する
-          const img = new Uint8Array(res * res * 4);
-          for (let y = 0; y < res; y++) img.set(raw.subarray((res - 1 - y) * res * 4, (res - y) * res * 4), y * res * 4);
-          faces.push(img);
+        // HDR希望でも使えない環境は LDR へ落として理由を残す（偽装しない）
+        let wantHdr = !!probe.captureHdr || this._linear;
+        let fallbackReason = null;
+        if (wantHdr && !this.hdrSupported) {
+          wantHdr = false;
+          fallbackReason = this.hdrFallbackReason || 'RGBA16F へ描画できません';
         }
-        probe._acceptCapture(faces, base.time, now() - t0);
+        let faces = null, hdrActual = false;
+        for (let attempt = 0; attempt < 2 && !faces; attempt++) {
+          const useHdr = wantHdr && attempt === 0;
+          const target = this._ensureSurfaceTarget(useHdr ? '_probeTargetHdr' : '_probeTarget', res, res, { hdr: useHdr });
+          if (!target) throw new Error('プローブ捕捉用フレームバッファを作成できませんでした');
+          if (useHdr && !target.float) {
+            fallbackReason = this.hdrFallbackReason || 'RGBA16F プローブ捕捉ターゲットを作成できませんでした';
+            continue;
+          }
+          // 読み戻し形式は実装依存。半精度/単精度が読めない環境は LDR へ落とす
+          let readType = gl.UNSIGNED_BYTE;
+          if (useHdr) {
+            gl.bindFramebuffer(gl.FRAMEBUFFER, target.fbo);
+            const implType = gl.getParameter(gl.IMPLEMENTATION_COLOR_READ_TYPE);
+            if (implType === gl.HALF_FLOAT) readType = gl.HALF_FLOAT;
+            else if (implType === gl.FLOAT) readType = gl.FLOAT;
+            else {
+              fallbackReason = 'RGBA16F の読み戻し形式（HALF_FLOAT/FLOAT）が使えません';
+              continue;
+            }
+          }
+          const attemptFaces = [];
+          let readError = 0;
+          for (const [fwd, up] of FACES) {
+            const view = new Float64Array(16);
+            mat4.lookAt(view, center, [center[0] + fwd[0], center[1] + fwd[1], center[2] + fwd[2]], up);
+            const vp = new Float64Array(16); mat4.multiply(vp, proj, view);
+            gl.bindFramebuffer(gl.FRAMEBUFFER, target.fbo); gl.viewport(0, 0, res, res); this._pass++;
+            base.vpF = Float32Array.from(vp); base.shadowOn = false; base.cam = center;
+            gl.clearColor(bg[0], bg[1], bg[2], 1); gl.depthMask(true); this._st.depthWrite = true;
+            gl.enable(gl.DEPTH_TEST); this._st.depthTest = true; gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+            for (const o of lists.meshes) {
+              if (o.material.surface || o.material.pbr) continue;
+              this._renderState(o.material, !!o.material.transparent);
+              this._drawMesh(o, base, false);
+            }
+            for (const o of lists.instanced) {
+              if (o.material.surface || o.material.pbr) continue;
+              this._renderState(o.material, !!o.material.transparent);
+              this._drawInstanced(o, base, false);
+            }
+            // readPixels は下原点。面データは上原点なので行を反転する
+            if (useHdr) {
+              const raw = readType === gl.HALF_FLOAT ? new Uint16Array(res * res * 4) : new Float32Array(res * res * 4);
+              gl.readPixels(0, 0, res, res, gl.RGBA, readType, raw);
+              readError = gl.getError();
+              if (readError !== gl.NO_ERROR) break;
+              const img = new Float32Array(res * res * 4);
+              for (let y = 0; y < res; y++) {
+                const srcRow = (res - 1 - y) * res * 4, dstRow = y * res * 4;
+                if (readType === gl.HALF_FLOAT) {
+                  for (let i = 0; i < res * 4; i++) img[dstRow + i] = halfToFloat(raw[srcRow + i]);
+                } else img.set(raw.subarray(srcRow, srcRow + res * 4), dstRow);
+              }
+              attemptFaces.push(img);
+            } else if (probe.cubeMap || item.blend < 1 || this.stats.dynamicGi === 'on') {
+              // キューブ化・時間ブレンドには float 面が要る（値は0..1のまま）
+              const raw = new Uint8Array(res * res * 4);
+              gl.readPixels(0, 0, res, res, gl.RGBA, gl.UNSIGNED_BYTE, raw);
+              const img = new Float32Array(res * res * 4);
+              for (let y = 0; y < res; y++) {
+                const srcRow = (res - 1 - y) * res * 4, dstRow = y * res * 4;
+                for (let i = 0; i < res * 4; i++) img[dstRow + i] = raw[srcRow + i] / 255;
+              }
+              attemptFaces.push(img);
+            } else {
+              const raw = new Uint8Array(res * res * 4);
+              gl.readPixels(0, 0, res, res, gl.RGBA, gl.UNSIGNED_BYTE, raw);
+              const img = new Uint8Array(res * res * 4);
+              for (let y = 0; y < res; y++) img.set(raw.subarray((res - 1 - y) * res * 4, (res - y) * res * 4), y * res * 4);
+              attemptFaces.push(img);
+            }
+          }
+          if (useHdr && readError !== gl.NO_ERROR) {
+            fallbackReason = 'RGBA16F の readPixels に失敗しました (GL error ' + readError + ')';
+            continue;
+          }
+          faces = attemptFaces;
+          hdrActual = useHdr;
+        }
+        if (!faces) throw new Error('プローブ捕捉に失敗しました');
+        const cubeFormat = probe.cubeFormat === 'rgba16f' ? 'rgba16f'
+          : probe.cubeFormat === 'rgbe8' ? 'rgbe8'
+          : hdrActual ? 'rgba16f' : 'rgbe8'; // auto: HDR捕捉なら半精度で保持
+        probe._acceptCapture(faces, base.time, now() - t0, {
+          hdr: hdrActual, fallbackReason, cubeMap: !!probe.cubeMap, cubeFormat,
+          blend: item.blend, reason: item.reason, resolution: res,
+        });
         captured++; this.stats.probeCaptures++;
+        this.stats.probeCaptureMode = (hdrActual ? 'hdr' : 'ldr') + '+' + (probe.cubeMap ? 'cube' : 'equirect');
+        this.stats.probeCaptureFallbackReason = fallbackReason;
+        if (String(item.reason).startsWith('dynamic-')) {
+          this.stats.giRecaptures++;
+          this.stats.giRecaptureReasons[item.reason] = (this.stats.giRecaptureReasons[item.reason] || 0) + 1;
+          this.stats.giLastRecaptureReason = item.reason;
+        }
+        const acc = this._giAccum.get(probe);
+        if (acc) acc.score = 0;
       } catch (e) {
         probe.captureError = String(e && e.message || e);
         probe.needsUpdate = false; // 毎フレーム失敗し続けない
@@ -1525,6 +2256,11 @@ void main(){
       gl.uniform4f(L('u_surfD'), st.absorption ?? 0.7, st.clarity ?? 0.8, st.shoreFoamDepth ?? 0.4, this._sceneDepthTex ? 1 : 0);
       gl.uniform4f(L('u_surfE'), st.gerstnerStrength ?? 1, st.steepness ?? 0.7, st.waveLength ?? 12, st.waveAmplitude ?? 0.08);
       gl.uniform4f(L('u_surfF'), st.detailWaves ?? 1, st.reflectionBlur ?? 1, st.scatterStrength ?? 1, 0);
+      // コースティクス方式。解像度は品質段の上限でも抑える（細波本数へ変換）
+      const caMode = st.causticsMode === 'off' ? 0 : st.causticsMode === 'physical' ? 2 : 1;
+      const caRes = Math.min(st.causticsResolution ?? 256, (this._quality && this._quality.causticsResolution) || 512);
+      gl.uniform4f(L('u_surfG'), caMode, causticsWaveCountForResolution(caRes), CAUSTICS_IOR, 0);
+      this.stats.caustics = caMode === 0 ? 'off' : caMode === 2 ? 'physical (jacobian, waves ' + causticsWaveCountForResolution(caRes) + ')' : 'pattern (legacy)';
       { const dw = waterDetailWaves(st);
         const d1 = new Float32Array(48), d2 = new Float32Array(48);
         dw.forEach((w, i) => { d1.set([w.dir[0], w.dir[1], w.k, w.slopeAmplitude], i * 4); d2.set([w.omega, w.phase, 0, 0], i * 4); });
@@ -1542,13 +2278,13 @@ void main(){
     } else if (type === 2) {
       gl.uniform4f(L('u_surfA'), st.ior ?? 1.5, st.thickness ?? 0.08, st.frost ?? 0, st.droplet ?? 0);
       gl.uniform4f(L('u_surfB'), st.reflectionStrength ?? 0.55, st.refractionStrength ?? 0.8, st.tintStrength ?? 0.35, 0);
-      gl.uniform4f(L('u_surfC'), 0, 0, 0, 0); gl.uniform4f(L('u_surfD'), 0, 0, 0, 0); gl.uniform4f(L('u_surfE'), 0, 0, 0, 0); gl.uniform4f(L('u_surfF'), 0, 0, 0, 0);
+      gl.uniform4f(L('u_surfC'), 0, 0, 0, 0); gl.uniform4f(L('u_surfD'), 0, 0, 0, 0); gl.uniform4f(L('u_surfE'), 0, 0, 0, 0); gl.uniform4f(L('u_surfF'), 0, 0, 0, 0); gl.uniform4f(L('u_surfG'), 0, 0, 1.33, 0);
       gl.uniform3fv(L('u_surfColor'), col(st.tintColor, '#cfeef5'));
       gl.uniform3fv(L('u_surfColor2'), this._lin([0.75, 0.88, 0.95])); gl.uniform3fv(L('u_waterShallow'), this._lin([0.5, 0.83, 0.91]));
       gl.uniform4fv(L('u_ripples[0]'), new Float32Array(32));
     } else if (type === 3) {
       gl.uniform4f(L('u_surfA'), st.strength ?? 1, 0, 0, 0);
-      gl.uniform4f(L('u_surfB'), 0, 0, 0, 0); gl.uniform4f(L('u_surfC'), 0, 0, 0, 0); gl.uniform4f(L('u_surfD'), 0, 0, 0, 0); gl.uniform4f(L('u_surfE'), 0, 0, 0, 0); gl.uniform4f(L('u_surfF'), 0, 0, 0, 0);
+      gl.uniform4f(L('u_surfB'), 0, 0, 0, 0); gl.uniform4f(L('u_surfC'), 0, 0, 0, 0); gl.uniform4f(L('u_surfD'), 0, 0, 0, 0); gl.uniform4f(L('u_surfE'), 0, 0, 0, 0); gl.uniform4f(L('u_surfF'), 0, 0, 0, 0); gl.uniform4f(L('u_surfG'), 0, 0, 1.33, 0);
       gl.uniform3fv(L('u_surfColor'), col(st.tintColor, '#ffffff'));
       gl.uniform3fv(L('u_surfColor2'), this._lin([0.7, 0.82, 0.9])); gl.uniform3fv(L('u_waterShallow'), this._lin([0.5, 0.83, 0.91]));
       gl.uniform4fv(L('u_ripples[0]'), new Float32Array(32));
@@ -1608,13 +2344,21 @@ void main(){
   }
   _drawMesh(mesh, ctx, depth) {
     const gl = this.gl, geo = mesh.geometry, mat = mesh.material, g = this._geo(geo);
-    const flags = depth ? { DEPTH_ONLY: true, MORPH: !!(geo.morph && mesh.morphRange) } : this._flagsFor(mesh, geo, mat, false, ctx.shadowOn);
+    const flags = depth ? { DEPTH_ONLY: true, MORPH: !!(geo.morph && mesh.morphRange), WIND: !!(Number.isFinite(mat.windStrength) && mat.windStrength > 0 && !mat.surface && geo.mode !== 'lines') } : this._flagsFor(mesh, geo, mat, false, ctx.shadowOn);
     const p = this._program(flags); this._use(p); this._setFrame(p, ctx);
     const w = mesh._world; for (let i = 0; i < 16; i++) _f32[i] = w[i];
-    gl.uniformMatrix4fv(this._loc(p, 'u_model'), false, _f32);
-    if (p.flags.MORPH) { gl.uniform3f(this._loc(p, 'u_morphCam'), ctx.cam[0], ctx.cam[1], ctx.cam[2]); gl.uniform2f(this._loc(p, 'u_morph'), mesh.morphRange[0], mesh.morphRange[1]); }
-    if (p.flags.FADE) { gl.uniform1f(this._loc(p, 'u_fade'), mesh.fade); gl.uniform1f(this._loc(p, 'u_fadeOut'), mesh.fadeOut ? 1 : 0); }
-    if (!depth) { mat4.normalMatrix(_n9, w); gl.uniformMatrix3fv(this._loc(p, 'u_normalMat'), false, _n9); }
+    gl.uniformMatrix4fv(this._loc(p, 'u_model'), false, _f32); this.stats.uniformUploads++;
+    if (p.flags.MORPH) { gl.uniform3f(this._loc(p, 'u_morphCam'), ctx.cam[0], ctx.cam[1], ctx.cam[2]); gl.uniform2f(this._loc(p, 'u_morph'), mesh.morphRange[0], mesh.morphRange[1]); this.stats.uniformUploads += 2; }
+    if (p.flags.FADE) { gl.uniform1f(this._loc(p, 'u_fade'), mesh.fade); gl.uniform1f(this._loc(p, 'u_fadeOut'), mesh.fadeOut ? 1 : 0); this.stats.uniformUploads += 2; }
+    if (!depth) {
+      // 法線行列はワールド行列が変わったときだけ再計算する
+      let nc = this._normalMatCache.get(mesh);
+      if (!nc || nc.version !== mesh._worldVersion) {
+        if (!nc) { nc = { version: -1, n9: new Float32Array(9) }; this._normalMatCache.set(mesh, nc); }
+        mat4.normalMatrix(nc.n9, w); nc.version = mesh._worldVersion;
+      }
+      gl.uniformMatrix3fv(this._loc(p, 'u_normalMat'), false, nc.n9); this.stats.uniformUploads++;
+    }
     this._setMaterial(p, mat, depth);
     this._bindVAO(g.vao);
     if (g.index) gl.drawElements(g.mode, g.count, g.indexType, 0); else gl.drawArrays(g.mode, 0, g.count);
@@ -1622,10 +2366,10 @@ void main(){
   }
   _drawInstanced(mesh, ctx, depth, lightSphere) {
     const gl = this.gl, mat = mesh.material, ig = this._inst(mesh), w = mesh._world;
-    const flags = depth ? { DEPTH_ONLY: true, INSTANCED: true } : this._flagsFor(mesh, mesh.geometry, mat, true, ctx.shadowOn);
+    const flags = depth ? { DEPTH_ONLY: true, INSTANCED: true, WIND: !!(Number.isFinite(mat.windStrength) && mat.windStrength > 0 && !mat.surface && mesh.geometry.mode !== 'lines') } : this._flagsFor(mesh, mesh.geometry, mat, true, ctx.shadowOn);
     const p = this._program(flags); this._use(p); this._setFrame(p, ctx);
     for (let i = 0; i < 16; i++) _f32[i] = w[i];
-    gl.uniformMatrix4fv(this._loc(p, 'u_model'), false, _f32); gl.uniform1f(this._loc(p, 'u_spin'), mesh.spin ? mesh.spinSpeed : 0);
+    gl.uniformMatrix4fv(this._loc(p, 'u_model'), false, _f32); gl.uniform1f(this._loc(p, 'u_spin'), mesh.spin ? mesh.spinSpeed : 0); this.stats.uniformUploads += 2;
     this._setMaterial(p, mat, depth);
     const cam = ctx.cam, lods = mesh.lods, bias = ctx.lodBias || 1;
     for (let c = 0; c < mesh.chunkCount; c++) {
@@ -1657,8 +2401,15 @@ void main(){
     const gl = this.gl;
     if (this.disposed) throw new MassiveEngineError('レンダラは破棄済みです。', 'E_DISPOSED');
     if (this.lost || gl.isContextLost()) return false;
-    const st = this.stats; st.drawCalls = 0; st.triangles = 0; st.instances = 0; st.visibleObjects = 0; st.culledObjects = 0; st.visibleChunks = 0; st.culledChunks = 0; st.shadowDrawCalls = 0; st.uploadMs = 0; st.uploadBytes = 0; st.vertices = 0; st.visibilityCulled = 0;
+    const st = this.stats; st.drawCalls = 0; st.triangles = 0; st.instances = 0; st.visibleObjects = 0; st.culledObjects = 0; st.visibleChunks = 0; st.culledChunks = 0; st.shadowDrawCalls = 0; st.uploadMs = 0; st.uploadBytes = 0; st.vertices = 0; st.visibilityCulled = 0; st.stateChanges = 0; st.programSwitches = 0; st.textureBinds = 0; st.uniformUploads = 0; st.materialCacheHits = 0; st.materialCacheMisses = 0;
     this._linear = normalizeColorSpace(ctx.colorSpace !== undefined ? ctx.colorSpace : this.opts.colorSpace) === 'linear';
+    // 14番準備: 色空間が変わったフレームは、前の空間で作った履歴・捕捉を捨てる。
+    // TAA履歴は表示前の値なので混ざると1フレーム色がずれる。プローブ環境は
+    // 捕捉した空間の値のまま残るため再捕捉させる（解析環境はキーに色が
+    // 入っているので自動で焼き直される）。
+    const colorSpaceChanged = this._linearPrev !== null && this._linearPrev !== this._linear;
+    if (colorSpaceChanged) this._taaHistoryValid = false;
+    this._linearPrev = this._linear;
     // R12: 品質段の上限（ctx.quality が無い直接呼び出しでは high 相当で従来どおり）
     this._quality = normalizeQualitySettings(ctx.quality || 'high');
     this.stats.quality = this._quality.name;
@@ -1703,6 +2454,7 @@ void main(){
     }
     this._updateAutoEnvironment(scene, dirs[0] || null);
     this._probes = (lists.probes || []).filter(pr => pr.enabled !== false);
+    if (colorSpaceChanged) for (const pr of this._probes) pr.invalidate();
     this.stats.reflectionProbes = this._probes.filter(pr => pr.environment).length;
     this.stats.giProbes = this.stats.reflectionProbes;
     const ss = scene.shadowSettings || {};
@@ -1710,6 +2462,16 @@ void main(){
     this._shadowDark = Number.isFinite(ss.darkness) ? Math.max(0, Math.min(1, ss.darkness)) : 1;
     // R6: PCSS 設定（scene.shadowSettings.pcss と方向光 shadow.pcss、ライト優先。既定OFF）
     this._pcss = resolvePcssSettings(ss, caster ? caster.shadow : null);
+    // 点・スポットのPCSS設定（scene 共通 + ライト側優先。既定OFF）
+    this._pointPcss.fill(0); this._spotPcss.fill(0); this._localPcssOn = false;
+    const fillPcss = (arr, list, n) => {
+      for (let i = 0; i < n; i++) {
+        const ps = resolvePcssSettings(ss, list[i].shadow);
+        arr.set([ps.lightSize, ps.maxRadius, ps.minRadius, ps.enabled && ps.lightSize > 0 ? 1 : 0], i * 4);
+      }
+    };
+    fillPcss(this._pointPcss, pts, this._nPt);
+    fillPcss(this._spotPcss, spots, this._nSpot);
 
     const base = { time: ctx.time || 0, cam, lodBias: ctx.lodBias || 1, vpF: new Float32Array(16), shadowOn: false };
     // 点光源・スポットの影（上限を超えた分は影なしで照らし、警告を出す）
@@ -1724,6 +2486,8 @@ void main(){
         const tile = Math.max(256, Math.min(1024, (ctx.shadowMapSize || 2048) >> 2));
         this._localOn = this._renderLocalShadows(sp, ss2, lists, base, tile);
         if (this._localOn) st.localShadows = sp.length + ss2.length; else warnings.push('点光源/スポットの影バッファを作成できませんでした。影なしで描画します。');
+        this._localPcssOn = !!(this._localOn && (sp.some(x => this._pointPcss[x.index * 4 + 3] > 0)
+          || ss2.some(x => this._spotPcss[x.index * 4 + 3] > 0)));
       }
     }
     st.lightWarnings = warnings;
@@ -1731,7 +2495,9 @@ void main(){
     // 影パス
     const wantShadow = !!(ctx.shadows && caster && !this._shadowFailed); this._csmN = 0; if (!wantShadow) this.stats.shadowCascades = 0;
     this._pcssOn = !!(wantShadow && this._pcss.enabled && this._pcss.lightSize > 0);
-    this.stats.pcss = this._pcssOn ? 'on' : (this._pcss.enabled ? 'unsupported (directional shadow off or lightSize 0)' : 'off');
+    this.stats.pcss = (this._pcssOn || this._localPcssOn)
+      ? 'on (' + [this._pcssOn ? 'directional' : null, this._localPcssOn ? 'local' : null].filter(Boolean).join('+') + ')'
+      : (this._pcss.enabled ? 'unsupported (directional shadow off or lightSize 0)' : 'off');
     if (wantShadow) {
       const sh = caster.shadow, size = Math.min(sh.mapSize, ctx.shadowMapSize || sh.mapSize), nC = (sh.cascades | 0) > 1 && !this._csmFailed ? Math.min(4, sh.cascades | 0) : 1;
       let S = nC > 1 ? this._ensureShadowArray(size, nC) : null; if (!S) S = this._ensureShadow(size); // CSM が作れない環境は単一シャドウマップへ戻る
@@ -1794,6 +2560,17 @@ void main(){
       : null;
     let taaJitterPx = [0, 0];
     const needPost = !!(post || hdr || this._linear); // linear は出力エンコードのためポスト必須
+    // 物体速度バッファ（既定OFF。TAA / モーションブラーのどちらかが要求したときだけ描く）
+    const motionSettings = post && post.effects
+      ? normalizeMotionBlurSettings(capPostEffectSettings('motionBlur', post.effects.get('motionBlur') || {}, this._quality)) : null;
+    const velocityRequested = !!((taaOn && taaSettings.velocityBuffer)
+      || (motionSettings && motionSettings.enabled && motionSettings.velocityBuffer
+        && motionSettings.strength > 0 && motionSettings.shutter > 0 && camera.fov));
+    const velocityNeeded = !!(velocityRequested && needPost);
+    this._velocityTex = null;
+    this.stats.velocityBuffer = velocityNeeded ? 'on (rigid only)'
+      : velocityRequested ? 'unsupported (post-processing off)' : 'off';
+    if (taaOn && velocityNeeded) this.stats.taa = 'on (object velocity)';
     let postW=W,postH=H;
     if(needPost){const scale=Math.min(post?(post.resolutionScale||1):1,this._quality.postResolutionScale);postW=Math.max(1,Math.round(W*scale));postH=Math.max(1,Math.round(H*scale));const t=this._ensurePostTarget(postW,postH,hdr,ssrOn);if(hdr&&!t.float){hdr=false;this.stats.hdrReason=this.hdrFallbackReason||'RGBA16F target unavailable';}var msaa=taaOn?null:(wantMsaa?this._ensureMsaa(postW,postH,aaSettings.samples,hdr,ssrOn):(hdr?this._ensureMsaa(postW,postH,4,true,ssrOn):null));gl.bindFramebuffer(gl.FRAMEBUFFER,msaa?msaa.fbo:t.fbo);gl.viewport(0,0,postW,postH);}
     else gl.bindFramebuffer(gl.FRAMEBUFFER,null);
@@ -1826,9 +2603,13 @@ void main(){
       for (const o of transp) { if (excludeSurface && o.material.surface) continue; this._renderState(o.material, true); o.type === 'Mesh' ? this._drawMesh(o, base, false) : this._drawInstanced(o, base, false); }
       if (this._ssrActive) gl.drawBuffers([gl.COLOR_ATTACHMENT0, gl.COLOR_ATTACHMENT1]);
     };
+    // 動的GI: 変化検出と優先再捕捉の計画（既定OFFでは検出も走らない）
+    const dynamicPlan = (this._probes.length && !ctx.disableProbes)
+      ? this._planDynamicGi(scene, lists, base.time) : [];
+    if (!this._probes.length || ctx.disableProbes) this.stats.dynamicGi = 'off';
     // R2: 反射プローブの捕捉（必要なプローブだけ。本パスの描画先は後で戻す）
-    if (this._probes.length && !ctx.disableProbes && this._probes.some(pr => pr.shouldCapture(base.time))) {
-      this._captureProbes(scene, lists, base, bg);
+    if (this._probes.length && !ctx.disableProbes && (dynamicPlan.length || this._probes.some(pr => pr.shouldCapture(base.time)))) {
+      this._captureProbes(scene, lists, base, bg, dynamicPlan);
       this.stats.reflectionProbes = this._probes.filter(pr => pr.environment).length;
       if (needPost) { const t = this._ensurePostTarget(postW, postH, hdr, ssrOn); gl.bindFramebuffer(gl.FRAMEBUFFER, msaa ? msaa.fbo : t.fbo); }
       else gl.bindFramebuffer(gl.FRAMEBUFFER, null);
@@ -1949,8 +2730,13 @@ void main(){
     }
     // 段階5: 現在の逆VP（モーションブラーのワールド復元用）
     if (!mat4.invert(this._invViewProjection, camera.viewProjection)) mat4.identity(this._invViewProjection);
+    if (velocityNeeded) {
+      this._renderVelocity(opaque, camera, base.vpF, postW, postH, base.lodBias);
+      this._storePrevModels(lists);
+    }
     let taaSourceTex = null;
-    if (needPost && taaOn) taaSourceTex = this._renderTAA(this._postTarget.tex, this._postTarget.depth, postW, postH, taaSettings, hdr, taaJitterPx);
+    if (needPost && taaOn) taaSourceTex = this._renderTAA(this._postTarget.tex, this._postTarget.depth, postW, postH, taaSettings, hdr, taaJitterPx,
+      taaSettings.velocityBuffer ? this._velocityTex : null);
     if(needPost)this._postPass(post,postW,postH,{hdr, linear: this._linear, sourceTex: taaSourceTex});
     st.hdr = hdr ? 'on' : (wantHdr ? 'unsupported' : 'off');
     st.colorSpace = this._linear ? (hdr ? 'linear' : 'linear-ldr-fallback') : 'legacy';
@@ -1987,9 +2773,11 @@ void main(){
       for (const r of Array.from(this._resources)) { if (r.positions) this._freeGeometry(r); else if (r.wrapS) this._freeTexture(r); else this._freeInstanced(r); }
       this._freeShadow(); this._freeLocal(); if (this._white) gl.deleteTexture(this._white);
       this._freePostTarget();if(this._postProgram)gl.deleteProgram(this._postProgram);if(this._postVao)gl.deleteVertexArray(this._postVao);
-      for (const t of [this._sceneColorTarget, this._reflectTarget, this._reflectTargetWater, this._reflectTargetMirror, this._probeTarget, this._aoDepthTarget]) if (t) this._freeSurfaceTarget(t);
+      for (const t of [this._sceneColorTarget, this._reflectTarget, this._reflectTargetWater, this._reflectTargetMirror, this._probeTarget, this._probeTargetHdr, this._aoDepthTarget]) if (t) this._freeSurfaceTarget(t);
       for (const t of [this._bloomA, this._bloomB, this._aoA, this._aoB, this._ssrTarget, this._taaHistoryA, this._taaHistoryB]) if (t) { gl.deleteFramebuffer(t.fbo); gl.deleteTexture(t.tex); }
       if (this._volTarget) { gl.deleteFramebuffer(this._volTarget.fbo); gl.deleteTexture(this._volTarget.tex); gl.deleteTexture(this._volTarget.texT); }
+      if (this._velocityTarget) { gl.deleteFramebuffer(this._velocityTarget.fbo); gl.deleteTexture(this._velocityTarget.tex); gl.deleteRenderbuffer(this._velocityTarget.depth); }
+      if (this._velocityPrograms) for (const pr of Object.values(this._velocityPrograms)) gl.deleteProgram(pr.p);
       if (this._volDummyArray) gl.deleteTexture(this._volDummyArray);
       if (this._volProgram) gl.deleteProgram(this._volProgram.p);
       if (this._brightProgram) gl.deleteProgram(this._brightProgram.p); if (this._blurProgram) gl.deleteProgram(this._blurProgram.p); if (this._aoProgram) gl.deleteProgram(this._aoProgram.p); if (this._aoBlurProgram) gl.deleteProgram(this._aoBlurProgram.p); if (this._ssrProgram) gl.deleteProgram(this._ssrProgram.p); if (this._taaProgram) gl.deleteProgram(this._taaProgram.p);

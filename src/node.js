@@ -279,7 +279,12 @@ export class DirectionalLight extends Light {
   }
 }
 export class PointLight extends Light {
-  constructor(color, intensity = 1, range = 20) { super(color, intensity); this.type = 'PointLight'; this.range = range; this.castShadow = false; this.shadow = { bias: 0.0015, normalBias: 1 }; }
+  /** o.castShadow / o.shadow（bias, pcss 等）は任意。既定は影なし。 */
+  constructor(color, intensity = 1, range = 20, o = {}) {
+    super(color, intensity); this.type = 'PointLight'; this.range = range;
+    this.castShadow = !!o.castShadow;
+    this.shadow = Object.assign({ bias: 0.0015, normalBias: 1, pcss: null }, o.shadow);
+  }
 }
 /** 円錐状の光。angle は外側の半角（度, 1〜80）、penumbra は縁のぼかし(0〜1)。direction はワールドの進行方向。 */
 export class SpotLight extends Light {
@@ -288,7 +293,7 @@ export class SpotLight extends Light {
     const angle = o.angle === undefined ? 35 : o.angle, penumbra = o.penumbra === undefined ? 0.3 : o.penumbra;
     if (![range, angle, penumbra].every(Number.isFinite) || !(range > 0)) throw new RangeError('SpotLight: range は正の有限値、angle / penumbra は有限値が必要です。');
     this.angle = Math.max(1, Math.min(80, angle)); this.penumbra = Math.max(0, Math.min(1, penumbra));
-    this.direction = Float64Array.from(o.direction || [0, -1, 0]); this.castShadow = !!o.castShadow; this.shadow = Object.assign({ bias: 0.0008, normalBias: 1 }, o.shadow);
+    this.direction = Float64Array.from(o.direction || [0, -1, 0]); this.castShadow = !!o.castShadow; this.shadow = Object.assign({ bias: 0.0008, normalBias: 1, pcss: null }, o.shadow);
   }
 }
 

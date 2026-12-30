@@ -183,6 +183,25 @@ export function detectWebGPUCapabilities(adapter, device, gpu, canvasFormat = nu
     adapterInfo: info,
     preferredCanvasFormat: canvasFormat || (gpu && gpu.getPreferredCanvasFormat ? gpu.getPreferredCanvasFormat() : null),
     limits, extensions, features, tiers,
+    // 描画機能の実装状況（2026-12-30 移植分）。未移植は false と正直に出す。
+    rendering: {
+      pbrDirectLight: true,        // GGX + Smith + Schlick + クリアコート
+      normalMap: true,             // 接線属性 or 画面微分 cotangent frame
+      materialMaps: true,          // roughness(G)/metallic(B)/ao(R)/emissive
+      spotLight: true,             // 最大4灯
+      directionalShadow: true,     // 単一シャドウマップ + 3x3 PCF
+      shadowCascades: false,       // CSM 未移植（単一マップ）
+      pcss: false,                 // 未移植
+      pointSpotShadow: false,      // 未移植
+      iblEquirect: true,           // equirect 事前フィルタ + SH + BRDF LUT/解析近似
+      iblCube: false,              // キューブ直接サンプル未移植（equirect 経路で描く）
+      reflectionProbes: false,     // 未移植
+      anisotropy: false,           // 未移植（UV変換のみ対応）
+      tonemapping: true,           // aces/reinhard/filmic（HDR rgba16float 経由）
+      bloom: true,                 // 明部抽出 + ぼかし
+      otherPostEffects: false,     // SSR/TAA/AO/被写界深度等は未移植（stats.postUnsupported に列挙）
+      morphTargets: false, lines: false
+    },
     environment: env
   };
 }

@@ -135,6 +135,9 @@ export class PostProcessPipeline {
       next.underwaterDensity = clamp(finite(next.underwaterDensity, 'underwaterDensity'), 0, 2);
       next.maxDistance = clamp(finite(next.maxDistance, 'maxDistance'), 1, 5000);
       next.shadowBias = clamp(finite(next.shadowBias, 'shadowBias'), 0, 0.05);
+      next.localLightIntensity = clamp(finite(next.localLightIntensity === undefined ? DEFAULT_VOLUMETRIC_SETTINGS.localLightIntensity : next.localLightIntensity, 'localLightIntensity'), 0, 8);
+      next.localLightRadiusScale = clamp(finite(next.localLightRadiusScale === undefined ? DEFAULT_VOLUMETRIC_SETTINGS.localLightRadiusScale : next.localLightRadiusScale, 'localLightRadiusScale'), 0, 4);
+      next.maxLocalLights = Math.max(0, Math.min(12, Math.round(finite(next.maxLocalLights === undefined ? 0 : next.maxLocalLights, 'maxLocalLights'))));
       for (const key of ['fogColor', 'cloudColor', 'underwaterColor']) {
         if (!Array.isArray(next[key]) || next[key].length !== 3 || next[key].some(v => !Number.isFinite(v))) throw new TypeError('volumetric.' + key + ' must be three finite values');
         next[key] = next[key].map(v => clamp(v, 0, 4));

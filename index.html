@@ -37,7 +37,7 @@ footer{max-width:1080px;margin:auto;padding:0 20px 36px;color:#7f9ab5;font-size:
 <div class="note"><div>
 <strong>今回の改良（2026-12-28）</strong> — 水・ガラス・鏡・金属・雨を個別に良くしている枠:
 <div class="links">
-<a class="btn" href="lab/water.html?v=20261230g">水だけ</a>
+<a class="btn" href="lab/water.html?v=20261230l">水だけ</a>
 <a class="btn" href="lab/glass.html">ガラスだけ</a>
 <a class="btn" href="lab/mirror.html">鏡だけ</a>
 <a class="btn" href="lab/metal.html">金属</a>
@@ -52,6 +52,12 @@ footer{max-width:1080px;margin:auto;padding:0 20px 36px;color:#7f9ab5;font-size:
 <a class="btn" href="lab/sky.html">空だけ（物理大気）</a>
 <a class="btn" href="lab/material.html">材質だけ（プリセット）</a>
 <a class="btn" href="lab/quality.html">品質だけ（fps）</a>
+<a class="btn" href="lab/anisotropy.html?v=20261230l">ブラッシュドメタルだけ（異方性 R13）</a>
+<a class="btn" href="lab/terrain.html?v=20261230l">地形だけ（浸食・自動塗り分け）</a>
+<a class="btn" href="lab/vegetation.html?v=20261230l">植物だけ（風・生え方）</a>
+<a class="btn" href="lab/audio.html?v=20261230l">音だけ（遮蔽・ドップラー・反響）</a>
+<a class="btn" href="lab/physics.html?v=20261230l">物理だけ（形状CCD・積み木）</a>
+<a class="btn" href="lab/webgpu.html?v=20261230l">WebGPUだけ（PBR・影・IBL・ポスト）</a>
 </div>
 <div style="color:#9fb6cc;font-size:12.5px;margin-top:6px">雨は筋をカメラ向きの細い四角形にして、太さと濃さが距離で変わる形に作り替えた（近くで1本だけ太くならない）。各枠の詳しい説明は下のカードに。</div>
 </div></div>
@@ -64,7 +70,7 @@ footer{max-width:1080px;margin:auto;padding:0 20px 36px;color:#7f9ab5;font-size:
 <div class="links"><a class="btn" href="lab/color.html">色だけ</a></div></section>
 <section class="card"><h2>水（R4＋質改善）</h2><span class="badge exp">実験中</span>
 <p>Gerstner波、方向性細波、斜面分散でぼける反射、GGXの太陽の光の道、シーンデプスによる水深の色と岸泡、岸際の柔らかい消え方。細波・ぼかし・散乱は0で従来寄りと比較できる。屈折は画面内のみ（部分実装）。</p>
-<div class="links"><a class="btn" href="lab/water.html?v=20261230g">水だけ</a></div></section>
+<div class="links"><a class="btn" href="lab/water.html?v=20261230l">水だけ</a></div></section>
 <section class="card"><h2>濡れた地面（SSR R5）</h2><span class="badge exp">実験中</span>
 <p>画面空間反射。深度レイマーチで実景を地面に映す。粗さでぼけ、画面端でなめらかに消える。画面の外にある物は映らない（部分実装）。</p>
 <div class="links"><a class="btn" href="lab/ssr.html">濡れた地面だけ</a></div></section>
@@ -111,6 +117,24 @@ footer{max-width:1080px;margin:auto;padding:0 20px 36px;color:#7f9ab5;font-size:
 <section class="card"><h2>品質・性能（R12）</h2><span class="badge exp">実験中</span>
 <p>品質段（low/medium/high/ultra）で描画解像度・影・反射・雲・ポストの上限を一括制御し、自動最適化とfps計測表示を付けた。スマホ既定は medium・画素比1.5・自動最適化（目標30fps）。実GPUのfpsは端末ごとに違うので、自分の端末で見る枠。</p>
 <div class="links"><a class="btn" href="lab/quality.html">品質だけ</a></div></section>
+<section class="card"><h2>異方性反射（ブラッシュドメタル R13）</h2><span class="badge exp">実験中</span>
+<p>磨いた金属の円盤1つだけ。筋の向きに直交して光の筋が伸び、筋を回すと光も回る。異方性0で従来の等方反射。UV繰り返し・回転で模様の細かさも変えられる。直接光は異方性GGX、映り込みは近似（部分実装）。</p>
+<div class="links"><a class="btn" href="lab/anisotropy.html?v=20261230l">ブラッシュドメタルだけ</a></div></section>
+<section class="card"><h2>WebGPU バックエンド</h2><span class="badge exp">実験中</span>
+<p>WebGPUだけの枠。PBR球/箱（GGX・法線/材質マップ）・方向光の影・IBL（equirect）・トーンマッピング/ブルームを移植した。WebGPUが無い環境ではWebGL2へフォールバックし理由を表示する。CSM・PCSS・点/スポット影・異方性・反射プローブ・SSR/TAAは未移植（部分実装）。実GPUでの見た目は自分の端末で確認。</p>
+<div class="links"><a class="btn" href="lab/webgpu.html?v=20261230l">WebGPUだけ</a></div></section>
+<section class="card"><h2>地形（浸食・自動塗り分け）</h2><span class="badge exp">実験中</span>
+<p>地形1枚だけ。雨滴の水力浸食（削りと堆積）と安息角の熱浸食、高さ・斜度・湿り・向きによる草/岩/砂/雪/土のレイヤー自動塗り分け。反復0で素の地形。頂点色ブレンドで、ピクセル単位の材質合成ではない（部分実装）。</p>
+<div class="links"><a class="btn" href="lab/terrain.html?v=20261230l">地形だけ</a></div></section>
+<section class="card"><h2>植物（風・生え方）</h2><span class="badge exp">実験中</span>
+<p>植物だけ（地面は最小限）。幹は根元固定で曲がり葉は位相差で揺れる頂点シェーダ風揺れと、高さ・斜度・湿り・最小間隔で決定的に決まる配置。風0で静止。法線再計算なし（部分実装）。</p>
+<div class="links"><a class="btn" href="lab/vegetation.html?v=20261230l">植物だけ</a></div></section>
+<section class="card"><h2>音（3D音響）</h2><span class="badge exp">実験中</span>
+<p>音だけ（球=音源、薄い箱=壁）。壁の向こうでは遮蔽でこもって小さく、高速通過ではドップラーでピッチが変わり、反響は部屋の大きさで残響時間が変わる。空気吸収で遠くの高音も落ちる。すべて既定OFFで、回折と位置ごとの像音源法は未対応（部分実装）。実音は自分の端末で。</p>
+<div class="links"><a class="btn" href="lab/audio.html?v=20261230l">音だけ</a></div></section>
+<section class="card"><h2>物理（形状CCD）</h2><span class="badge exp">実験中</span>
+<p>物理だけ（薄い壁・細長い板・球・積み木）。従来の芯球CCDでは細長い板の端が壁を突き抜けるが、形状CCD（GJK距離+保守的前進、回転込み）では形状そのままで接触時刻を求めて壁面で止まる。高さ場相手は芯球へ戻る（部分実装）。</p>
+<div class="links"><a class="btn" href="lab/physics.html?v=20261230l">物理だけ</a></div></section>
 <section class="card"><h2>昔のデモ</h2><span class="badge wait">保存</span>
 <p>実験場にする前のデモ群。消さずに残してある。</p>
 <div class="links"><a class="btn" href="liquid/">Floating Liquid</a><a class="btn" href="landscape/">Alpine Lake</a><a class="btn" href="clean-core/">Clean Core</a><a class="btn" href="examples/physics-demo.html">物理</a><a class="btn" href="examples/open-world-demo.html">オープンワールド</a></div></section>

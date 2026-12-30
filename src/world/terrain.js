@@ -16,6 +16,7 @@
 import { Noise2D, mulberry32, hashInts, seedToInt } from './noise.js';
 import { HeightfieldData, sampleHeightfield, _S } from '../collision/heightfield.js';
 import { Geometry } from '../geometry.js';
+import { erodeHeightfield, paintHeightfield, normalizeErosionSettings } from '../terrain-erosion.js';
 
 /** マテリアル ID。 */
 export const MATERIALS = Object.freeze({ grass: 0, rock: 1, sand: 2, snow: 3, dirt: 4 });
@@ -88,6 +89,12 @@ export class TerrainGenerator {
    * @param {object} [o]
    *  seed(文字列|数値)  heightScale(70: 最大の起伏 m)  frequency(1/700: 最も大きな地形の周波数)  seaLevel(0)  octaves(5)
    *  treeDensity(1: 1 = 1 チャンクあたり最大 ~40 本)  rockDensity(1)  warp(true: 領域ワープ)
+   *  erosion(null: 既定OFF。{iterations, thermalIterations, strength, seed...} で
+   *   水力+熱浸食をチャンク高さ場へ適用。src/terrain-erosion.js 参照。
+   *   チャンク境界の継ぎ目対策は無いので単一チャンク/島向け。PARTIAL)
+   *  terrainPaint(null: 既定は従来の _shade。'auto' か設定オブジェクトで
+   *   高さ・斜度・湿り・向きのレイヤーブレンド自動塗り分け。erosion 指定時は
+   *   浸食後の湿りで自動塗り分けが既定になる)
    */
   constructor(o = {}) {
     this.options = Object.assign({ seed: 'massive-engine', heightScale: 70, frequency: 1 / 700, seaLevel: 0, octaves: 5, treeDensity: 1, rockDensity: 1, warp: true }, o);
@@ -143,6 +150,38 @@ export class TerrainGenerator {
       d.heights[k] = h; d.normals[k * 3] = nx; d.normals[k * 3 + 1] = ny; d.normals[k * 3 + 2] = nz;
       d.materials[k] = this._shade(ox + i * c, oz + j * c, h, ny, col); d.colors[k * 3] = col[0]; d.colors[k * 3 + 1] = col[1]; d.colors[k * 3 + 2] = col[2];
       if (h < minY) minY = h; if (h > maxY) maxY = h;
+    }
+    // 浸食・自動塗り分け（既定OFF。指定時のみ従来経路から分岐する）
+    const erosionOpts = this.options.erosion ? normalizeErosionSettings(this.options.erosion) : null;
+    const erosionOn = !!(erosionOpts && (erosionOpts.iterations > 0 || erosionOpts.thermalIterations > 0));
+    const paintOpts = this.options.terrainPaint === 'auto' ? {} : (this.options.terrainPaint && typeof this.options.terrainPaint === 'object' ? this.options.terrainPaint : null);
+    if (erosionOn || paintOpts) {
+      const W1 = cells + 1;
+      let moisture = null;
+      if (erosionOn) {
+        const r = erodeHeightfield(d.heights, W1, W1, {
+          ...erosionOpts, cellSize: c, seaLevel: this.seaLevel,
+          seed: this.options.erosion.seed === undefined ? this.seed : erosionOpts.seed
+        });
+        d.heights.set(r.heights);
+        moisture = r.moisture;
+        d.erosionStats = r.stats;
+        minY = Infinity; maxY = -Infinity;
+        for (let k = 0; k < d.heights.length; k++) {
+          if (d.heights[k] < minY) minY = d.heights[k];
+          if (d.heights[k] > maxY) maxY = d.heights[k];
+        }
+      }
+      const painted = paintHeightfield(d.heights, W1, W1, {
+        cellSize: c, seaLevel: this.seaLevel,
+        snowHeight: this.heightScale * 0.55,
+        ...(paintOpts || {}),
+        moisture: moisture || undefined
+      });
+      d.colors.set(painted.colors);
+      d.materials.set(painted.materials);
+      d.normals.set(painted.normals);
+      d.moisture = painted.moisture;
     }
     d.minY = minY; d.maxY = maxY; d.hf = new HeightfieldData({ heights: d.heights, nx: cells, nz: cells, cell: c });
     this._scatter(d); return d;

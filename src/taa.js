@@ -17,8 +17,10 @@
  *   （SSR 自体のノイズは蓄積されない。PARTIAL）。
  *
  * 正直な制限（偽装しない。PARTIAL）:
- * - 物体速度バッファは無い。再投影はカメラ運動のみで、動く物体は
- *   分散クリッピングと速度重みで残像を抑える近似（完全には消えない）。
+ * - velocityBuffer（既定OFF）を有効にすると物体速度バッファ
+ *   （src/velocity.js、剛体変換のみ）で再投影する。OFF のときは
+ *   カメラ運動のみで、動く物体は分散クリッピングと速度重みで
+ *   残像を抑える近似（完全には消えない）。
  * - 透明物・水面・パーティクルは深度が背景のものになるため、
  *   再投影がずれて残像が出る場合がある。
  * - MSAA とは併用しない（TAA 有効フレームは MSAA を止める。
@@ -37,13 +39,15 @@ export const DEFAULT_TAA_SETTINGS = Object.freeze({
   // 分散クリッピングの幅（平均 ± gamma*標準偏差）。
   clampGamma: 1.25,
   // 画面速度（px/frame）がこの値を超えると履歴をほぼ捨てる。
-  maxVelocity: 32
+  maxVelocity: 32,
+  // 物体速度バッファで再投影する（既定OFFで従来のカメラ再投影と同一）。
+  velocityBuffer: false
 });
 
 export const TAA_STATUS = Object.freeze({
   implementation: 'PARTIAL',
   verified: 'NOT VERIFIED',
-  note: 'ジッタ+履歴+カメラ再投影+分散クリッピング。物体速度バッファなし（動く物は近似）、MSAAとは併用しない。実描画・実GPUは未確認。'
+  note: 'ジッタ+履歴+再投影+分散クリッピング。velocityBuffer有効時は剛体のみ物体速度で再投影（既定OFFはカメラ再投影）、MSAAとは併用しない。実描画・実GPUは未確認。'
 });
 
 /** 範囲外はクランプ、非有限は既定値へ戻す（例外は投げない）。 */
@@ -55,7 +59,8 @@ export function normalizeTaaSettings(o = {}) {
     historyWeight: clampRange(src.historyWeight, 0, 0.97, d.historyWeight),
     jitterScale: clampRange(src.jitterScale, 0, 1, d.jitterScale),
     clampGamma: clampRange(src.clampGamma, 0.25, 4, d.clampGamma),
-    maxVelocity: clampRange(src.maxVelocity, 1, 256, d.maxVelocity)
+    maxVelocity: clampRange(src.maxVelocity, 1, 256, d.maxVelocity),
+    velocityBuffer: src.velocityBuffer === undefined ? d.velocityBuffer : !!src.velocityBuffer
   };
 }
 

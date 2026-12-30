@@ -9,7 +9,9 @@
  * - FXAA は HDR 輝度に対する近似（トーンマップ前の輝度でエッジ判定する）。
  * - 被写界深度は深度テクスチャからのギャザー近似。前景のにじみ
  *   （ピント面より手前の物が背景へ滲む表現）は不完全。
- * - モーションブラーはカメラの動きだけ。物体ごとの速度バッファは無い。
+ * - モーションブラーは既定ではカメラの動きだけ。motionBlur.velocityBuffer
+ *   有効時は物体速度バッファ（src/velocity.js、剛体のみ）がある画素で
+ *   物体の速度を使う。
  * - MSAA は描画先のマルチサンプル解決。対応サンプル数は環境依存。
  */
 import { clampRange } from './transparent.js';
@@ -28,7 +30,7 @@ export const COLOR_GRADE_PRESETS = Object.freeze({
 
 export const DEFAULT_ANTIALIAS_SETTINGS = Object.freeze({ enabled: false, mode: 'fxaa', samples: 4, strength: 1 });
 export const DEFAULT_DEPTH_OF_FIELD_SETTINGS = Object.freeze({ enabled: false, focusDistance: 10, focusRange: 6, aperture: 2.8, focalLength: 35, maxBlur: 12 });
-export const DEFAULT_MOTION_BLUR_SETTINGS = Object.freeze({ enabled: false, strength: 0.5, shutter: 0.5, samples: 12 });
+export const DEFAULT_MOTION_BLUR_SETTINGS = Object.freeze({ enabled: false, strength: 0.5, shutter: 0.5, samples: 12, velocityBuffer: false });
 export const DEFAULT_VIGNETTE_SETTINGS = Object.freeze({ enabled: false, strength: 0.35, radius: 0.75, softness: 0.45 });
 export const DEFAULT_COLOR_GRADE_SETTINGS = Object.freeze({ enabled: false, preset: 'custom', saturation: 1, contrast: 1, temperature: 0, tint: 0 });
 /** ブルームへ段階5で足した2項目の既定値（0 / 1 で従来と同一）。 */
@@ -72,7 +74,8 @@ export function normalizeMotionBlurSettings(o = {}) {
     enabled: bool(o.enabled, d.enabled),
     strength: clampRange(o.strength, 0, 2, d.strength),
     shutter: clampRange(o.shutter, 0, 1, d.shutter),
-    samples: intRange(o.samples, 4, 24, d.samples)
+    samples: intRange(o.samples, 4, 24, d.samples),
+    velocityBuffer: bool(o.velocityBuffer, d.velocityBuffer)
   };
 }
 export function normalizeVignetteSettings(o = {}) {
@@ -181,7 +184,7 @@ function transformVec4(m, x, y, z, w) {
  * 戻り値は UV 単位/フレーム（現在位置 - 前フレーム位置）。
  * prevViewProjection が無い（初回フレーム）ときは [0, 0]。
  * settings を渡すと strength * shutter 倍した「ぼかしの広がり」を返す。
- * 物体自体の動きは含まない（速度バッファなし）。
+ * 物体自体の動きは含まない（速度バッファ側は src/velocity.js）。
  */
 export function motionBlurVelocity(uv, depth, prevViewProjection, inverseViewProjection, settings) {
   if (!prevViewProjection || !inverseViewProjection) return [0, 0];
@@ -204,10 +207,10 @@ export const CAMERA_FINISH_STATUS = Object.freeze({
   fxaa: 'PARTIAL (luminance-edge blur on HDR values before tonemap; approximation, not full FXAA 3.11)',
   msaa: 'PARTIAL (multisample render target resolve; sample count capped by MAX_SAMPLES and context antialias option)',
   depthOfField: 'PARTIAL (depth-texture gather; foreground bleed is incomplete, no bokeh shape)',
-  motionBlur: 'PARTIAL (camera motion only via previous view-projection; no per-object velocity buffer)',
+  motionBlur: 'PARTIAL (camera motion via previous view-projection; velocityBuffer opt-in uses rigid-object velocity where available)',
   vignette: 'IMPLEMENTED',
   colorGrade: 'IMPLEMENTED (applied after tonemap)',
   bloomSoftKneeRadius: 'IMPLEMENTED (softKnee 0 / radius 1 reproduce previous bloom)',
-  objectVelocityBuffer: 'NOT IMPLEMENTED',
+  objectVelocityBuffer: 'PARTIAL (rigid transforms only; skinning/morph/spin/transparent excluded, see src/velocity.js)',
   realGpuRendering: 'NOT VERIFIED'
 });

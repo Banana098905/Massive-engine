@@ -1,0 +1,329 @@
+<!doctype html><html lang="ja"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>WebGPU バックエンドの実験 — MASSIVE ENGINE 実験場</title><style>html,body{margin:0;height:100%;background:#0b1220;color:#e8f0f8;font:14px system-ui}canvas{width:100vw;height:100vh;display:block}
+.panel{position:fixed;top:12px;left:12px;background:rgba(14,21,34,.92);border:1px solid #1d2b3f;border-radius:10px;padding:12px;width:290px}
+.panel h1{font-size:15px;margin:0 0 8px}.row{display:flex;gap:8px;align-items:center;margin:6px 0}
+.row label{flex:1;color:#9fb6cc;font-size:12px}input[type=range]{flex:1.2;accent-color:#5aa6e8}
+.val{width:44px;text-align:right;font-family:ui-monospace,monospace;font-size:12px}
+.btns{display:flex;gap:6px;margin:8px 0}.btns button{flex:1;background:#16233a;color:#cfe2f5;border:1px solid #2a405f;border-radius:7px;padding:6px 0;cursor:pointer;font-size:12px}
+.btns button.on{background:#2b5f9e;border-color:#5aa6e8;color:#fff}
+.legend{position:fixed;left:50%;transform:translateX(-50%);bottom:12px;background:rgba(14,21,34,.85);border:1px solid #1d2b3f;border-radius:8px;padding:6px 14px;font-size:12px;color:#9fb6cc;white-space:nowrap}
+a{color:#8fc3ff;font-size:12px}
+/* スマホ対応 (2026-12-30): 画面を塞がない下シート＋指で触れる大きさ */
+canvas{touch-action:none;width:100%;height:100dvh}
+.panel{box-sizing:border-box;max-width:calc(100vw - 24px);max-height:calc(100dvh - 24px);overflow-y:auto;-webkit-overflow-scrolling:touch}
+.panel-toggle{display:none}
+@media (max-width:720px),(max-height:500px){
+ .panel{top:auto;left:8px;right:8px;bottom:calc(8px + env(safe-area-inset-bottom));width:auto;max-width:none;max-height:46dvh;padding:12px 14px;border-radius:14px}
+ .panel.collapsed{display:none}
+ .panel-toggle{display:block;position:fixed;top:calc(8px + env(safe-area-inset-top));right:8px;z-index:50;min-width:88px;min-height:44px;padding:10px 14px;border-radius:99px;border:1px solid #2b4a73;background:rgba(21,42,71,.94);color:#e8f0f8;font-size:14px}
+ .panel h1{font-size:16px;padding-right:4px}
+ .row{min-height:44px;margin:2px 0}
+ .row label{font-size:13px}
+ input[type=range]{height:36px;min-width:110px}
+ input[type=checkbox]{width:26px;height:26px;flex:none}
+ .btns button,button,select{min-height:44px;font-size:14px;padding:10px 12px}
+ .panel a{display:inline-flex;align-items:center;min-height:44px}
+ .legend{display:none}
+}
+</style></head><body>
+<canvas id="view"></canvas>
+<div class="panel"><h1>WebGPU バックエンド（PBR・影・IBL・ポスト）</h1>
+<div class="row"><label>バックエンド</label><span class="val" id="backend" style="width:auto;flex:1.2;text-align:left">初期化中…</span></div>
+<div class="row"><label>フォールバック理由</label><span class="val" id="fallback" style="width:auto;flex:1.2;text-align:left">-</span></div>
+<div class="row"><label>粗さ roughness</label><input id="rough" type="range" min="0.05" max="0.9" step="0.01" value="0.32"><span class="val" id="roughV">0.32</span></div>
+<div class="row"><label>金属度 metallic</label><input id="metal" type="range" min="0" max="1" step="0.01" value="0.9"><span class="val" id="metalV">0.9</span></div>
+<div class="row"><label>光の角度（方位）</label><input id="azim" type="range" min="-120" max="120" step="1" value="-40"><span class="val" id="azimV">-40°</span></div>
+<div class="btns"><button id="toneBtn" class="on">トーンマッピング</button><button id="bloomBtn" class="on">ブルーム</button><button id="shadowBtn" class="on">影</button></div>
+<p style="color:#7f9ab5;font-size:11px;margin:8px 0">WebGPU だけの枠。PBR球（金属・法線/材質マップ）＋PBR箱（非金属）＋地面、方向光の影、IBL（environmentAuto）、トーンマッピング/ブルーム。WebGPU が無い環境では WebGL2 へフォールバックし、理由を上に表示する（同じ絵が出る）。CSM・PCSS・点/スポット影・異方性・反射プローブ・SSR/TAA は WebGPU 未移植。ドラッグで回転。</p>
+<p style="color:#9fb6cc;font-size:11px;margin:8px 0;font-family:ui-monospace,monospace" id="stats">stats: -</p>
+<a href="../index.html">実験場トップへ戻る</a></div>
+<script>
+// スマホ対応: 調整パネルは最初閉じて主役を見せ、ボタンで開閉。スマホ判定は品質既定にも使う
+(function(){
+  var mq=window.matchMedia('(max-width:720px),(max-height:500px)');
+  window.__labMobile = mq.matches || window.matchMedia('(pointer:coarse)').matches;
+  var panel=document.querySelector('.panel'); if(!panel) return;
+  var btn=document.createElement('button'); btn.type='button'; btn.className='panel-toggle';
+  function sync(){ btn.textContent=panel.classList.contains('collapsed')?'調整を開く':'調整を閉じる'; btn.setAttribute('aria-expanded',String(!panel.classList.contains('collapsed'))); }
+  if(mq.matches) panel.classList.add('collapsed');
+  btn.addEventListener('click',function(){ panel.classList.toggle('collapsed'); sync(); });
+  document.body.appendChild(btn); sync();
+})();
+</script>
+<script>
+// 実験場: エラーを画面に出す（真っ黒で原因不明、を防ぐ）
+(function(){
+  function show(msg){
+    var d=document.getElementById('lab-error');
+    if(!d){ d=document.createElement('div'); d.id='lab-error';
+      d.style.cssText='position:fixed;left:12px;right:12px;bottom:12px;z-index:99;background:#3a1020;color:#ffd7e0;border:1px solid #a33;border-radius:10px;padding:12px;font:12px ui-monospace,monospace;white-space:pre-wrap;max-height:40vh;overflow:auto';
+      (document.body||document.documentElement).appendChild(d); }
+    d.textContent='エラーが出ています（この文をそのまま伝えてください）:\n'+msg;
+  }
+  window.addEventListener('error',function(e){ show((e.message||'error')+(e.filename?'\n'+e.filename+':'+e.lineno:'')); });
+  window.addEventListener('unhandledrejection',function(e){ var r=e.reason; show(r instanceof Error?(r.name+': '+r.message+(r.stack?'\n'+r.stack:'')):String(r)); });
+  var ce=console.error.bind(console);
+  console.error=function(){ try{ show(Array.prototype.map.call(arguments,function(a){return a instanceof Error?(a.name+': '+a.message+(a.stack?'\n'+a.stack:'')):String(a)}).join(' ')); }catch(_){} ce.apply(null,arguments); };
+})();
+</script>
+<script type="importmap">
+{
+ "imports": {
+  "../src/advanced-rendering.js": "../src/advanced-rendering.js?v=20261230l",
+  "../src/atmosphere.js": "../src/atmosphere.js?v=20261230l",
+  "../src/animation.js": "../src/animation.js?v=20261230l",
+  "../src/anisotropy.js": "../src/anisotropy.js?v=20261230l",
+  "../src/assets.js": "../src/assets.js?v=20261230l",
+  "../src/audio.js": "../src/audio.js?v=20261230l",
+  "../src/camera-finish.js": "../src/camera-finish.js?v=20261230l",
+  "../src/character-controller.js": "../src/character-controller.js?v=20261230l",
+  "../src/cloud.js": "../src/cloud.js?v=20261230l",
+  "../src/collision/broadphase.js": "../src/collision/broadphase.js?v=20261230l",
+  "../src/collision/flags.js": "../src/collision/flags.js?v=20261230l",
+  "../src/collision/heightfield.js": "../src/collision/heightfield.js?v=20261230l",
+  "../src/collision/index.js": "../src/collision/index.js?v=20261230l",
+  "../src/collision/narrowphase.js": "../src/collision/narrowphase.js?v=20261230l",
+  "../src/collision/shapes.js": "../src/collision/shapes.js?v=20261230l",
+  "../src/collision/world.js": "../src/collision/world.js?v=20261230l",
+  "../src/color-space.js": "../src/color-space.js?v=20261230l",
+  "../src/controls.js": "../src/controls.js?v=20261230l",
+  "../src/core/config.js": "../src/core/config.js?v=20261230l",
+  "../src/core/index.js": "../src/core/index.js?v=20261230l",
+  "../src/core/logger.js": "../src/core/logger.js?v=20261230l",
+  "../src/core/module-manager.js": "../src/core/module-manager.js?v=20261230l",
+  "../src/core/version.js": "../src/core/version.js?v=20261230l",
+  "../src/debug.js": "../src/debug.js?v=20261230l",
+  "../src/engine.js": "../src/engine.js?v=20261230l",
+  "../src/environment.js": "../src/environment.js?v=20261230l",
+  "../src/fluid-gpu.js": "../src/fluid-gpu.js?v=20261230l",
+  "../src/fluid.js": "../src/fluid.js?v=20261230l",
+  "../src/fog-volume.js": "../src/fog-volume.js?v=20261230l",
+  "../src/formats/gltf.js": "../src/formats/gltf.js?v=20261230l",
+  "../src/formats/hdr.js": "../src/formats/hdr.js?v=20261230l",
+  "../src/formats/index.js": "../src/formats/index.js?v=20261230l",
+  "../src/formats/ply.js": "../src/formats/ply.js?v=20261230l",
+  "../src/formats/stl.js": "../src/formats/stl.js?v=20261230l",
+  "../src/game/ecs.js": "../src/game/ecs.js?v=20261230l",
+  "../src/game/game.js": "../src/game/game.js?v=20261230l",
+  "../src/game/index.js": "../src/game/index.js?v=20261230l",
+  "../src/game/input.js": "../src/game/input.js?v=20261230l",
+  "../src/game/loop.js": "../src/game/loop.js?v=20261230l",
+  "../src/game/objects.js": "../src/game/objects.js?v=20261230l",
+  "../src/game/scene.js": "../src/game/scene.js?v=20261230l",
+  "../src/generated/terrain-worker-source.js": "../src/generated/terrain-worker-source.js?v=20261230l",
+  "../src/generated/worker-source.js": "../src/generated/worker-source.js?v=20261230l",
+  "../src/geometry.js": "../src/geometry.js?v=20261230l",
+  "../src/gi.js": "../src/gi.js?v=20261230l",
+  "../src/glass.js": "../src/glass.js?v=20261230l",
+  "../src/gpu-broadphase-shaders.js": "../src/gpu-broadphase-shaders.js?v=20261230l",
+  "../src/gpu-collision.js": "../src/gpu-collision.js?v=20261230l",
+  "../src/gpu-contact-shaders.js": "../src/gpu-contact-shaders.js?v=20261230l",
+  "../src/gpu-culling-shaders.js": "../src/gpu-culling-shaders.js?v=20261230l",
+  "../src/gpu-culling.js": "../src/gpu-culling.js?v=20261230l",
+  "../src/gpu-driven-shaders.js": "../src/gpu-driven-shaders.js?v=20261230l",
+  "../src/gpu-driven.js": "../src/gpu-driven.js?v=20261230l",
+  "../src/gpu-particle-presets.js": "../src/gpu-particle-presets.js?v=20261230l",
+  "../src/gpu-particle-shaders.js": "../src/gpu-particle-shaders.js?v=20261230l",
+  "../src/gpu-particles.js": "../src/gpu-particles.js?v=20261230l",
+  "../src/gpu-physics-shaders.js": "../src/gpu-physics-shaders.js?v=20261230l",
+  "../src/gpu-physics.js": "../src/gpu-physics.js?v=20261230l",
+  "../src/gpu-skinning-shaders.js": "../src/gpu-skinning-shaders.js?v=20261230l",
+  "../src/gpu-skinning.js": "../src/gpu-skinning.js?v=20261230l",
+  "../src/handles.js": "../src/handles.js?v=20261230l",
+  "../src/hzb-shaders.js": "../src/hzb-shaders.js?v=20261230l",
+  "../src/hzb.js": "../src/hzb.js?v=20261230l",
+  "../src/ibl.js": "../src/ibl.js?v=20261230l",
+  "../src/ik.js": "../src/ik.js?v=20261230l",
+  "../src/index.js": "../src/index.js?v=20261230l",
+  "../src/input.js": "../src/input.js?v=20261230l",
+  "../src/material.js": "../src/material.js?v=20261230l",
+  "../src/material-presets.js": "../src/material-presets.js?v=20261230l",
+  "../src/math.js": "../src/math.js?v=20261230l",
+  "../src/meshlet-shaders.js": "../src/meshlet-shaders.js?v=20261230l",
+  "../src/meshlet.js": "../src/meshlet.js?v=20261230l",
+  "../src/mirror.js": "../src/mirror.js?v=20261230l",
+  "../src/navigation.js": "../src/navigation.js?v=20261230l",
+  "../src/node.js": "../src/node.js?v=20261230l",
+  "../src/occlusion.js": "../src/occlusion.js?v=20261230l",
+  "../src/particles.js": "../src/particles.js?v=20261230l",
+  "../src/pcss.js": "../src/pcss.js?v=20261230l",
+  "../src/physics-integration.js": "../src/physics-integration.js?v=20261230l",
+  "../src/physics-worker-client.js": "../src/physics-worker-client.js?v=20261230l",
+  "../src/physics-worker-entry.js": "../src/physics-worker-entry.js?v=20261230l",
+  "../src/physics.js": "../src/physics.js?v=20261230l",
+  "../src/postprocessing.js": "../src/postprocessing.js?v=20261230l",
+  "../src/presets.js": "../src/presets.js?v=20261230l",
+  "../src/profiler.js": "../src/profiler.js?v=20261230l",
+  "../src/quality.js": "../src/quality.js?v=20261230l",
+  "../src/rain.js": "../src/rain.js?v=20261230l",
+  "../src/raycast.js": "../src/raycast.js?v=20261230l",
+  "../src/reflection-probe.js": "../src/reflection-probe.js?v=20261230l",
+  "../src/render/backend-manager.js": "../src/render/backend-manager.js?v=20261230l",
+  "../src/render/backends/webgl2.js": "../src/render/backends/webgl2.js?v=20261230l",
+  "../src/render/backends/webgpu-shaders.js": "../src/render/backends/webgpu-shaders.js?v=20261230l",
+  "../src/render/backends/webgpu.js": "../src/render/backends/webgpu.js?v=20261230l",
+  "../src/render/capabilities.js": "../src/render/capabilities.js?v=20261230l",
+  "../src/render/compute.js": "../src/render/compute.js?v=20261230l",
+  "../src/render/index.js": "../src/render/index.js?v=20261230l",
+  "../src/render/interface.js": "../src/render/interface.js?v=20261230l",
+  "../src/render/resources.js": "../src/render/resources.js?v=20261230l",
+  "../src/renderer.js": "../src/renderer.js?v=20261230l",
+  "../src/resources.js": "../src/resources.js?v=20261230l",
+  "../src/rigid/constraints.js": "../src/rigid/constraints.js?v=20261230l",
+  "../src/rigid/ccd.js": "../src/rigid/ccd.js?v=20261230l",
+  "../src/rigid/index.js": "../src/rigid/index.js?v=20261230l",
+  "../src/rigid/inertia.js": "../src/rigid/inertia.js?v=20261230l",
+  "../src/rigid/manifold.js": "../src/rigid/manifold.js?v=20261230l",
+  "../src/rigid/world.js": "../src/rigid/world.js?v=20261230l",
+  "../src/save-load.js": "../src/save-load.js?v=20261230l",
+  "../src/scene-helpers.js": "../src/scene-helpers.js?v=20261230l",
+  "../src/scene-io.js": "../src/scene-io.js?v=20261230l",
+  "../src/shaders.js": "../src/shaders.js?v=20261230l",
+  "../src/skeleton.js": "../src/skeleton.js?v=20261230l",
+  "../src/sky-atmosphere.js": "../src/sky-atmosphere.js?v=20261230l",
+  "../src/soft-body-gpu.js": "../src/soft-body-gpu.js?v=20261230l",
+  "../src/soft-body.js": "../src/soft-body.js?v=20261230l",
+  "../src/ssr.js": "../src/ssr.js?v=20261230l",
+  "../src/terrain-erosion.js": "../src/terrain-erosion.js?v=20261230l",
+  "../src/taa.js": "../src/taa.js?v=20261230l",
+  "../src/volumetric.js": "../src/volumetric.js?v=20261230l",
+  "../src/velocity.js": "../src/velocity.js?v=20261230l",
+  "../src/vegetation.js": "../src/vegetation.js?v=20261230l",
+  "../src/sun.js": "../src/sun.js?v=20261230l",
+  "../src/texture.js": "../src/texture.js?v=20261230l",
+  "../src/timestep.js": "../src/timestep.js?v=20261230l",
+  "../src/transparent.js": "../src/transparent.js?v=20261230l",
+  "../src/util.js": "../src/util.js?v=20261230l",
+  "../src/voxel.js": "../src/voxel.js?v=20261230l",
+  "../src/water.js": "../src/water.js?v=20261230l",
+  "../src/world/chunk.js": "../src/world/chunk.js?v=20261230l",
+  "../src/world/culling.js": "../src/world/culling.js?v=20261230l",
+  "../src/world/entities.js": "../src/world/entities.js?v=20261230l",
+  "../src/world/index.js": "../src/world/index.js?v=20261230l",
+  "../src/world/loader.js": "../src/world/loader.js?v=20261230l",
+  "../src/world/lod.js": "../src/world/lod.js?v=20261230l",
+  "../src/world/memory.js": "../src/world/memory.js?v=20261230l",
+  "../src/world/monitor.js": "../src/world/monitor.js?v=20261230l",
+  "../src/world/noise.js": "../src/world/noise.js?v=20261230l",
+  "../src/world/origin.js": "../src/world/origin.js?v=20261230l",
+  "../src/world/physics.js": "../src/world/physics.js?v=20261230l",
+  "../src/world/pool.js": "../src/world/pool.js?v=20261230l",
+  "../src/world/props.js": "../src/world/props.js?v=20261230l",
+  "../src/world/stats.js": "../src/world/stats.js?v=20261230l",
+  "../src/world/streaming-world.js": "../src/world/streaming-world.js?v=20261230l",
+  "../src/world/terrain-job.js": "../src/world/terrain-job.js?v=20261230l",
+  "../src/world/terrain-worker-entry.js": "../src/world/terrain-worker-entry.js?v=20261230l",
+  "../src/world/terrain.js": "../src/world/terrain.js?v=20261230l",
+  "../src/world/worker-pool.js": "../src/world/worker-pool.js?v=20261230l"
+ }
+}
+</script>
+<script type="module">
+import * as ME from '../src/index.js?v=20261230l';
+const $ = id => document.getElementById(id);
+const engine = new ME.Engine({
+  canvas: document.getElementById('view'), controls: true,
+  backend: 'webgpu', allowBackendFallback: true,
+  quality: window.__labMobile ? 'medium' : 'high', maxPixelRatio: window.__labMobile ? 1.5 : 2, adaptiveQuality: window.__labMobile ? { targetFps: 30, minScale: 0.5 } : false,
+  background: '#9fc3e0', antialias: true
+});
+engine.on('warning', e => { $('fallback').textContent = e.message; });
+const scene = engine.scene;
+scene.environmentAuto = { intensity: 0.8 };
+scene.add(new ME.AmbientLight(0xdfeaf5, 0.08));
+const sun = new ME.DirectionalLight(0xffe2bd, 2.6, { direction: [-0.5, -0.8, -0.35] });
+sun.castShadow = true;
+scene.add(sun);
+const spot = new ME.SpotLight(0xbfe0ff, 18, 30, { angle: 32, penumbra: 0.5, direction: [0.25, -1, 0.15] });
+spot.setPosition(-3.5, 5.5, 2.5);
+scene.add(spot);
+// 手続き生成テクスチャ: 市松模様（map）＋凹凸（normalMap）＋粗さ/金属マップ
+function makeTextures() {
+  const S = 256;
+  const map = new Uint8Array(S * S * 4), nor = new Uint8Array(S * S * 4), rough = new Uint8Array(S * S * 4);
+  for (let y = 0; y < S; y++) for (let x = 0; x < S; x++) {
+    const i = (y * S + x) * 4;
+    const checker = ((x >> 5) + (y >> 5)) % 2 === 0;
+    const v = checker ? 235 : 150;
+    map[i] = v; map[i + 1] = Math.round(v * 0.97); map[i + 2] = Math.round(v * 0.92); map[i + 3] = 255;
+    // 法線: 市松の境目で傾く
+    const nx = Math.sin(x * Math.PI / 16) * 0.55, ny = Math.sin(y * Math.PI / 16) * 0.55;
+    const il = 1 / Math.hypot(nx, ny, 1);
+    nor[i] = Math.round((nx * il * 0.5 + 0.5) * 255);
+    nor[i + 1] = Math.round((ny * il * 0.5 + 0.5) * 255);
+    nor[i + 2] = Math.round((il * 0.5 + 0.5) * 255); nor[i + 3] = 255;
+    rough[i] = 255; // ao(R)
+    rough[i + 1] = checker ? 90 : 200; // roughness(G)
+    rough[i + 2] = 255; // metallic(B)
+    rough[i + 3] = 255;
+  }
+  return {
+    map: new ME.Texture({ data: map, width: S, height: S }, { name: 'webgpu-checker' }),
+    normalMap: new ME.Texture({ data: nor, width: S, height: S }, { name: 'webgpu-normal', colorSpace: 'linear' }),
+    roughnessMap: new ME.Texture({ data: rough, width: S, height: S }, { name: 'webgpu-rough-metal', colorSpace: 'linear' }),
+    metallicMap: null
+  };
+}
+const tex = makeTextures();
+tex.metallicMap = tex.roughnessMap; // 同じテクスチャの B チャンネルを金属度に使う
+const sphereGeo = ME.Geometry.sphere(1.15, 64, 48);
+sphereGeo.computeTangents();
+const sphereMat = new ME.Material({
+  color: '#d8b98a', pbr: true, metallic: 0.9, roughness: 0.32,
+  map: tex.map, normalMap: tex.normalMap, roughnessMap: tex.roughnessMap, metallicMap: tex.metallicMap
+});
+const sphere = new ME.Mesh(sphereGeo, sphereMat);
+sphere.setPosition(-1.35, 1.15, 0);
+sphere.castShadow = true; sphere.receiveShadow = true;
+scene.add(sphere);
+const boxGeo = ME.Geometry.box(1.7, 1.7, 1.7);
+boxGeo.computeTangents();
+const boxMat = new ME.Material({
+  color: '#7fb2d9', pbr: true, metallic: 0.0, roughness: 0.45,
+  normalMap: tex.normalMap, clearcoat: 0.6, clearcoatRoughness: 0.12
+});
+const box = new ME.Mesh(boxGeo, boxMat);
+box.setPosition(1.45, 0.85, 0);
+box.setRotationEuler(0, 0.6, 0);
+box.castShadow = true; box.receiveShadow = true;
+scene.add(box);
+const ground = new ME.Mesh(
+  ME.Geometry.plane(24, 24),
+  new ME.Material({ color: '#8fa3b5', pbr: true, metallic: 0, roughness: 0.9 })
+);
+ground.setRotationEuler(-Math.PI / 2, 0, 0);
+ground.receiveShadow = true;
+scene.add(ground);
+engine.camera.setPosition(0, 3.2, 8.5);
+engine.camera.lookAt(0, 0.9, 0);
+const pp = engine.postProcessing;
+pp.setEffect('toneMapping', { enabled: true, mode: 'aces', exposure: 1.1 });
+pp.setEffect('bloom', { enabled: true, threshold: 0.85, intensity: 0.35, iterations: 3, softKnee: 0.6, radius: 1.6 });
+function applySun() {
+  const azim = +$('azim').value;
+  const v = ME.sunVector(azim, 42);
+  sun.direction = [-v[0], -v[1], -v[2]];
+  $('azimV').textContent = azim + '°';
+}
+applySun();
+$('azim').oninput = applySun;
+$('rough').oninput = e => { sphereMat.roughness = +e.target.value; $('roughV').textContent = e.target.value; };
+$('metal').oninput = e => { sphereMat.metallic = +e.target.value; $('metalV').textContent = e.target.value; };
+let toneOn = true, bloomOn = true;
+$('toneBtn').onclick = () => { toneOn = !toneOn; pp.setEffect('toneMapping', { enabled: toneOn, mode: 'aces', exposure: 1.1 }); $('toneBtn').classList.toggle('on', toneOn); };
+$('bloomBtn').onclick = () => { bloomOn = !bloomOn; pp.setEffect('bloom', { enabled: bloomOn, threshold: 0.85, intensity: 0.35, iterations: 3, softKnee: 0.6, radius: 1.6 }); $('bloomBtn').classList.toggle('on', bloomOn); };
+$('shadowBtn').onclick = () => { sun.castShadow = !sun.castShadow; $('shadowBtn').classList.toggle('on', sun.castShadow); };
+// 非同期初期化（WebGPU）。失敗時は allowBackendFallback で WebGL2 へ落ち、理由を表示する。
+await engine.initializeAsync();
+$('backend').textContent = engine.backendName + (engine.backendName === 'webgpu' ? '（PBR/影/IBL/ポスト移植済み）' : '（フォールバック）');
+if (engine.backendFallbackReason) $('fallback').textContent = engine.backendFallbackReason;
+engine.start();
+setInterval(() => {
+  const s = engine.getStats();
+  $('stats').textContent = 'draw ' + s.drawCalls + ' / shadow ' + s.shadowDrawCalls
+    + ' / stateChanges ' + s.stateChanges + ' / uniform ' + s.uniformUploads
+    + ' / matCacheHit ' + s.materialCacheHits
+    + ' / ibl ' + (s.ibl || '-') + ' / post ' + (s.post || '-')
+    + (s.postUnsupported && s.postUnsupported.length ? ' / 未対応ポスト ' + s.postUnsupported.join(',') : '');
+}, 500);
+</script></body></html>

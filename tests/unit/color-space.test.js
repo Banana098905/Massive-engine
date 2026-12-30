@@ -1,8 +1,9 @@
 /* R3 リニア色空間（2026-12-29） */
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import {
-  COLOR_SPACE_MODES, normalizeColorSpace,
+  COLOR_SPACE_MODES, DEFAULT_COLOR_SPACE, normalizeColorSpace,
   srgbToLinearValue, linearToSrgbValue, srgbToLinearRGB, linearToSrgbRGB,
 } from '../../src/color-space.js';
 import { Material, METAL_PRESETS } from '../../src/material.js';
@@ -96,4 +97,49 @@ test('公開API: index から色空間まわりが取れる', () => {
     assert.ok(ME.default[name] !== undefined, 'default.' + name);
   }
   assert.ok(ME.COLOR_SPACE_STATUS.webgpu.includes('NOT IMPLEMENTED'));
+});
+
+test('14番準備: 既定は legacy のまま固定（本人の実画面評価前に勝手に変えない）', () => {
+  assert.equal(DEFAULT_COLOR_SPACE, 'legacy');
+  assert.equal(normalizeColorSpace(undefined), DEFAULT_COLOR_SPACE);
+  assert.equal(normalizeColorSpace(null), DEFAULT_COLOR_SPACE);
+  // 明示指定は既定と無関係に効く（切替・戻し方の土台）
+  assert.equal(normalizeColorSpace('linear'), 'linear');
+  assert.equal(normalizeColorSpace('legacy'), 'legacy');
+  assert.equal(normalizeColorSpace(false), 'legacy');
+  assert.equal(ME.DEFAULT_COLOR_SPACE, 'legacy');
+  assert.equal(ME.default.DEFAULT_COLOR_SPACE, 'legacy');
+});
+
+test('14番準備: 変換の往復を密に走査（表示範囲+HDR域）', () => {
+  for (let i = 0; i <= 255; i++) {
+    const v = i / 255;
+    assert.ok(Math.abs(linearToSrgbValue(srgbToLinearValue(v)) - v) < 1e-9, `sRGB ${v}`);
+  }
+  for (const v of [0, 0.0001, 0.001, 0.0031308, 0.01, 0.1, 0.5, 1, 2, 4, 16, 100]) {
+    assert.ok(Math.abs(srgbToLinearValue(linearToSrgbValue(v)) - v) < 1e-9 * Math.max(1, v), `linear ${v}`);
+  }
+  // 負値は符号を保つ（HDR色の安全側）
+  assert.ok(srgbToLinearValue(-0.5) < 0);
+  assert.ok(Math.abs(linearToSrgbValue(srgbToLinearValue(-0.5)) + 0.5) < 1e-9);
+});
+
+test('14番準備: レンダラ配線（linear時のプローブHDR捕捉・切替時の履歴/捕捉破棄）', () => {
+  const src = readFileSync(new URL('../../src/renderer.js', import.meta.url), 'utf8');
+  assert.ok(src.includes('let wantHdr = !!probe.captureHdr || this._linear;'));
+  assert.ok(src.includes('if (colorSpaceChanged) this._taaHistoryValid = false;'));
+  assert.ok(src.includes('if (colorSpaceChanged) for (const pr of this._probes) pr.invalidate();'));
+  // 本パスは linear で HDR を要求し、出力エンコードのためポスト必須
+  assert.ok(src.includes('const wantHdr = !!ctx.hdr || this._linear'));
+  assert.ok(src.includes('const needPost = !!(post || hdr || this._linear)'));
+});
+
+test('14番準備: lab/color.html は既定legacyから始まり同じシーンで見比べられる', () => {
+  const html = readFileSync(new URL('../../lab/color.html', import.meta.url), 'utf8');
+  assert.ok(html.includes("colorSpace: 'legacy'"));
+  assert.ok(html.includes('data-mode="legacy" class="on"'));
+  assert.ok(html.includes('data-mode="linear"'));
+  assert.ok(html.includes('engine.setColorSpace(mode)'));
+  assert.ok(html.includes('id="expo"')); // 露出
+  assert.ok(html.includes('既定はまだ legacy'));
 });

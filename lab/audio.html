@@ -1,0 +1,322 @@
+<!doctype html><html lang="ja"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>音だけ（3D音響）の実験 — MASSIVE ENGINE 実験場</title><style>html,body{margin:0;height:100%;background:#0b1220;color:#e8f0f8;font:14px system-ui}canvas{width:100vw;height:100vh;display:block}
+.panel{position:fixed;top:12px;left:12px;background:rgba(14,21,34,.92);border:1px solid #1d2b3f;border-radius:10px;padding:12px;width:290px}
+.panel h1{font-size:15px;margin:0 0 8px}.row{display:flex;gap:8px;align-items:center;margin:6px 0}
+.row label{flex:1;color:#9fb6cc;font-size:12px}input[type=range]{flex:1.2;accent-color:#5aa6e8}
+.val{width:44px;text-align:right;font-family:ui-monospace,monospace;font-size:12px}
+.btns{display:flex;gap:6px;margin:8px 0}.btns button{flex:1;background:#16233a;color:#cfe2f5;border:1px solid #2a405f;border-radius:7px;padding:6px 0;cursor:pointer;font-size:12px}
+.btns button.on{background:#2b5f9e;border-color:#5aa6e8;color:#fff}
+.legend{position:fixed;left:50%;transform:translateX(-50%);bottom:12px;background:rgba(14,21,34,.85);border:1px solid #1d2b3f;border-radius:8px;padding:6px 14px;font-size:12px;color:#9fb6cc;white-space:nowrap}
+a{color:#8fc3ff;font-size:12px}
+/* スマホ対応 (2026-12-30): 画面を塞がない下シート＋指で触れる大きさ */
+canvas{touch-action:none;width:100%;height:100dvh}
+.panel{box-sizing:border-box;max-width:calc(100vw - 24px);max-height:calc(100dvh - 24px);overflow-y:auto;-webkit-overflow-scrolling:touch}
+.panel-toggle{display:none}
+@media (max-width:720px),(max-height:500px){
+ .panel{top:auto;left:8px;right:8px;bottom:calc(8px + env(safe-area-inset-bottom));width:auto;max-width:none;max-height:46dvh;padding:12px 14px;border-radius:14px}
+ .panel.collapsed{display:none}
+ .panel-toggle{display:block;position:fixed;top:calc(8px + env(safe-area-inset-top));right:8px;z-index:50;min-width:88px;min-height:44px;padding:10px 14px;border-radius:99px;border:1px solid #2b4a73;background:rgba(21,42,71,.94);color:#e8f0f8;font-size:14px}
+ .panel h1{font-size:16px;padding-right:4px}
+ .row{min-height:44px;margin:2px 0}
+ .row label{font-size:13px}
+ input[type=range]{height:36px;min-width:110px}
+ input[type=checkbox]{width:26px;height:26px;flex:none}
+ .btns button,button,select{min-height:44px;font-size:14px;padding:10px 12px}
+ .panel a{display:inline-flex;align-items:center;min-height:44px}
+ .legend{display:none}
+}
+</style></head><body>
+<canvas id="view"></canvas>
+<div class="panel"><h1>音だけ（3D音響）</h1>
+<div class="btns"><button id="startBtn">音を鳴らす</button><button id="stopBtn">止める</button></div>
+<div class="btns">
+<button data-mode="orbit" class="on">周回する</button>
+<button data-mode="behind">壁の向こう</button>
+<button data-mode="pass">高速で通過</button>
+</div>
+<div class="row"><label>遮蔽の強さ</label><input id="occ" type="range" min="0" max="2" step="0.05" value="1"><span class="val" id="occV">1.00</span></div>
+<div class="row"><label>ドップラーの強さ</label><input id="dop" type="range" min="0" max="3" step="0.05" value="1"><span class="val" id="dopV">1.00</span></div>
+<div class="row"><label>反響の量</label><input id="rev" type="range" min="0" max="0.8" step="0.02" value="0.3"><span class="val" id="revV">0.30</span></div>
+<div class="row"><label>部屋の大きさ</label><input id="room" type="range" min="0" max="1" step="0.05" value="0.35"><span class="val" id="roomV">中</span></div>
+<div class="row"><label>空気吸収（遠くの高音）</label><input id="air" type="range" min="0" max="3" step="0.1" value="1"><span class="val" id="airV">1.0</span></div>
+<p id="readout" style="color:#cfe2f5;font-size:12px;margin:8px 0;font-family:ui-monospace,monospace">まだ鳴っていない</p>
+<p style="color:#7f9ab5;font-size:11px;margin:8px 0">音だけ（球=音源、薄い箱=壁、小さい球=聞く位置。飾りなし）。音は手続き生成の倍音トーンで外部ファイルなし。壁の向こうでは遮蔽でこもって小さく、高速通過では近づく時高く遠ざかる時低く（ドップラー）、反響は部屋の大きさで残響時間が変わる。各スライダー0でその効果だけ消える。ドラッグで回転。</p>
+<a href="../index.html">実験場トップへ戻る</a></div>
+<script>
+// スマホ対応: 調整パネルは最初閉じて主役を見せ、ボタンで開閉。スマホ判定は品質既定にも使う
+(function(){
+  var mq=window.matchMedia('(max-width:720px),(max-height:500px)');
+  window.__labMobile = mq.matches || window.matchMedia('(pointer:coarse)').matches;
+  var panel=document.querySelector('.panel'); if(!panel) return;
+  var btn=document.createElement('button'); btn.type='button'; btn.className='panel-toggle';
+  function sync(){ btn.textContent=panel.classList.contains('collapsed')?'調整を開く':'調整を閉じる'; btn.setAttribute('aria-expanded',String(!panel.classList.contains('collapsed'))); }
+  if(mq.matches) panel.classList.add('collapsed');
+  btn.addEventListener('click',function(){ panel.classList.toggle('collapsed'); sync(); });
+  document.body.appendChild(btn); sync();
+})();
+</script>
+<script>
+// 実験場: エラーを画面に出す（真っ黒で原因不明、を防ぐ）
+(function(){
+  function show(msg){
+    var d=document.getElementById('lab-error');
+    if(!d){ d=document.createElement('div'); d.id='lab-error';
+      d.style.cssText='position:fixed;left:12px;right:12px;bottom:12px;z-index:99;background:#3a1020;color:#ffd7e0;border:1px solid #a33;border-radius:10px;padding:12px;font:12px ui-monospace,monospace;white-space:pre-wrap;max-height:40vh;overflow:auto';
+      (document.body||document.documentElement).appendChild(d); }
+    d.textContent='エラーが出ています（この文をそのまま伝えてください）:\n'+msg;
+  }
+  window.addEventListener('error',function(e){ show((e.message||'error')+(e.filename?'\n'+e.filename+':'+e.lineno:'')); });
+  window.addEventListener('unhandledrejection',function(e){ var r=e.reason; show(r instanceof Error?(r.name+': '+r.message+(r.stack?'\n'+r.stack:'')):String(r)); });
+  var ce=console.error.bind(console);
+  console.error=function(){ try{ show(Array.prototype.map.call(arguments,function(a){return a instanceof Error?(a.name+': '+a.message+(a.stack?'\n'+a.stack:'')):String(a)}).join(' ')); }catch(_){} ce.apply(null,arguments); };
+})();
+</script>
+<script type="importmap">
+{
+ "imports": {
+  "../src/advanced-rendering.js": "../src/advanced-rendering.js?v=20261230l",
+  "../src/atmosphere.js": "../src/atmosphere.js?v=20261230l",
+  "../src/animation.js": "../src/animation.js?v=20261230l",
+  "../src/anisotropy.js": "../src/anisotropy.js?v=20261230l",
+  "../src/assets.js": "../src/assets.js?v=20261230l",
+  "../src/audio.js": "../src/audio.js?v=20261230l",
+  "../src/camera-finish.js": "../src/camera-finish.js?v=20261230l",
+  "../src/character-controller.js": "../src/character-controller.js?v=20261230l",
+  "../src/cloud.js": "../src/cloud.js?v=20261230l",
+  "../src/collision/broadphase.js": "../src/collision/broadphase.js?v=20261230l",
+  "../src/collision/flags.js": "../src/collision/flags.js?v=20261230l",
+  "../src/collision/heightfield.js": "../src/collision/heightfield.js?v=20261230l",
+  "../src/collision/index.js": "../src/collision/index.js?v=20261230l",
+  "../src/collision/narrowphase.js": "../src/collision/narrowphase.js?v=20261230l",
+  "../src/collision/shapes.js": "../src/collision/shapes.js?v=20261230l",
+  "../src/collision/world.js": "../src/collision/world.js?v=20261230l",
+  "../src/color-space.js": "../src/color-space.js?v=20261230l",
+  "../src/controls.js": "../src/controls.js?v=20261230l",
+  "../src/core/config.js": "../src/core/config.js?v=20261230l",
+  "../src/core/index.js": "../src/core/index.js?v=20261230l",
+  "../src/core/logger.js": "../src/core/logger.js?v=20261230l",
+  "../src/core/module-manager.js": "../src/core/module-manager.js?v=20261230l",
+  "../src/core/version.js": "../src/core/version.js?v=20261230l",
+  "../src/debug.js": "../src/debug.js?v=20261230l",
+  "../src/engine.js": "../src/engine.js?v=20261230l",
+  "../src/environment.js": "../src/environment.js?v=20261230l",
+  "../src/fluid-gpu.js": "../src/fluid-gpu.js?v=20261230l",
+  "../src/fluid.js": "../src/fluid.js?v=20261230l",
+  "../src/fog-volume.js": "../src/fog-volume.js?v=20261230l",
+  "../src/formats/gltf.js": "../src/formats/gltf.js?v=20261230l",
+  "../src/formats/hdr.js": "../src/formats/hdr.js?v=20261230l",
+  "../src/formats/index.js": "../src/formats/index.js?v=20261230l",
+  "../src/formats/ply.js": "../src/formats/ply.js?v=20261230l",
+  "../src/formats/stl.js": "../src/formats/stl.js?v=20261230l",
+  "../src/game/ecs.js": "../src/game/ecs.js?v=20261230l",
+  "../src/game/game.js": "../src/game/game.js?v=20261230l",
+  "../src/game/index.js": "../src/game/index.js?v=20261230l",
+  "../src/game/input.js": "../src/game/input.js?v=20261230l",
+  "../src/game/loop.js": "../src/game/loop.js?v=20261230l",
+  "../src/game/objects.js": "../src/game/objects.js?v=20261230l",
+  "../src/game/scene.js": "../src/game/scene.js?v=20261230l",
+  "../src/generated/terrain-worker-source.js": "../src/generated/terrain-worker-source.js?v=20261230l",
+  "../src/generated/worker-source.js": "../src/generated/worker-source.js?v=20261230l",
+  "../src/geometry.js": "../src/geometry.js?v=20261230l",
+  "../src/gi.js": "../src/gi.js?v=20261230l",
+  "../src/glass.js": "../src/glass.js?v=20261230l",
+  "../src/gpu-broadphase-shaders.js": "../src/gpu-broadphase-shaders.js?v=20261230l",
+  "../src/gpu-collision.js": "../src/gpu-collision.js?v=20261230l",
+  "../src/gpu-contact-shaders.js": "../src/gpu-contact-shaders.js?v=20261230l",
+  "../src/gpu-culling-shaders.js": "../src/gpu-culling-shaders.js?v=20261230l",
+  "../src/gpu-culling.js": "../src/gpu-culling.js?v=20261230l",
+  "../src/gpu-driven-shaders.js": "../src/gpu-driven-shaders.js?v=20261230l",
+  "../src/gpu-driven.js": "../src/gpu-driven.js?v=20261230l",
+  "../src/gpu-particle-presets.js": "../src/gpu-particle-presets.js?v=20261230l",
+  "../src/gpu-particle-shaders.js": "../src/gpu-particle-shaders.js?v=20261230l",
+  "../src/gpu-particles.js": "../src/gpu-particles.js?v=20261230l",
+  "../src/gpu-physics-shaders.js": "../src/gpu-physics-shaders.js?v=20261230l",
+  "../src/gpu-physics.js": "../src/gpu-physics.js?v=20261230l",
+  "../src/gpu-skinning-shaders.js": "../src/gpu-skinning-shaders.js?v=20261230l",
+  "../src/gpu-skinning.js": "../src/gpu-skinning.js?v=20261230l",
+  "../src/handles.js": "../src/handles.js?v=20261230l",
+  "../src/hzb-shaders.js": "../src/hzb-shaders.js?v=20261230l",
+  "../src/hzb.js": "../src/hzb.js?v=20261230l",
+  "../src/ibl.js": "../src/ibl.js?v=20261230l",
+  "../src/ik.js": "../src/ik.js?v=20261230l",
+  "../src/index.js": "../src/index.js?v=20261230l",
+  "../src/input.js": "../src/input.js?v=20261230l",
+  "../src/material.js": "../src/material.js?v=20261230l",
+  "../src/material-presets.js": "../src/material-presets.js?v=20261230l",
+  "../src/math.js": "../src/math.js?v=20261230l",
+  "../src/meshlet-shaders.js": "../src/meshlet-shaders.js?v=20261230l",
+  "../src/meshlet.js": "../src/meshlet.js?v=20261230l",
+  "../src/mirror.js": "../src/mirror.js?v=20261230l",
+  "../src/navigation.js": "../src/navigation.js?v=20261230l",
+  "../src/node.js": "../src/node.js?v=20261230l",
+  "../src/occlusion.js": "../src/occlusion.js?v=20261230l",
+  "../src/particles.js": "../src/particles.js?v=20261230l",
+  "../src/pcss.js": "../src/pcss.js?v=20261230l",
+  "../src/physics-integration.js": "../src/physics-integration.js?v=20261230l",
+  "../src/physics-worker-client.js": "../src/physics-worker-client.js?v=20261230l",
+  "../src/physics-worker-entry.js": "../src/physics-worker-entry.js?v=20261230l",
+  "../src/physics.js": "../src/physics.js?v=20261230l",
+  "../src/postprocessing.js": "../src/postprocessing.js?v=20261230l",
+  "../src/presets.js": "../src/presets.js?v=20261230l",
+  "../src/profiler.js": "../src/profiler.js?v=20261230l",
+  "../src/quality.js": "../src/quality.js?v=20261230l",
+  "../src/rain.js": "../src/rain.js?v=20261230l",
+  "../src/raycast.js": "../src/raycast.js?v=20261230l",
+  "../src/reflection-probe.js": "../src/reflection-probe.js?v=20261230l",
+  "../src/render/backend-manager.js": "../src/render/backend-manager.js?v=20261230l",
+  "../src/render/backends/webgl2.js": "../src/render/backends/webgl2.js?v=20261230l",
+  "../src/render/backends/webgpu-shaders.js": "../src/render/backends/webgpu-shaders.js?v=20261230l",
+  "../src/render/backends/webgpu.js": "../src/render/backends/webgpu.js?v=20261230l",
+  "../src/render/capabilities.js": "../src/render/capabilities.js?v=20261230l",
+  "../src/render/compute.js": "../src/render/compute.js?v=20261230l",
+  "../src/render/index.js": "../src/render/index.js?v=20261230l",
+  "../src/render/interface.js": "../src/render/interface.js?v=20261230l",
+  "../src/render/resources.js": "../src/render/resources.js?v=20261230l",
+  "../src/renderer.js": "../src/renderer.js?v=20261230l",
+  "../src/resources.js": "../src/resources.js?v=20261230l",
+  "../src/rigid/constraints.js": "../src/rigid/constraints.js?v=20261230l",
+  "../src/rigid/ccd.js": "../src/rigid/ccd.js?v=20261230l",
+  "../src/rigid/index.js": "../src/rigid/index.js?v=20261230l",
+  "../src/rigid/inertia.js": "../src/rigid/inertia.js?v=20261230l",
+  "../src/rigid/manifold.js": "../src/rigid/manifold.js?v=20261230l",
+  "../src/rigid/world.js": "../src/rigid/world.js?v=20261230l",
+  "../src/save-load.js": "../src/save-load.js?v=20261230l",
+  "../src/scene-helpers.js": "../src/scene-helpers.js?v=20261230l",
+  "../src/scene-io.js": "../src/scene-io.js?v=20261230l",
+  "../src/shaders.js": "../src/shaders.js?v=20261230l",
+  "../src/skeleton.js": "../src/skeleton.js?v=20261230l",
+  "../src/sky-atmosphere.js": "../src/sky-atmosphere.js?v=20261230l",
+  "../src/soft-body-gpu.js": "../src/soft-body-gpu.js?v=20261230l",
+  "../src/soft-body.js": "../src/soft-body.js?v=20261230l",
+  "../src/ssr.js": "../src/ssr.js?v=20261230l",
+  "../src/terrain-erosion.js": "../src/terrain-erosion.js?v=20261230l",
+  "../src/taa.js": "../src/taa.js?v=20261230l",
+  "../src/volumetric.js": "../src/volumetric.js?v=20261230l",
+  "../src/velocity.js": "../src/velocity.js?v=20261230l",
+  "../src/vegetation.js": "../src/vegetation.js?v=20261230l",
+  "../src/sun.js": "../src/sun.js?v=20261230l",
+  "../src/texture.js": "../src/texture.js?v=20261230l",
+  "../src/timestep.js": "../src/timestep.js?v=20261230l",
+  "../src/transparent.js": "../src/transparent.js?v=20261230l",
+  "../src/util.js": "../src/util.js?v=20261230l",
+  "../src/voxel.js": "../src/voxel.js?v=20261230l",
+  "../src/water.js": "../src/water.js?v=20261230l",
+  "../src/world/chunk.js": "../src/world/chunk.js?v=20261230l",
+  "../src/world/culling.js": "../src/world/culling.js?v=20261230l",
+  "../src/world/entities.js": "../src/world/entities.js?v=20261230l",
+  "../src/world/index.js": "../src/world/index.js?v=20261230l",
+  "../src/world/loader.js": "../src/world/loader.js?v=20261230l",
+  "../src/world/lod.js": "../src/world/lod.js?v=20261230l",
+  "../src/world/memory.js": "../src/world/memory.js?v=20261230l",
+  "../src/world/monitor.js": "../src/world/monitor.js?v=20261230l",
+  "../src/world/noise.js": "../src/world/noise.js?v=20261230l",
+  "../src/world/origin.js": "../src/world/origin.js?v=20261230l",
+  "../src/world/physics.js": "../src/world/physics.js?v=20261230l",
+  "../src/world/pool.js": "../src/world/pool.js?v=20261230l",
+  "../src/world/props.js": "../src/world/props.js?v=20261230l",
+  "../src/world/stats.js": "../src/world/stats.js?v=20261230l",
+  "../src/world/streaming-world.js": "../src/world/streaming-world.js?v=20261230l",
+  "../src/world/terrain-job.js": "../src/world/terrain-job.js?v=20261230l",
+  "../src/world/terrain-worker-entry.js": "../src/world/terrain-worker-entry.js?v=20261230l",
+  "../src/world/terrain.js": "../src/world/terrain.js?v=20261230l",
+  "../src/world/worker-pool.js": "../src/world/worker-pool.js?v=20261230l"
+ }
+}
+</script>
+<script type="module">
+import * as ME from '../src/index.js?v=20261230l';
+const engine = new ME.Engine({ canvas: document.getElementById('view'), controls: true, quality: window.__labMobile ? 'medium' : 'high', maxPixelRatio: window.__labMobile ? 1.5 : 2, adaptiveQuality: window.__labMobile ? { targetFps: 30, minScale: 0.5 } : false, defaultLights: false, background: '#101a28', antialias: true, shadows: false });
+const scene = engine.scene;
+scene.add(new ME.AmbientLight(0xffffff, 0.7));
+const sun = new ME.DirectionalLight(0xffffff, 1.2, { direction: [-0.4, -0.8, -0.3] });
+scene.add(sun);
+const $ = id => document.getElementById(id);
+// 最小限の表示: 音源の球・壁1枚・聞く位置の小さい球だけ
+const sourceMesh = new ME.Mesh(ME.Geometry.sphere(0.45, 24, 16), new ME.Material({ color: '#e8a33d', roughness: 0.6 }));
+scene.add(sourceMesh);
+const wallMesh = new ME.Mesh(ME.Geometry.box(7, 3.4, 0.4), new ME.Material({ color: '#7d8ea3', roughness: 0.9 }));
+wallMesh.setPosition(0, 1.7, -2.5); scene.add(wallMesh);
+const listenerMesh = new ME.Mesh(ME.Geometry.sphere(0.22, 18, 12), new ME.Material({ color: '#5aa6e8', roughness: 0.5 }));
+listenerMesh.setPosition(0, 1.6, 2.5); scene.add(listenerMesh);
+const floor = new ME.Mesh(ME.Geometry.box(24, 0.1, 24), new ME.Material({ color: '#22344a', roughness: 1 }));
+floor.setPosition(0, -0.05, 0); scene.add(floor);
+engine.camera.setPosition(9, 6, 12);
+engine.camera.lookAt(0, 1.4, -1);
+
+const LISTENER = [0, 1.6, 2.5];
+let audio = null, voice = null, mode = 'orbit', t0 = performance.now() / 1000;
+let prevPos = null;
+function roomSize() {
+  const k = +$('room').value; // 0=小さい部屋 1=ホール
+  return [4 + k * 20, 2.6 + k * 7.4, 3.5 + k * 16.5];
+}
+function applySettings() {
+  $('occV').textContent = (+$('occ').value).toFixed(2);
+  $('dopV').textContent = (+$('dop').value).toFixed(2);
+  $('revV').textContent = (+$('rev').value).toFixed(2);
+  $('airV').textContent = (+$('air').value).toFixed(1);
+  const k = +$('room').value;
+  $('roomV').textContent = k < 0.25 ? '小' : k < 0.6 ? '中' : '大';
+  if (!audio) return;
+  audio.setSpatialAudio({
+    occlusion: +$('occ').value > 0, occlusionStrength: +$('occ').value,
+    doppler: +$('dop').value > 0, dopplerStrength: +$('dop').value,
+    reverb: +$('rev').value > 0, reverbMix: +$('rev').value,
+    roomSize: roomSize(), absorption: 0.25,
+    airAbsorption: +$('air').value > 0, airStrength: +$('air').value
+  });
+}
+for (const id of ['occ', 'dop', 'rev', 'room', 'air']) $(id).oninput = applySettings;
+for (const btn of document.querySelectorAll('[data-mode]')) {
+  btn.onclick = () => {
+    mode = btn.dataset.mode; t0 = performance.now() / 1000; prevPos = null;
+    for (const b of document.querySelectorAll('[data-mode]')) b.classList.toggle('on', b === btn);
+  };
+}
+function sourcePosAt(t) {
+  if (mode === 'behind') return [Math.sin(t * 0.7) * 2.2, 1.6, -5.5]; // 壁の向こうを行き来
+  if (mode === 'pass') {
+    const span = 16, speed = 26; // 26m/s で横を通過（ドップラーが聞き取れる速さ）
+    const x = -span + ((t * speed) % (span * 2));
+    return [x, 1.6, -0.5];
+  }
+  return [Math.cos(t * 0.55) * 6, 1.6 + Math.sin(t * 0.9) * 0.5, Math.sin(t * 0.55) * 6 - 1]; // 周回
+}
+$('startBtn').onclick = async () => {
+  if (!audio) {
+    audio = engine.enableAudio();
+    audio.makeTone('tone', { frequency: 196, duration: 2, harmonics: 12, noise: 0.04 });
+    audio.addOccluder({ min: [-3.5, 0, -2.7], max: [3.5, 3.4, -2.3] });
+    audio.setListener(LISTENER, [0, 0, -1], [0, 1, 0], [0, 0, 0]);
+  }
+  await audio.unlock();
+  applySettings();
+  if (voice) audio.stop(voice);
+  const p = sourcePosAt(performance.now() / 1000 - t0);
+  voice = audio.play('tone', { position: p, velocity: [0, 0, 0], loop: true, volume: 0.5, refDistance: 2.5 });
+  prevPos = p;
+  $('readout').textContent = voice ? '鳴っている' : '音が出せなかった（ブラウザの制限？）';
+};
+$('stopBtn').onclick = () => { if (audio && voice) { audio.stop(voice); voice = null; $('readout').textContent = '止めた'; } };
+let lastT = performance.now() / 1000;
+engine.addUpdate(() => {
+  const now = performance.now() / 1000, dt = Math.max(1e-4, now - lastT); lastT = now;
+  const p = sourcePosAt(now - t0);
+  sourceMesh.setPosition(p[0], p[1], p[2]);
+  if (audio && voice && prevPos) {
+    const vel = [(p[0] - prevPos[0]) / dt, (p[1] - prevPos[1]) / dt, (p[2] - prevPos[2]) / dt];
+    if (Math.hypot(vel[0], vel[1], vel[2]) < 200) { // 通過の折り返し瞬間は速度を渡さない
+      audio.updateVoice(voice, { position: p, velocity: vel });
+      const sp = voice.spatialParams;
+      if (sp) $('readout').textContent =
+        '距離 ' + sp.distance.toFixed(1) + 'm / 遮蔽 ' + sp.occlusion.toFixed(2) +
+        ' / 高音 ' + Math.round(sp.cutoff) + 'Hzまで / 音量x' + sp.gain.toFixed(2) +
+        ' / ピッチx' + sp.doppler.toFixed(3) +
+        (audio.stats().spatial.rt60 ? ' / 残響 ' + audio.stats().spatial.rt60.toFixed(2) + '秒' : '');
+    }
+  }
+  prevPos = p;
+});
+applySettings();
+engine.start();
+</script></body></html>

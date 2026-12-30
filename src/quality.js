@@ -23,7 +23,7 @@ export const QUALITY_PRESETS = {
     maxPixelRatio: 1, reflectionResolution: 256, probeResolution: 128, probeCapturesPerFrame: 1,
     cloudQuality: 'low', rainQuality: 'low', fogQuality: 'low',
     postResolutionScale: 0.75, ssrSteps: 16, ssrResolutionScale: 0.25,
-    volumetricQuality: 'low', bloomIterations: 2, aoEnabled: false,
+    volumetricQuality: 'low', volumetricLocalLights: 2, causticsResolution: 128, bloomIterations: 2, aoEnabled: false,
     motionBlurSamples: 4, antialiasSamples: 2
   },
   medium: {
@@ -31,7 +31,7 @@ export const QUALITY_PRESETS = {
     maxPixelRatio: 1.5, reflectionResolution: 512, probeResolution: 256, probeCapturesPerFrame: 2,
     cloudQuality: 'medium', rainQuality: 'medium', fogQuality: 'medium',
     postResolutionScale: 1, ssrSteps: 32, ssrResolutionScale: 0.5,
-    volumetricQuality: 'medium', bloomIterations: 3, aoEnabled: true,
+    volumetricQuality: 'medium', volumetricLocalLights: 4, causticsResolution: 256, bloomIterations: 3, aoEnabled: true,
     motionBlurSamples: 8, antialiasSamples: 4
   },
   high: {
@@ -39,7 +39,7 @@ export const QUALITY_PRESETS = {
     maxPixelRatio: 2, reflectionResolution: 2048, probeResolution: 512, probeCapturesPerFrame: 2,
     cloudQuality: 'high', rainQuality: 'high', fogQuality: 'high',
     postResolutionScale: 1, ssrSteps: 64, ssrResolutionScale: 0.5,
-    volumetricQuality: 'high', bloomIterations: 4, aoEnabled: true,
+    volumetricQuality: 'high', volumetricLocalLights: 8, causticsResolution: 512, bloomIterations: 4, aoEnabled: true,
     motionBlurSamples: 12, antialiasSamples: 4
   },
   ultra: {
@@ -47,7 +47,7 @@ export const QUALITY_PRESETS = {
     maxPixelRatio: 2, reflectionResolution: 2048, probeResolution: 512, probeCapturesPerFrame: 2,
     cloudQuality: 'high', rainQuality: 'high', fogQuality: 'high',
     postResolutionScale: 1, ssrSteps: 96, ssrResolutionScale: 1,
-    volumetricQuality: 'ultra', bloomIterations: 6, aoEnabled: true,
+    volumetricQuality: 'ultra', volumetricLocalLights: 12, causticsResolution: 1024, bloomIterations: 6, aoEnabled: true,
     motionBlurSamples: 16, antialiasSamples: 8
   }
 };
@@ -82,6 +82,8 @@ export function normalizeQualitySettings(input) {
   out.ssrSteps = clamp(Math.round(finite(src.ssrSteps, base.ssrSteps)), 8, 128);
   out.ssrResolutionScale = clamp(finite(src.ssrResolutionScale, base.ssrResolutionScale), 0.25, 1);
   out.volumetricQuality = VOLUMETRIC_QUALITIES_LOCAL.includes(src.volumetricQuality) ? src.volumetricQuality : base.volumetricQuality;
+  out.volumetricLocalLights = clamp(Math.round(finite(src.volumetricLocalLights, base.volumetricLocalLights)), 0, 12);
+  out.causticsResolution = [64, 128, 256, 512, 1024].includes(src.causticsResolution) ? src.causticsResolution : base.causticsResolution;
   out.bloomIterations = clamp(Math.round(finite(src.bloomIterations, base.bloomIterations)), 1, 6);
   out.aoEnabled = src.aoEnabled === undefined ? base.aoEnabled : !!src.aoEnabled;
   out.motionBlurSamples = clamp(Math.round(finite(src.motionBlurSamples, base.motionBlurSamples)), 4, 24);
@@ -105,6 +107,9 @@ export function effectiveQualitySettings(quality, adaptiveLevel = 0) {
   out.reflectionResolution = Math.max(64, Math.round(q.reflectionResolution * step.reflection));
   out.probeResolution = Math.max(32, Math.round(q.probeResolution * step.reflection));
   out.probeCapturesPerFrame = Math.min(q.probeCapturesPerFrame, step.probeCaptures);
+  // コースティクス解像度も反射と同じ倍率で下げ、段（64..1024）へ丸める
+  out.causticsResolution = [64, 128, 256, 512, 1024].reduce((best, r) =>
+    (r <= Math.max(64, q.causticsResolution * step.reflection) ? r : best), 64);
   out.postResolutionScale = Math.max(0.25, q.postResolutionScale * step.post);
   out.ssrSteps = Math.max(8, Math.round(q.ssrSteps * step.post));
   out.ssrResolutionScale = Math.max(0.25, q.ssrResolutionScale * step.post);
@@ -120,6 +125,7 @@ export function effectiveQualitySettings(quality, adaptiveLevel = 0) {
   if (step.volumetric) {
     const rank = VOLUMETRIC_QUALITIES_LOCAL.indexOf(q.volumetricQuality);
     out.volumetricQuality = VOLUMETRIC_QUALITIES_LOCAL[Math.max(0, rank - step.volumetric)];
+    out.volumetricLocalLights = Math.max(0, Math.round(q.volumetricLocalLights / (1 + step.volumetric)));
   }
   if (level >= 5) out.aoEnabled = false;
   return out;
@@ -140,6 +146,12 @@ export function capPostEffectSettings(name, settings, quality) {
     const rank = VOLUMETRIC_QUALITIES_LOCAL.indexOf(out.quality);
     const cap = VOLUMETRIC_QUALITIES_LOCAL.indexOf(q.volumetricQuality);
     if (rank > cap) { out.quality = q.volumetricQuality; out.steps = 0; out.resolutionScale = 0; }
+    // 点・スポット散乱の灯数は品質段が上限（0=品質段に従う、を上限値へ解決）
+    out.maxLocalLights = Number.isFinite(out.maxLocalLights) && out.maxLocalLights > 0
+      ? Math.min(out.maxLocalLights, q.volumetricLocalLights) : q.volumetricLocalLights;
+    // 多重散乱の次数は low 段で2次までに抑える（3次閉包は medium 以上）
+    if (Number.isFinite(out.multiScatterOrder) && q.volumetricQuality === 'low')
+      out.multiScatterOrder = Math.min(out.multiScatterOrder, 2);
   } else if (name === 'bloom') {
     if (Number.isFinite(out.iterations)) out.iterations = Math.min(out.iterations, q.bloomIterations);
   } else if (name === 'motionBlur') {

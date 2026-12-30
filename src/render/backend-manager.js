@@ -57,7 +57,7 @@ export class BackendManager extends Emitter {
     if (!this._factories.has('webgpu')) this._factories.set('webgpu', (canvas, opts) => new WebGPUBackend(canvas, opts));
     if (!this._probes.has('webgl2')) this._probes.set('webgl2', () => defaultWebGL2Probe());
     if (!this._probes.has('webgpu')) this._probes.set('webgpu', () => typeof navigator !== 'undefined' && !!navigator.gpu);
-    this.backend = null; this.backendName = null; this.requestedBackend = null; this.fallbackUsed = false; this._disposed = false;
+    this.backend = null; this.backendName = null; this.requestedBackend = null; this.fallbackUsed = false; this.fallbackReason = null; this._disposed = false;
   }
   /** 将来のバックエンドを登録する（実装済みなら implemented:true）。 */
   register(name, factory, { implemented = true, description = '', reason = null, probe = null } = {}) {
@@ -129,7 +129,7 @@ export class BackendManager extends Emitter {
         const fbName = order.find(n => n !== requested && this.isImplemented(n)) || 'webgl2';
         const r = tryCreate(fbName);
         if (!r.inst) throw new MassiveEngineError(reason + ' フォールバック先の ' + fbName + ' も利用できません。', 'E_BACKEND_UNAVAILABLE', r.error);
-        chosen = fbName; inst = r.inst; this.fallbackUsed = true;
+        chosen = fbName; inst = r.inst; this.fallbackUsed = true; this.fallbackReason = reason;
         this.emit('fallback', { requested, used: fbName, reason });
       } else throw new MassiveEngineError(reason + ' 明示的に許可する場合だけ allowFallback:true を指定してください。', 'E_BACKEND_UNAVAILABLE');
     } else {
@@ -140,7 +140,8 @@ export class BackendManager extends Emitter {
         const f = tryCreate(fbName);
         if (!f.inst) throw new MassiveEngineError('バックエンド ' + requested + ' も ' + fbName + ' も利用できません。', 'E_BACKEND_UNAVAILABLE', r.error);
         chosen = fbName; inst = f.inst; this.fallbackUsed = true;
-        this.emit('fallback', { requested, used: fbName, reason: 'バックエンド ' + requested + ' は利用できません。' });
+        this.fallbackReason = 'バックエンド ' + requested + ' は利用できません: ' + (r.error && r.error.message ? r.error.message : r.error);
+        this.emit('fallback', { requested, used: fbName, reason: this.fallbackReason });
       } else if (r.error instanceof MassiveEngineError) throw r.error;
       else throw new MassiveEngineError('バックエンド ' + requested + ' を初期化できません。', 'E_BACKEND_UNAVAILABLE', r.error);
     }
@@ -150,17 +151,47 @@ export class BackendManager extends Emitter {
     this.emit('backend', { name: chosen, requested, fallback: this.fallbackUsed });
     return inst;
   }
-  /** create() して、非同期初期化（WebGPU 等）が完了するまで待つ。 */
+  /**
+   * create() して、非同期初期化（WebGPU 等）が完了するまで待つ。
+   * 非同期初期化が失敗し allowFallback かつキャンバスがまだ別種コンテキストで
+   * 消費されていなければ WebGL2 へフォールバックし、理由を fallbackReason に残す。
+   * キャンバス消費後（webgpu コンテキスト取得後）は同一キャンバスで落とせないので
+   * 理由つきで例外を投げる（黙って壊れた画面にしない）。
+   */
   async createAsync(opts = {}) {
     const inst = this.create(opts);
-    if (inst && typeof inst.initializeAsync === 'function' && !inst.ready) await inst.initializeAsync({ canvas: this.canvas, options: this.options });
+    if (inst && typeof inst.initializeAsync === 'function' && !inst.ready) {
+      try {
+        await inst.initializeAsync({ canvas: this.canvas, options: this.options });
+      } catch (error) {
+        const requested = opts.backend || 'auto';
+        const canvasConsumed = !!(inst.gl || (inst.context && typeof inst.context.getCurrentTexture === 'function'));
+        if (!opts.allowFallback || requested === 'auto' || canvasConsumed) throw error;
+        const order = Array.isArray(opts.preference) && opts.preference.length ? opts.preference : this.preference;
+        const fbName = order.find(n => n !== this.backendName && this.isImplemented(n)) || 'webgl2';
+        const factory = this._factories.get(fbName);
+        let fb = null;
+        try { fb = factory(this.canvas, this.options); } catch (_) { fb = null; }
+        if (!fb) throw error;
+        this.fallbackUsed = true;
+        this.fallbackReason = 'バックエンド ' + this.backendName + ' の非同期初期化に失敗: ' + (error && error.message ? error.message : error);
+        const failedName = this.backendName;
+        if (typeof inst.dispose === 'function') { try { inst.dispose(); } catch (_) { /* 破棄失敗は理由を隠さない */ } }
+        assertRendererBackend(fb, { name: fbName });
+        if (typeof fb.initialize === 'function') fb.initialize({ canvas: this.canvas, options: this.options });
+        this.backend = fb; this.backendName = fbName;
+        this.emit('fallback', { requested: failedName, used: fbName, reason: this.fallbackReason });
+        this.emit('backend', { name: fbName, requested, fallback: true });
+        return fb;
+      }
+    }
     return inst;
   }
   /** 環境とバックエンドの能力をまとめたレポート。 */
   get capabilities() {
     const env = detectEnvironmentCapabilities({ webgl2: this.isAvailable('webgl2'), backend: this.backendName });
     env.webgpuApi = typeof navigator !== 'undefined' && !!navigator.gpu;
-    return { environment: env, backends: this.list(), backend: this.backend ? this.backend.capabilities : null, selected: this.backendName, preference: this.preference.slice() };
+    return { environment: env, backends: this.list(), backend: this.backend ? this.backend.capabilities : null, selected: this.backendName, preference: this.preference.slice(), fallbackUsed: this.fallbackUsed, fallbackReason: this.fallbackReason };
   }
   dispose() {
     if (this._disposed) return;

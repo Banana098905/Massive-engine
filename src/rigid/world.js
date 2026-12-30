@@ -6,7 +6,7 @@
  *   運動      : 位置 + クォータニオン姿勢、速度・角速度、力・トルク・インパルス、ワールド空間の逆慣性テンソル、ジャイロ項(陰解法 1 ステップ)
  *   接触      : ブロードフェーズ(CollisionWorld と同じ SpatialHash/Tree/総当たり) → マニフォールド(最大4点・特徴ID) → 逐次インパルス
  *   ソルバー  : 法線 + 摩擦(静止/動摩擦, 2 接線) の累積インパルス、ウォームスタート、反発(しきい値付き)、推測的接触、スプリットインパルス位置補正
- *   その他    : 3 種の剛体(static/dynamic/kinematic) + コリジョンのみ(sensor), スリープ(島単位), CCD(TOI で停止), Node 同期(Slerp 補間), 統計
+ *   その他    : 3 種の剛体(static/dynamic/kinematic) + コリジョンのみ(sensor), スリープ(島単位), CCD(TOI で停止。既定は芯球近似、ccdShape:'convex' で形状そのままGJK+保守的前進・回転込み), Node 同期(Slerp 補間), 統計
  *   拡張基盤  : 拘束(constraint)フック（距離・ボールソケット・ヒンジ・固定・ばね・スライダー・コーンは実験的）
  *
  * 座標系・規約: 右手系 / SI 単位 / クォータニオンは (x,y,z,w)。法線は a→b。
@@ -22,6 +22,7 @@ import { F_ENABLED, F_STATIC } from '../collision/flags.js';
 import { sweepSphere, Contact, rayShape, RayHit } from '../collision/narrowphase.js';
 import { generateManifold, ContactOut, isPairSupported } from './manifold.js';
 import { computeLocalInertia, shapeVolume, worldInvInertia } from './inertia.js';
+import { sphereShape, boxShape, capsuleShape, sweepConvex, sweepConvexPlane } from './ccd.js';
 
 export const BODY_STATIC = 0, BODY_DYNAMIC = 1, BODY_KINEMATIC = 2;
 const TYPE_BY_NAME = { static: BODY_STATIC, dynamic: BODY_DYNAMIC, kinematic: BODY_KINEMATIC };
@@ -38,7 +39,7 @@ export const RIGID_DEFAULTS = {
   restitutionThreshold: 1.0, contactMargin: 0.02, linearSlop: 0.005, positionCorrection: 0.2, maxPushSpeed: 5,
   warmStarting: true, gyroscopic: true,
   contactAngularDamping: 1.0, enableSleeping: true, sleepLinearThreshold: 0.05, sleepAngularThreshold: 0.05, sleepTime: 0.5,
-  ccd: true, ccdThreshold: 0.5,
+  ccd: true, ccdThreshold: 0.5, ccdShape: 'core', // 'core'=従来の芯球近似（既定） / 'convex'=形状そのままGJK+保守的前進（回転込み）
   maxLinearSpeed: 500, maxAngularSpeed: 200,
   frictionCombine: 'sqrt', restitutionCombine: 'max',
   broadphase: 'auto', cellSize: 0, bruteForceThreshold: 24, treeFatMargin: 0.1,
@@ -88,6 +89,7 @@ export class RigidBodyWorld {
     const o = this.options = Object.assign({}, RIGID_DEFAULTS, options); o.gravity = Array.from(o.gravity);
     if (!(o.fixedTimeStep > 0)) throw new RangeError('RigidBodyWorld: fixedTimeStep は正の数が必要です。');
     if (!COMBINE[o.frictionCombine] || !COMBINE[o.restitutionCombine]) throw new RangeError('RigidBodyWorld: frictionCombine/restitutionCombine は ' + Object.keys(COMBINE).join('/') + ' のいずれか。');
+    if (o.ccdShape !== 'core' && o.ccdShape !== 'convex') throw new RangeError("RigidBodyWorld: ccdShape は 'core' / 'convex' のいずれか。");
     this.alloc = new HandleAllocator(64); this.capacity = 0; this.count = 0;
     this.userData = []; this.node = []; this.nodeAttached = new Uint8Array(0); this.hf = []; // hf[i]: 高さ場データ（1.4）
     this._grow(256);
@@ -102,7 +104,7 @@ export class RigidBodyWorld {
     this._q4 = [0, 0, 0, 1]; this._ccdScale = null; this._ccdHits = []; this._pseudo = false; this._extraDropped = 0; this._warnedDrop = 0;
     this._rawPairs = 0; this._warned = new Set(); this._begin = []; this._ended = [];
     this.alpha = 0; this.stepCount = 0; this.time = 0; this.droppedTime = 0; this.paused = false; this.disposed = false; this._plannedSteps = 1;
-    this.stats = { bodies: 0, activeBodies: 0, sleepingBodies: 0, staticBodies: 0, kinematicBodies: 0, candidatePairs: 0, contactPairs: 0, contactPoints: 0, solverIterations: 0, positionIterations: 0, solverMs: 0, broadphaseMs: 0, narrowphaseMs: 0, integrationMs: 0, ccdCount: 0, ccdMs: 0, maxPenetration: 0, correctedContacts: 0, droppedTime: 0, stepMs: 0, substeps: 0, truncatedSteps: 0, unsupportedPairs: 0, broadphase: '', unboundNodes: 0 };
+    this.stats = { bodies: 0, activeBodies: 0, sleepingBodies: 0, staticBodies: 0, kinematicBodies: 0, candidatePairs: 0, contactPairs: 0, contactPoints: 0, solverIterations: 0, positionIterations: 0, solverMs: 0, broadphaseMs: 0, narrowphaseMs: 0, integrationMs: 0, ccdCount: 0, ccdConvexCount: 0, ccdMs: 0, maxPenetration: 0, correctedContacts: 0, droppedTime: 0, stepMs: 0, substeps: 0, truncatedSteps: 0, unsupportedPairs: 0, broadphase: '', unboundNodes: 0 };
   }
 
   /* ================================================================== 記憶域 */
@@ -729,8 +731,9 @@ export class RigidBodyWorld {
    *  - 止めた物体は次ステップで通常の接触（推測的接触）として解かれる。止めた分の移動時間は失われる（時間分割はしない）。
    */
   _ccd(dt) {
-    const o = this.options, s = this.stats; s.ccdCount = 0; this._ccdScale = null;
-    if (!o.ccd) return; const vel = this.vel, awake = this.awake, pos = this.pos, thr = o.ccdThreshold, vp = this._pseudo ? this.vp : this._zero3(), pseudoOn = this._pseudo;
+    const o = this.options, s = this.stats; s.ccdCount = 0; s.ccdConvexCount = 0; this._ccdScale = null;
+    if (!o.ccd) return;
+    if (o.ccdShape === 'convex') return this._ccdConvex(dt); const vel = this.vel, awake = this.awake, pos = this.pos, thr = o.ccdThreshold, vp = this._pseudo ? this.vp : this._zero3(), pseudoOn = this._pseudo;
     let list = null, nl = 0;
     for (let a = 0; a < this.nAwake; a++) {
       const i = awake[a]; if (this.btype[i] !== BODY_DYNAMIC || this.ccdMode[i] === 2 || (this.extra[i] & FL_SENSOR)) continue;
@@ -757,6 +760,144 @@ export class RigidBodyWorld {
       if (hitAny) { sc[i] = best; this._ccdHits.push(i); s.ccdCount++; }
     }
   }
+  /**
+   * 凸形状CCD（ccdShape:'convex'）。芯球ではなく形状そのまま（球/箱/カプセル）を
+   * GJK距離+保守的前進法で掃引し、回転する角・細長い形状の端のすり抜けも防ぐ。
+   * 相手の並進・回転も相対運動として含む。平面は支持半径で厳密、高さ場相手だけ
+   * 従来の芯球掃引へフォールバックする（制限）。止め方は従来と同じ TOI スケール方式で、
+   * 残り時間の滑り・反発は次ステップの接触ソルバーが解く。
+   */
+  _ccdConvex(dt) {
+    const o = this.options, s = this.stats, vel = this.vel, ang = this.ang, awake = this.awake, pos = this.pos, thr = o.ccdThreshold;
+    const vp = this._pseudo ? this.vp : this._zero3(), wp = this._pseudo ? this.wp : this._zero3(), pseudoOn = this._pseudo;
+    const boundR = i => {
+      const q = i * 4, par = this.par;
+      return this.type[i] === SHAPE_SPHERE ? par[q]
+        : this.type[i] === SHAPE_CAPSULE ? par[q] + par[q + 1]
+        : Math.hypot(par[q], par[q + 1], par[q + 2]);
+    };
+    const descriptor = i => {
+      const q = i * 4, par = this.par;
+      return this.type[i] === SHAPE_SPHERE ? sphereShape(par[q])
+        : this.type[i] === SHAPE_CAPSULE ? capsuleShape(par[q], par[q + 1])
+        : boxShape([par[q], par[q + 1], par[q + 2]]);
+    };
+    // 姿勢0（現在）と姿勢1（このステップの積分後: 速度+擬似速度、角速度で回転）
+    const pose = (i, out) => {
+      const j = i * 3, k = i * 4, pv = pseudoOn && this.btype[i] === BODY_DYNAMIC ? 1 : 0;
+      const moving = this.btype[i] !== BODY_STATIC && !this.sleepState[i];
+      const vx = moving ? vel[j] + vp[j] * pv : 0, vy = moving ? vel[j + 1] + vp[j + 1] * pv : 0, vz = moving ? vel[j + 2] + vp[j + 2] * pv : 0;
+      out.p0[0] = pos[j]; out.p0[1] = pos[j + 1]; out.p0[2] = pos[j + 2];
+      out.p1[0] = pos[j] + vx * dt; out.p1[1] = pos[j + 1] + vy * dt; out.p1[2] = pos[j + 2] + vz * dt;
+      for (let c = 0; c < 4; c++) { out.q0[c] = this.quat[k + c]; out.q1[c] = this.quat[k + c]; }
+      if (moving && !this.lockRot[i]) {
+        const wx = ang[j] + wp[j] * pv, wy = ang[j + 1] + wp[j + 1] * pv, wz = ang[j + 2] + wp[j + 2] * pv;
+        const wl = Math.hypot(wx, wy, wz);
+        if (wl > 1e-12) {
+          const half = wl * dt * 0.5, sn = Math.sin(half) / wl;
+          const dqx = wx * sn, dqy = wy * sn, dqz = wz * sn, dqw = Math.cos(half);
+          const qx = out.q0[0], qy = out.q0[1], qz = out.q0[2], qw = out.q0[3];
+          const nx = dqw * qx + dqx * qw + dqy * qz - dqz * qy, ny = dqw * qy + dqy * qw + dqz * qx - dqx * qz;
+          const nz = dqw * qz + dqz * qw + dqx * qy - dqy * qx, nw = dqw * qw - dqx * qx - dqy * qy - dqz * qz;
+          const l = 1 / Math.hypot(nx, ny, nz, nw);
+          out.q1[0] = nx * l; out.q1[1] = ny * l; out.q1[2] = nz * l; out.q1[3] = nw * l;
+        }
+      }
+      out.disp = Math.hypot(vx, vy, vz) * dt;
+      out.angDisp = moving && !this.lockRot[i] ? Math.hypot(ang[j] + wp[j] * pv, ang[j + 1] + wp[j + 1] * pv, ang[j + 2] + wp[j + 2] * pv) * dt : 0;
+      return out;
+    };
+    const mkPose = () => ({ p0: [0, 0, 0], p1: [0, 0, 0], q0: [0, 0, 0, 1], q1: [0, 0, 0, 1], disp: 0, angDisp: 0 });
+    const poseA = mkPose(), poseB = mkPose(), sweepOut = {};
+    let list = null, nl = 0;
+    for (let a = 0; a < this.nAwake; a++) {
+      const i = awake[a]; if (this.btype[i] !== BODY_DYNAMIC || this.ccdMode[i] === 2 || (this.extra[i] & FL_SENSOR)) continue;
+      const r = this.cr[i]; if (!(r > 0)) continue;
+      pose(i, poseA);
+      // 表面の移動量（並進+回転）で判定: 回転する長い形状も対象になる
+      const surface = poseA.disp + poseA.angDisp * boundR(i);
+      const lim = (this.ccdMode[i] === 1 ? 0.25 : 1) * thr * r;
+      if (surface > lim) { if (!list) list = this._ccdList || (this._ccdList = []); list[nl++] = i; }
+    }
+    if (!nl) return;
+    if (!this._ccdScale || this._ccdScale.length < this.capacity) this._ccdScale = new Float64Array(this.capacity).fill(1);
+    const sc = this._ccdScale, bp = this.bp, c = _cc;
+    for (let q = 0; q < nl; q++) {
+      const i = list[q], shapeA = descriptor(i), R = boundR(i);
+      pose(i, poseA);
+      let best = 1, hitAny = false, hitNormal = null, hitPoint = null, hitTarget = -1;
+      const record = jj => {
+        if (sweepOut.toi > 1e-6 && sweepOut.toi < best) {
+          best = sweepOut.toi; hitAny = true; hitTarget = jj;
+          hitNormal = sweepOut.normal.slice(); hitPoint = sweepOut.point.slice();
+        }
+      };
+      const test = jj => {
+        if (jj === i || (this.extra[jj] & FL_SENSOR)) return;
+        if ((this.group[i] & this.mask[jj]) === 0 || (this.group[jj] & this.mask[i]) === 0) return;
+        if (this.type[jj] === SHAPE_PLANE) {
+          const k = jj * 4;
+          if (sweepConvexPlane(shapeA, poseA.p0, poseA.q0, poseA.p1, poseA.q1,
+            [this.par[k], this.par[k + 1], this.par[k + 2]], this.par[k + 3], sweepOut)) record(jj);
+          return;
+        }
+        if (this.type[jj] === SHAPE_HEIGHTFIELD) {
+          // 高さ場は凸でないため従来の芯球掃引へフォールバック（制限として明記）
+          const j = i * 3, dx = poseA.p1[0] - poseA.p0[0], dy = poseA.p1[1] - poseA.p0[1], dz = poseA.p1[2] - poseA.p0[2];
+          if (sweepSphere(this, jj, pos[j], pos[j + 1], pos[j + 2], this.cr[i], dx, dy, dz, c)) {
+            sweepOut.toi = c.toi; sweepOut.normal = [c.nx, c.ny, c.nz]; sweepOut.point = [c.px, c.py, c.pz]; record(jj);
+          }
+          return;
+        }
+        pose(jj, poseB);
+        if (sweepConvex(shapeA, poseA.p0, poseA.q0, poseA.p1, poseA.q1,
+          descriptor(jj), poseB.p0, poseB.q0, poseB.p1, poseB.q1, sweepOut)) record(jj);
+      };
+      // 掃引AABB: 開始/終了の包囲球の和（回転しても包囲球は不変なので安全）
+      const x0 = Math.min(poseA.p0[0], poseA.p1[0]) - R, y0 = Math.min(poseA.p0[1], poseA.p1[1]) - R, z0 = Math.min(poseA.p0[2], poseA.p1[2]) - R;
+      const x1 = Math.max(poseA.p0[0], poseA.p1[0]) + R, y1 = Math.max(poseA.p0[1], poseA.p1[1]) + R, z1 = Math.max(poseA.p0[2], poseA.p1[2]) + R;
+      bp.queryAABB(x0, y0, z0, x1, y1, z1, test);
+      for (let p = 0; p < this.nPlanes; p++) test(this.planes[p]);
+      if (!hitAny) continue;
+      sc[i] = best; this._ccdHits.push(i); s.ccdCount++; s.ccdConvexCount++;
+      // TOI位置への変位・回転を固定し、法線方向の速度応答（反発込み）を今ここで解く。
+      // 速度を残したまま止めると次ステップの接触ソルバーが高速接近を処理しきれず
+      // めり込み・這い進みが起きるため。摩擦は次ステップの通常接触に任せる。
+      if (!this._ccdDisp || this._ccdDisp.length < this.capacity * 3) {
+        this._ccdDisp = new Float64Array(this.capacity * 3);
+        this._ccdRot = new Float64Array(this.capacity * 3);
+        this._ccdOverride = new Uint8Array(this.capacity);
+      }
+      const j = i * 3, pv = pseudoOn ? 1 : 0;
+      this._ccdOverride[i] = 1;
+      for (let cc = 0; cc < 3; cc++) {
+        this._ccdDisp[j + cc] = (poseA.p1[cc] - poseA.p0[cc]) * best;
+        this._ccdRot[j + cc] = (ang[j + cc] + wp[j + cc] * pv) * dt * best;
+      }
+      const jj = hitTarget, n = hitNormal, pt = hitPoint;
+      // 腕は TOI 位置基準（相手は現在位置で近似。静的相手では厳密）
+      const rAx = pt[0] - (poseA.p0[0] + this._ccdDisp[j]), rAy = pt[1] - (poseA.p0[1] + this._ccdDisp[j + 1]), rAz = pt[2] - (poseA.p0[2] + this._ccdDisp[j + 2]);
+      const rBx = pt[0] - pos[jj * 3], rBy = pt[1] - pos[jj * 3 + 1], rBz = pt[2] - pos[jj * 3 + 2];
+      const jb = jj * 3;
+      const dvx = vel[j] + ang[j + 1] * rAz - ang[j + 2] * rAy - vel[jb] - (ang[jb + 1] * rBz - ang[jb + 2] * rBy);
+      const dvy = vel[j + 1] + ang[j + 2] * rAx - ang[j] * rAz - vel[jb + 1] - (ang[jb + 2] * rBx - ang[jb] * rBz);
+      const dvz = vel[j + 2] + ang[j] * rAy - ang[j + 1] * rAx - vel[jb + 2] - (ang[jb] * rBy - ang[jb + 1] * rBx);
+      const vn = dvx * n[0] + dvy * n[1] + dvz * n[2]; // n は相手→自分。vn<0 が接近
+      if (vn < 0) {
+        const e = -vn > o.restitutionThreshold ? COMBINE[o.restitutionCombine](this.rest[i], this.rest[jj]) : 0;
+        const denom = this.invMass[i] + this.invMass[jj]
+          + angK(this.iw, i * 9, rAy * n[2] - rAz * n[1], rAz * n[0] - rAx * n[2], rAx * n[1] - rAy * n[0])
+          + angK(this.iw, jj * 9, rBy * n[2] - rBz * n[1], rBz * n[0] - rBx * n[2], rBx * n[1] - rBy * n[0]);
+        if (denom > 1e-18) {
+          const imp = -(1 + e) * vn / denom;
+          if (this.sleepState[jj]) this._wakeIsland(jj);
+          // applyImpulse は a へ -P、b へ +P。a=相手、b=自分、P=imp*n
+          const rAarr = [rBx, rBy, rBz], rBarr = [rAx, rAy, rAz];
+          applyImpulse(vel, ang, this.invMass, this.iw, jj, i, jb, j, jj * 9, i * 9, rAarr, rBarr, 0, n[0] * imp, n[1] * imp, n[2] * imp);
+        }
+      }
+    }
+  }
   _zero3() { return this._z3 && this._z3.length >= this.capacity * 3 ? this._z3 : (this._z3 = new Float64Array(this.capacity * 3)); }
 
   /* ================================================================== 位置の積分 */
@@ -766,7 +907,13 @@ export class RigidBodyWorld {
       const i = awake[k], j = i * 3, o = i * 4; let vx = vel[j], vy = vel[j + 1], vz = vel[j + 2], wx = ang[j], wy = ang[j + 1], wz = ang[j + 2];
       if (usedPseudo && this.btype[i] === BODY_DYNAMIC) { vx += vp[j]; vy += vp[j + 1]; vz += vp[j + 2]; wx += wp[j]; wy += wp[j + 1]; wz += wp[j + 2]; }
       const scale = hasCcd ? sc[i] : 1;
-      pos[j] += vx * dt * scale; pos[j + 1] += vy * dt * scale; pos[j + 2] += vz * dt * scale;
+      if (hasCcd && this._ccdOverride && this._ccdOverride[i]) {
+        // 凸形状CCD: TOI位置への変位と回転をそのまま使う（速度応答で vel が変わっても接触点で止まる）
+        pos[j] += this._ccdDisp[j]; pos[j + 1] += this._ccdDisp[j + 1]; pos[j + 2] += this._ccdDisp[j + 2];
+        wx = this._ccdRot[j] / dt; wy = this._ccdRot[j + 1] / dt; wz = this._ccdRot[j + 2] / dt;
+      } else {
+        pos[j] += vx * dt * scale; pos[j + 1] += vy * dt * scale; pos[j + 2] += vz * dt * scale;
+      }
       const wl = Math.sqrt(wx * wx + wy * wy + wz * wz);
       if (wl > 1e-12 && !this.lockRot[i]) {
         const half = wl * dt * 0.5, sn = Math.sin(half) / wl, dqx = wx * sn, dqy = wy * sn, dqz = wz * sn, dqw = Math.cos(half);
@@ -777,7 +924,7 @@ export class RigidBodyWorld {
       if (!isFinite(pos[j] + pos[j + 1] + pos[j + 2] + quat[o] + quat[o + 3])) this._invalidate(i);
       this._refresh(i); if (tree) tree.update(i);
     }
-    if (hasCcd) { for (const i of this._ccdHits) sc[i] = 1; this._ccdHits.length = 0; }
+    if (hasCcd) { for (const i of this._ccdHits) { sc[i] = 1; if (this._ccdOverride) this._ccdOverride[i] = 0; } this._ccdHits.length = 0; }
     this._pseudo = false;
   }
   _invalidate(i) { this._warn('非有限値になった剛体を無効化（スリープ化して速度ゼロ）: body index ' + i, 'nan' + i); for (let c = 0; c < 3; c++) { this.pos[i * 3 + c] = this.prevPos[i * 3 + c]; this.vel[i * 3 + c] = 0; this.ang[i * 3 + c] = 0; } for (let c = 0; c < 4; c++) this.quat[i * 4 + c] = this.prevQuat[i * 4 + c]; this.btype[i] = BODY_STATIC; this._syncFlags(i); this._listsDirty = true; this.stats.invalidBodies = (this.stats.invalidBodies || 0) + 1; }

@@ -29,6 +29,13 @@ export class Texture {
     // generateMipmap の代わりに各レベルを直接アップロードする。
     this.mipLevels = null;
     if (options.mipLevels) this.setMipLevels(options.mipLevels);
+    // キューブマップIBL用ミップチェーン（任意・既定なし）。
+    // [{faces:[{data,width,height}×6],width,height},...]、面順 +X,-X,+Y,-Y,+Z,-Z。
+    // cubeFormat 'rgbe8'（Uint8 RGBE）/ 'rgba16f'（Uint16 半精度）。
+    // 2D source（equirect）とは独立に保持し、renderer が target ごとに上げる。
+    this.cubeMipLevels = null;
+    this.cubeFormat = options.cubeFormat === 'rgba16f' ? 'rgba16f' : 'rgbe8';
+    if (options.cubeMipLevels) this.setCubeMipLevels(options.cubeMipLevels, this.cubeFormat);
     this.error = null;
     this.ready = false;
     this.loaded = Promise.resolve(this);
@@ -60,8 +67,37 @@ export class Texture {
     this.version++;
     return this;
   }
+  setCubeMipLevels(levels, format = 'rgbe8') {
+    if (!Array.isArray(levels) || levels.length < 1) throw new RangeError('Texture.setCubeMipLevels: 1レベル以上の配列が必要です。');
+    const fmt = format === 'rgba16f' ? 'rgba16f' : 'rgbe8';
+    let pw = 0;
+    this.cubeMipLevels = levels.map((lv, i) => {
+      if (!lv || !Array.isArray(lv.faces) || lv.faces.length !== 6 || !(lv.width > 0) || lv.width !== lv.height)
+        throw new RangeError(`Texture.setCubeMipLevels: level ${i} は正方形の6面が必要です。`);
+      if (i > 0 && lv.width > pw) throw new RangeError('Texture.setCubeMipLevels: レベルが進むほど小さくしてください。');
+      pw = lv.width;
+      const faces = lv.faces.map((f, fi) => {
+        const okType = fmt === 'rgba16f' ? f.data instanceof Uint16Array : f.data instanceof Uint8Array;
+        if (!f || !okType || f.width !== lv.width || f.height !== lv.height || f.data.length !== lv.width * lv.height * 4)
+          throw new RangeError(`Texture.setCubeMipLevels: level ${i} face ${fi} は ${fmt} の {data,width,height} が必要です。`);
+        return { data: f.data, width: f.width, height: f.height };
+      });
+      return { faces, width: lv.width, height: lv.height };
+    });
+    this.cubeFormat = fmt;
+    this.version++;
+    return this;
+  }
   needsUpdate() { this.version++; return this; }
-  get byteSize() { if (this.mipLevels) return this.mipLevels.reduce((a, l) => a + l.width * l.height * 4, 0); return this.width * this.height * 4 * (this.minFilter === 'mipmap' ? 4 / 3 : 1); }
+  get byteSize() {
+    let bytes = this.mipLevels ? this.mipLevels.reduce((a, l) => a + l.width * l.height * 4, 0)
+      : this.width * this.height * 4 * (this.minFilter === 'mipmap' ? 4 / 3 : 1);
+    if (this.cubeMipLevels) {
+      const bpp = this.cubeFormat === 'rgba16f' ? 8 : 4;
+      bytes += this.cubeMipLevels.reduce((a, l) => a + l.width * l.height * 6 * bpp, 0);
+    }
+    return bytes;
+  }
   dispose() { for (const r of Array.from(this._gpu.keys())) r._freeTexture(this); this._gpu.clear(); }
 
   /** URL から非同期読み込み。返り値はすぐ使える（読み込み完了までは白）。完了は texture.loaded (Promise)。 */

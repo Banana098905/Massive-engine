@@ -12,15 +12,23 @@
  * 既定OFF互換: プローブを scene に入れなければ従来と完全に同じ。
  * enabled:false / environment 未捕捉のプローブも無効（偽装しない）。
  *
+ * 2026-12-30: HDR捕捉（captureHdr:true、RGBA16F読み戻し）と
+ * キューブマップ直接サンプル（cubeMap:true）を追加。どちらも既定OFFで、
+ * 既定は従来の LDR + equirect 焼きと同一。HDR が使えない環境では LDR へ
+ * 落ち、理由を captureFallbackReason / stats に公開する（偽装しない）。
+ *
  * 制限（PARTIAL）:
- * - 捕捉は LDR（RGBA8）読み戻しのため、太陽のような HDR の明点は潰れる。
+ * - 既定の捕捉は LDR（RGBA8）読み戻しのため、太陽のような HDR の明点は潰れる。
+ *   captureHdr:true でも拡張が無い環境では同じく潰れる（理由を公開）。
  * - 捕捉時に PBR 材質と水・ガラス・鏡（surface）は描かない
  *   （自己映り込みと再帰を避けるため）。空・非PBRの物は映る。
  * - 1オブジェクトにつき効くプローブは最大2つ（重み順）。
  * - WebGPU 側は未対応（従来経路のまま）。
  */
 import { Node } from './node.js';
-import { EnvironmentMap } from './ibl.js';
+import { EnvironmentMap, blendEnvironmentData } from './ibl.js';
+
+export const REFLECTION_PROBE_CUBE_FORMATS = Object.freeze(['auto', 'rgbe8', 'rgba16f']);
 
 export const REFLECTION_PROBE_RESOLUTIONS = Object.freeze([32, 64, 128, 256, 512]);
 export const REFLECTION_PROBE_UPDATE_MODES = Object.freeze(['once', 'manual', 'everyFrame', 'interval']);
@@ -46,6 +54,9 @@ export function normalizeReflectionProbeOptions(o = {}) {
     near: clamp(o.near, 0.01, 100, 0.1),
     far: clamp(o.far, 1, 20000, 500),
     boxProjection: o.boxProjection !== false,
+    captureHdr: !!o.captureHdr, // RGBA16F 捕捉（既定OFF=従来LDR）
+    cubeMap: !!o.cubeMap, // キューブマップ直接サンプル（既定OFF=equirect）
+    cubeFormat: REFLECTION_PROBE_CUBE_FORMATS.includes(o.cubeFormat) ? o.cubeFormat : 'auto',
     prefilterSamples: Math.max(8, Math.min(1024, (o.prefilterSamples | 0) || 64)),
   };
 }
@@ -116,12 +127,13 @@ export function selectReflectionProbes(probes, pos, max = MAX_ACTIVE_REFLECTION_
  * faces の順序: [+X, -X, +Y, -Y, +Z, -Z]。各面は「その方向を向いたカメラ」の
  * 画像（左上が u=-1,v=+1）。方向の約束は EnvironmentMap / envUV と同一:
  *   dir = [sinθcosφ, cosθ, sinθsinφ]、u = atan2(z,x)/2π+0.5、v = 1-θ/π。
- * LDR 読み戻しのため値は 0..1（HDR の明点は潰れる。PARTIAL）。
+ * 面は Uint8Array（RGBA8、0..255）か Float32Array（RGBA HDR、1.0超え可）。
+ * Float32 の場合は HDR の明点がそのまま残る。
  */
 export function cubeFacesToEquirect(faces, resolution) {
   const res = resolution | 0;
   if (!faces || faces.length !== 6 || !(res > 0)) throw new TypeError('cubeFacesToEquirect: faces 6枚と resolution が必要です。');
-  for (const f of faces) if (!f || f.length < res * res * 4) throw new TypeError('cubeFacesToEquirect: 各面は resolution×resolution×4 の RGBA8 が必要です。');
+  for (const f of faces) if (!f || f.length < res * res * 4) throw new TypeError('cubeFacesToEquirect: 各面は resolution×resolution×4 の RGBA（Uint8/Float32）が必要です。');
   const w = res * 2, h = res, data = new Float32Array(w * h * 3);
   // 面ごとの基底: forward / right / up（カメラ規約: 右手系、up は画面上）
   // right は「その方向を向いたカメラの画面右」。捕捉側の lookAt と一致させる
@@ -155,10 +167,11 @@ export function cubeFacesToEquirect(faces, resolution) {
       const xi = Math.max(0, Math.min(res - 1, x0)), xj = Math.max(0, Math.min(res - 1, x0 + 1));
       const yi = Math.max(0, Math.min(res - 1, y0)), yj = Math.max(0, Math.min(res - 1, y0 + 1));
       const img = faces[face], o = (y * w + x) * 3;
+      const scale = img instanceof Float32Array ? 1 : 1 / 255;
       const taps = [[xi, yi, (1 - fx) * (1 - fy)], [xj, yi, fx * (1 - fy)], [xi, yj, (1 - fx) * fy], [xj, yj, fx * fy]];
       for (const [tx, ty, wt] of taps) {
         const so = (ty * res + tx) * 4;
-        data[o] += (img[so] / 255) * wt; data[o + 1] += (img[so + 1] / 255) * wt; data[o + 2] += (img[so + 2] / 255) * wt;
+        data[o] += img[so] * scale * wt; data[o + 1] += img[so + 1] * scale * wt; data[o + 2] += img[so + 2] * scale * wt;
       }
     }
   }
@@ -185,6 +198,10 @@ export class ReflectionProbe extends Node {
     this.lastCaptureTime = -Infinity;
     this.lastCaptureMs = 0;
     this.captureError = null;     // 捕捉に失敗した理由（偽装しない）
+    this.captureHdrActual = false; // 直近の捕捉が実際にHDRだったか
+    this.captureFallbackReason = null; // HDR希望がLDRへ落ちた理由（無ければnull）
+    this.lastCaptureReason = null; // 'initial'|'invalidate'|'interval'|'everyFrame'|'dynamic-*' 等
+    this.dynamicScore = 0;        // 動的GIの蓄積スコア（renderer が更新）
     if (options.environment) this.setEnvironment(options.environment);
   }
   worldPosition() {
@@ -201,7 +218,7 @@ export class ReflectionProbe extends Node {
   setEnvironment(env) {
     if (!env) { this.environment = null; return this; }
     this.environment = env instanceof EnvironmentMap ? env
-      : new EnvironmentMap(env, { intensity: 1, name: 'reflection-probe', prefilter: true, prefilterSamples: this.prefilterSamples });
+      : new EnvironmentMap(env, { intensity: 1, name: 'reflection-probe', prefilter: true, prefilterSamples: this.prefilterSamples, cubeMap: this.cubeMap, cubeResolution: this.resolution, cubeFormat: this.cubeFormat === 'rgba16f' ? 'rgba16f' : 'rgbe8' });
     this.needsUpdate = false;
     return this;
   }
@@ -213,17 +230,51 @@ export class ReflectionProbe extends Node {
     if (this.updateMode === 'interval') return time - this.lastCaptureTime >= this.updateInterval;
     return false; // once / manual は invalidate() まで再捕捉しない
   }
-  /** 捕捉結果を受け取る（renderer 内部用）。faces は cubeFacesToEquirect の入力形式。 */
-  _acceptCapture(faces, time, ms) {
-    const eq = cubeFacesToEquirect(faces, this.resolution);
+  /**
+   * 捕捉結果を受け取る（renderer 内部用）。faces は cubeFacesToEquirect の
+   * 入力形式（Uint8 RGBA8 / Float32 RGBA HDR、カメラ6面・上原点）。
+   * meta: {hdr, fallbackReason, cubeMap, cubeFormat, blend, reason, resolution}
+   * blend（0..1、新しい捕捉の重み）が1未満で前回環境がある場合は
+   * equirect データとカメラ面を時間方向に混ぜてから焼く（動的GIの
+   * ちらつき抑制）。初回捕捉はブレンドしない。
+   */
+  _acceptCapture(faces, time, ms, meta = {}) {
+    const res = meta.resolution || this.resolution;
+    const eq = cubeFacesToEquirect(faces, res);
     const old = this.environment;
-    this.environment = new EnvironmentMap(eq, { intensity: 1, name: 'reflection-probe', prefilter: true, prefilterSamples: this.prefilterSamples });
+    const blend = typeof meta.blend === 'number' && Number.isFinite(meta.blend)
+      ? Math.max(0, Math.min(1, meta.blend)) : 1;
+    const floatFaces = faces.every(f => f instanceof Float32Array) ? faces : null;
+    let cubeFaces = floatFaces || faces;
+    let captureFaces = floatFaces;
+    if (blend < 1 && old && old.data && old.width === eq.width && old.height === eq.height) {
+      eq.data = blendEnvironmentData(old.data, eq.data, blend);
+      if (floatFaces && old.captureFaces && old.captureFaces[0].length === floatFaces[0].length) {
+        cubeFaces = floatFaces.map((f, i) => blendEnvironmentData(old.captureFaces[i], f, blend));
+        captureFaces = cubeFaces;
+      } else {
+        // 前回のカメラ面が無い場合は、ブレンド済み equirect からキューブを焼く
+        cubeFaces = null;
+      }
+    }
+    const cubeMap = meta.cubeMap !== undefined ? !!meta.cubeMap : !!this.cubeMap;
+    const cubeFormat = meta.cubeFormat === 'rgba16f' ? 'rgba16f' : 'rgbe8';
+    this.environment = new EnvironmentMap(eq, {
+      intensity: 1, name: 'reflection-probe', prefilter: true,
+      prefilterSamples: this.prefilterSamples,
+      cubeMap, cubeResolution: res, cubeFaces: cubeMap ? cubeFaces : null, cubeFormat,
+      captureFaces,
+    });
     if (old && old !== this.environment) old.dispose();
     this.needsUpdate = false;
     this.captureCount++;
     this.lastCaptureTime = time;
     this.lastCaptureMs = ms;
     this.captureError = null;
+    this.captureHdrActual = !!meta.hdr;
+    this.captureFallbackReason = meta.fallbackReason || null;
+    this.lastCaptureReason = meta.reason || this.lastCaptureReason;
+    this.dynamicScore = 0;
     return this.environment;
   }
   dispose() {
@@ -233,7 +284,7 @@ export class ReflectionProbe extends Node {
 }
 
 export const REFLECTION_PROBE_STATUS = Object.freeze({
-  capture: 'PARTIAL (6方向描画→equirect→GGX事前フィルタ。LDR読み戻しのためHDR明点は潰れる)',
+  capture: 'PARTIAL (6方向描画→GGX事前フィルタ。既定はLDR+equirect、captureHdr/cubeMapでHDR捕捉+キューブ直接サンプル。HDR不可環境はLDRへ落ち理由を公開)',
   blend: 'IMPLEMENTED (影響箱+ブレンド距離、最大2プローブ、箱投影)',
   diffuse: 'IMPLEMENTED (SH irradiance もプローブへブレンド)',
   glass: 'IMPLEMENTED (ガラスの映り込みにも適用)',
