@@ -1,6 +1,31 @@
 # 状態・納品メモ（PHASE E 形式、段階ごとに更新）
 
-最終更新: 2026-12-30（R12 品質・性能。R1〜R12完了、納品文書は delivery.md）
+最終更新: 2026-12-30（水の質改善。本人が「水があんまり納得してない」と評価）
+
+## 水の質改善（2026-12-30、本人の実画面評価を受けて）
+
+- 方向性細波12波: 値ノイズ4階層の等方的なまだらを、流れ方向中心に
+  散らした方向波の解析勾配へ置換（波長約2.8m→0.16m、ω=sqrt(gk)の
+  分散関係）。細かい波は遠くで法線から消えるが斜面分散は残り、
+  反射の粗さとして効く。`detailWaves=0` で従来ノイズ法線へ戻る。
+  CPU `waterDetailWaves` / `waterDetailSlope` とシェーダ同式。
+- 反射ぼかし: 斜面分散と距離から半径を決める5タップぼかし
+  （縦へ伸ばす）。反射歪みは上限付き。`reflectionBlur=0` で鋭い従来反射。
+- 太陽反射をGGX化: 斜面分散が粗さになり、光の道が広がって弱まる
+  （`waterSunSpecular` と同式。detailWaves=0 では従来きらめき）。
+- 岸際: 水深0.09mで柔らかく消えるアルファ（交線隠し）、寄せては返す
+  泡の帯、傾きで崩す泡模様。屈折は水深でずれ量を変え上限付き＋
+  わずかな色分離。コースティクスは傾きで網目を歪め太陽高度で弱める。
+  浅瀬・波頭の散乱（`scatterStrength`、0で従来寄り）。
+- 設定: `detailWaves` / `reflectionBlur` / `scatterStrength`（各0〜2）。
+  プリセットにも性質差（海は強く池は弱い）。水だけページに
+  スライダー3本追加、スマホ対応維持。全lab import map版 `20261230g`。
+- 検証: ユニット775合格/1スキップ/失敗0（新規7件）。シェーダ実
+  コンパイル936件・失敗0（Mesa llvmpipe、フラグ単体・全ペア・代表）。
+  起動スモークと全lab使用API走査欠落0。
+  **実描画・実GPU・スマホ実機は未確認（NOT VERIFIED）**。
+  見た目の判断は本人の実画面。屈折は画面内のみ、コースティクスは
+  代替模様（EXPERIMENTAL）のまま。
 
 ## 実装済み（今回 R12）
 
@@ -481,9 +506,9 @@ push後:
   赤・青・黄の形が地面に映るか。SSRを切ると空の映り込みだけに戻るか。
   濡れ具合を下げると映り込みが弱まるか。画面端で映り込みが
   なめらかに消えるか（急に切れないか）。
-- 水だけ: https://banana098905.github.io/Massive-engine/lab/water.html
-  海/湖/川/池を切り替えて波の尖りと色の違い、傾斜した水底で
-  浅い所の色と岸泡、吸収スライダーで水底の赤が消えるか、雨の波紋。
+- 水だけ: https://banana098905.github.io/Massive-engine/lab/water.html?v=20261230g
+  海/湖/川/池の違い、細波・反射のぼかし・散乱スライダー（0で従来寄り）、
+  岸際が柔らかく消えるか、太陽の光の道が広がって弱まるか、雨の波紋。
 - 色だけ: https://banana098905.github.io/Massive-engine/lab/color.html
   legacy と linear を切り替えて、灰色の中間調が締まるか、赤・青が
   濁らないか、明るい所の色が残るか。露出を上げても白飛びの仕方が
@@ -500,6 +525,9 @@ push後:
 
 ## 変更ファイル（今回）
 
+水改善: src/water.js, src/shaders.js, src/renderer.js, src/index.js,
+lab/water.html, lab/*.html（import map版上げ）,
+tests/unit/water-improve-2026-12-30.test.js（新規）, docs/rendering-next/ 3文書
 R12: src/quality.js, src/engine.js, src/renderer.js, src/index.js,
 lab/quality.html（新規）, lab/*.html（import map版上げ）, index.html,
 tests/unit/quality-r12.test.js（新規）, tests/unit/lab-pages.test.js（ページ一覧）,

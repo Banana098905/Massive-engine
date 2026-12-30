@@ -6,7 +6,7 @@ import { sortTransparent, reflectionMatrix, reflectionPlaneForMesh, obliqueClipP
 import { parseColor } from './util.js';
 import { EnvironmentMap, deriveAnalyticEnvironment, analyticEnvironmentKey } from './ibl.js';
 import { selectReflectionProbes } from './reflection-probe.js';
-import { gerstnerWaves } from './water.js';
+import { gerstnerWaves, waterDetailWaves } from './water.js';
 import { normalizeColorSpace, srgbToLinearRGB, SRGB_ENCODE_GLSL } from './color-space.js';
 import { normalizeAntialiasSettings, normalizeDepthOfFieldSettings, normalizeMotionBlurSettings, normalizeVignetteSettings, normalizeColorGradeSettings, normalizeBloomFinishSettings, resolveColorGrade } from './camera-finish.js';
 import { normalizeSsrSettings } from './ssr.js';
@@ -1524,6 +1524,12 @@ void main(){
       gl.uniform3fv(L('u_waterShallow'), col(st.shallowColor, '#7fd4e8'));
       gl.uniform4f(L('u_surfD'), st.absorption ?? 0.7, st.clarity ?? 0.8, st.shoreFoamDepth ?? 0.4, this._sceneDepthTex ? 1 : 0);
       gl.uniform4f(L('u_surfE'), st.gerstnerStrength ?? 1, st.steepness ?? 0.7, st.waveLength ?? 12, st.waveAmplitude ?? 0.08);
+      gl.uniform4f(L('u_surfF'), st.detailWaves ?? 1, st.reflectionBlur ?? 1, st.scatterStrength ?? 1, 0);
+      { const dw = waterDetailWaves(st);
+        const d1 = new Float32Array(48), d2 = new Float32Array(48);
+        dw.forEach((w, i) => { d1.set([w.dir[0], w.dir[1], w.k, w.slopeAmplitude], i * 4); d2.set([w.omega, w.phase, 0, 0], i * 4); });
+        gl.uniform4fv(L('u_waterDetail[0]'), d1);
+        gl.uniform4fv(L('u_waterDetailParam[0]'), d2); }
       if (p.flags.GERSTNER) {
         const waves = gerstnerWaves(st);
         const g1 = new Float32Array(16), g2 = new Float32Array(16);
@@ -1536,13 +1542,13 @@ void main(){
     } else if (type === 2) {
       gl.uniform4f(L('u_surfA'), st.ior ?? 1.5, st.thickness ?? 0.08, st.frost ?? 0, st.droplet ?? 0);
       gl.uniform4f(L('u_surfB'), st.reflectionStrength ?? 0.55, st.refractionStrength ?? 0.8, st.tintStrength ?? 0.35, 0);
-      gl.uniform4f(L('u_surfC'), 0, 0, 0, 0); gl.uniform4f(L('u_surfD'), 0, 0, 0, 0); gl.uniform4f(L('u_surfE'), 0, 0, 0, 0);
+      gl.uniform4f(L('u_surfC'), 0, 0, 0, 0); gl.uniform4f(L('u_surfD'), 0, 0, 0, 0); gl.uniform4f(L('u_surfE'), 0, 0, 0, 0); gl.uniform4f(L('u_surfF'), 0, 0, 0, 0);
       gl.uniform3fv(L('u_surfColor'), col(st.tintColor, '#cfeef5'));
       gl.uniform3fv(L('u_surfColor2'), this._lin([0.75, 0.88, 0.95])); gl.uniform3fv(L('u_waterShallow'), this._lin([0.5, 0.83, 0.91]));
       gl.uniform4fv(L('u_ripples[0]'), new Float32Array(32));
     } else if (type === 3) {
       gl.uniform4f(L('u_surfA'), st.strength ?? 1, 0, 0, 0);
-      gl.uniform4f(L('u_surfB'), 0, 0, 0, 0); gl.uniform4f(L('u_surfC'), 0, 0, 0, 0); gl.uniform4f(L('u_surfD'), 0, 0, 0, 0); gl.uniform4f(L('u_surfE'), 0, 0, 0, 0);
+      gl.uniform4f(L('u_surfB'), 0, 0, 0, 0); gl.uniform4f(L('u_surfC'), 0, 0, 0, 0); gl.uniform4f(L('u_surfD'), 0, 0, 0, 0); gl.uniform4f(L('u_surfE'), 0, 0, 0, 0); gl.uniform4f(L('u_surfF'), 0, 0, 0, 0);
       gl.uniform3fv(L('u_surfColor'), col(st.tintColor, '#ffffff'));
       gl.uniform3fv(L('u_surfColor2'), this._lin([0.7, 0.82, 0.9])); gl.uniform3fv(L('u_waterShallow'), this._lin([0.5, 0.83, 0.91]));
       gl.uniform4fv(L('u_ripples[0]'), new Float32Array(32));

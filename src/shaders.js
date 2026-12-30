@@ -154,6 +154,9 @@ uniform vec3 u_surfColor; uniform vec3 u_surfColor2; uniform vec3 u_waterShallow
 uniform sampler2D u_sceneColor; uniform sampler2D u_reflectTex; uniform int u_hasSceneColor; uniform int u_hasReflect;
 uniform sampler2D u_sceneDepth; uniform int u_hasSceneDepth; uniform mat4 u_invViewProj;
 uniform vec4 u_surfD; uniform vec4 u_surfE;
+uniform vec4 u_surfF; /* 水: (detailWaves, reflectionBlur, scatterStrength, 0) */
+uniform vec4 u_waterDetail[12]; /* (dirX,dirZ,k,slopeAmplitude) */
+uniform vec4 u_waterDetailParam[12]; /* (omega,phase,0,0) */
 uniform vec4 u_ripples[8];
 ${f.GERSTNER ? 'in float v_crest;' : ''}
 /* 固定色定数は表示色として書く。linear 時はリニアへ変換してから使う（R4）。 */
@@ -510,10 +513,27 @@ ${f.SURFACE ? `  {
       mat2 rotA = mat2(0.80, 0.60, -0.60, 0.80);
       mat2 rotB = mat2(0.28, -0.96, 0.96, 0.28);
       vec2 grad = vec2(0.0);
-      grad += surfGrad(base * 0.16 + flowDir * t * u_surfB.x * 0.10) * 0.55;
-      grad += surfGrad(rotA * base * 0.42 - flowDir * t * u_surfB.x * 0.16 + flowPerp * t * 0.02) * 0.42;
-      grad += surfGrad(rotB * base * 1.05 + flowDir * t * u_surfB.x * 0.28) * 0.30 * (0.35 + 0.65 * fadeDetail);
-      grad += surfGrad(base * 2.6 - flowPerp * t * u_surfB.x * 0.45) * 0.18 * fadeFine;
+      float slopeVar = 0.0;
+      if (u_surfF.x > 0.001) {
+        /* 方向性細波12波の解析勾配（waterDetailSlope と同式）。
+           細かい波ほど遠くで法線からは消えるが、分散は反射の粗さに残る。 */
+        for (int i = 0; i < 12; i++) {
+          vec4 dw = u_waterDetail[i];
+          float fade = exp(-viewDist * dw.z * 0.012);
+          float ph = dw.z * dot(dw.xy, v_world.xz) - u_waterDetailParam[i].x * t + u_waterDetailParam[i].y;
+          grad += dw.xy * (dw.w * fade * cos(ph));
+          slopeVar += 0.5 * dw.w * dw.w;
+        }
+        /* 大きいうねりの法線だけ低周波ノイズで補う（まだら防止に弱く） */
+        grad += surfGrad(base * 0.16 + flowDir * t * u_surfB.x * 0.10) * 0.20;
+      } else {
+        /* 従来の値ノイズ4階層（detailWaves=0 の互換経路） */
+        grad += surfGrad(base * 0.16 + flowDir * t * u_surfB.x * 0.10) * 0.55;
+        grad += surfGrad(rotA * base * 0.42 - flowDir * t * u_surfB.x * 0.16 + flowPerp * t * 0.02) * 0.42;
+        grad += surfGrad(rotB * base * 1.05 + flowDir * t * u_surfB.x * 0.28) * 0.30 * (0.35 + 0.65 * fadeDetail);
+        grad += surfGrad(base * 2.6 - flowPerp * t * u_surfB.x * 0.45) * 0.18 * fadeFine;
+        slopeVar = 0.012;
+      }
       for (int i = 0; i < 8; i++) {
         vec4 rp = u_ripples[i]; if (rp.w <= 0.0) continue;
         vec2 dv = v_world.xz - rp.xy; float d = length(dv); float radius = rp.w * (0.25 + rp.z);
@@ -521,7 +541,9 @@ ${f.SURFACE ? `  {
         grad += (d > 0.001 ? dv / d : vec2(0.0)) * ring * sin((d - radius) * 18.0 - rp.z * 12.0) * 0.5 * (0.4 + 0.6 * fadeDetail);
       }
       float crest = clamp(length(grad) * 0.9 - 0.55, 0.0, 1.0);
-      vec2 slope = grad * u_surfA.z * 0.38;
+      vec2 slope = u_surfF.x > 0.001 ? grad * 1.35 : grad * u_surfA.z * 0.38;
+      float slopeLen = length(slope);
+      if (slopeLen > 0.65) slope *= 0.65 / slopeLen; /* 法線が倒れすぎない上限 */
       vec3 Nw = normalize(vec3(Nn.x - slope.x, max(Nn.y, 0.25), Nn.z - slope.y)); // Gerstner法線(Nn)+細部法線
       float cosT = max(dot(Nw, Vv), 0.0);
       float fres = surfFresnel(cosT, 0.0201);
@@ -536,7 +558,22 @@ ${f.SURFACE ? `  {
       skyRef += sunCol * pow(max(dot(R, sunDir), 0.0), 5.0) * 0.30;
       vec3 refl = skyRef;
       if (u_hasReflect == 1) {
-        vec3 tex = texture(u_reflectTex, clamp(suv + Nw.xz * 0.055 * (0.4 + 0.6 * fadeDetail), 0.001, 0.999)).rgb;
+        vec2 distort = Nw.xz * 0.045 * (0.35 + 0.65 * fadeDetail);
+        float dLen = length(distort);
+        if (dLen > 0.035) distort *= 0.035 / dLen;
+        vec2 ruv = clamp(suv + distort, 0.001, 0.999);
+        vec3 tex = texture(u_reflectTex, ruv).rgb;
+        if (u_surfF.y > 0.001) {
+          /* 斜面分散による反射ぼかし（waterReflectionBlurRadius と同式）。
+             縦方向へ伸ばすと水面らしい映り込みの崩れになる。 */
+          float blurR = u_surfF.y * min(0.02, (0.0015 + sqrt(slopeVar) * 0.028) * (0.55 + min(viewDist / 45.0, 1.0)));
+          vec2 bOff = vec2(blurR * 0.55, blurR);
+          tex = tex * 0.36
+              + texture(u_reflectTex, clamp(ruv + bOff, 0.001, 0.999)).rgb * 0.16
+              + texture(u_reflectTex, clamp(ruv - bOff, 0.001, 0.999)).rgb * 0.16
+              + texture(u_reflectTex, clamp(ruv + vec2(-bOff.x, bOff.y), 0.001, 0.999)).rgb * 0.16
+              + texture(u_reflectTex, clamp(ruv + vec2(bOff.x, -bOff.y), 0.001, 0.999)).rgb * 0.16;
+        }
         refl = mix(skyRef, tex * 0.96, 0.88);
       }
       // 水深: シーンデプス（水底の世界座標）から測る。取れない場合は
@@ -567,7 +604,11 @@ ${f.SURFACE ? `  {
       vec3 transmit = exp(-vec3(0.42, 0.13, 0.07) * rayDepth * u_surfD.x);
       vec3 refr = body;
       if (u_hasSceneColor == 1 && u_surfA.y > 0.001) {
-        vec2 refrUV = clamp(suv + Nw.xz * 0.07 * u_surfA.y, 0.001, 0.999);
+        float refrScale = u_surfA.y * (0.35 + 0.65 * clamp(rayDepth / 2.5, 0.0, 1.0));
+        vec2 refrOff = Nw.xz * 0.06 * refrScale;
+        float rOffLen = length(refrOff);
+        if (rOffLen > 0.04) refrOff *= 0.04 / rOffLen;
+        vec2 refrUV = clamp(suv + refrOff, 0.001, 0.999);
         // 屈折先が水面より手前（前景）の画素なら、ずらさない画素へ戻す
         // （前景が水に滲むハローを防ぐ）。
         if (u_hasSceneDepth == 1 && u_surfD.w > 0.5) {
@@ -577,7 +618,10 @@ ${f.SURFACE ? `  {
             if (length(rBottom - u_cam) < viewDist - 0.05) refrUV = suv;
           }
         }
-        vec3 sceneCol = texture(u_sceneColor, refrUV).rgb;
+        vec3 sceneCol = vec3(
+          texture(u_sceneColor, clamp(refrUV + refrOff * 0.12, 0.001, 0.999)).r,
+          texture(u_sceneColor, refrUV).g,
+          texture(u_sceneColor, clamp(refrUV - refrOff * 0.12, 0.001, 0.999)).b);
         // 水底は吸収を受けて届く。透明度(clarity)が低いほど体の色が勝つ。
         vec3 bottomCol = sceneCol * transmit;
         float clarityMix = clamp(u_surfD.y * (1.0 - depthT * 0.55), 0.0, 1.0);
@@ -585,22 +629,38 @@ ${f.SURFACE ? `  {
         refr = mix(refr, body, depthT * 0.45);
         // コースティクス代替: 稜線ノイズ3層の干渉。浅い水底だけ、太陽の
         // 強さと吸収で弱める（本物の光輸送ではない。EXPERIMENTAL）。
-        float ca1 = 1.0 - abs(surfNoise(v_world.xz * 1.35 + flowDir * t * 0.22) * 2.0 - 1.0);
-        float ca2 = 1.0 - abs(surfNoise(rotA * v_world.xz * 1.9 - flowPerp * t * 0.18) * 2.0 - 1.0);
-        float ca3 = 1.0 - abs(surfNoise(rotB * v_world.xz * 3.1 + flowPerp * t * 0.31) * 2.0 - 1.0);
-        float caustic = pow(ca1 * ca2, 3.0) * 0.75 + pow(ca2 * ca3, 4.0) * 0.45;
+        vec2 caP = v_world.xz + slope * 1.4; /* 波の傾きで網目を歪める */
+        float ca1 = 1.0 - abs(surfNoise(caP * 1.35 + flowDir * t * 0.22) * 2.0 - 1.0);
+        float ca2 = 1.0 - abs(surfNoise(rotA * caP * 1.9 - flowPerp * t * 0.18) * 2.0 - 1.0);
+        float ca3 = 1.0 - abs(surfNoise(rotB * caP * 3.1 + flowPerp * t * 0.31) * 2.0 - 1.0);
+        float caustic = pow(ca1 * ca2, 3.5) * 0.9 + pow(ca2 * ca3, 5.0) * 0.55;
         float caDepth = hasBottom > 0.5 ? exp(-waterDepth * 0.55) : (1.0 - depthT);
-        refr += surfCol(vec3(0.80, 0.95, 1.0)) * caustic * u_surfC.y * caDepth * transmit.g * 0.55;
+        float caSun = clamp(sunDir.y * 1.6, 0.0, 1.0); /* 太陽が低いと弱まる */
+        refr += surfCol(vec3(0.80, 0.95, 1.0)) * caustic * u_surfC.y * caDepth * caSun * transmit.g * 0.6;
       }
-      // 太陽を背に見る波の透け（浅瀬の散乱の近似）。
+      // 太陽を背に見る波の透け＋浅瀬・波頭の散乱（近似。scatterStrength=0で従来寄り）。
       float backlit = pow(max(dot(normalize(v_world - u_cam), sunDir), 0.0), 3.0);
       refr += shallow * backlit * (1.0 - depthT * 0.6) * (0.10 + 0.18 * crest);
+      refr += shallow * u_surfF.z * (0.05 * (1.0 - depthT) + 0.16 * backlit * crest) * clamp(sunDir.y * 1.8, 0.0, 1.0);
       vec3 col = mix(refr, refl, reflW);
       // 太陽の光の道: 鋭いきらめき＋中間の光沢＋広いにじみ（sunGlitterFactor と同式）。
       float rs = max(dot(R, sunDir), 0.0);
-      float sparkle = 0.55 + 0.45 * surfNoise(v_world.xz * 5.0 + flowDir * t * 1.7);
-      float glitter = (pow(rs, 720.0) * 5.0 + pow(rs, 140.0) * 0.85 + pow(rs, 18.0) * 0.10) * sparkle;
-      col += sunCol * glitter * u_surfC.z;
+      if (u_surfF.x > 0.001) {
+        /* GGX太陽反射: 斜面分散が粗さになり、光の道が広がって弱まる
+           （waterSunSpecular と同式）。 */
+        vec3 Hv = normalize(Vv + sunDir);
+        float noH = max(dot(Nw, Hv), 0.0);
+        float alpha = clamp(sqrt(slopeVar) * 1.15, 0.025, 0.55);
+        float a2 = alpha * alpha;
+        float dTerm = noH * noH * (a2 - 1.0) + 1.0;
+        float dist = a2 / (3.14159265 * dTerm * dTerm);
+        float spec = min(dist * fres * max(sunDir.y, 0.0) / max(4.0 * cosT, 0.08), 8.0);
+        col += sunCol * spec * u_surfC.z * 0.55;
+      } else {
+        float sparkle = 0.55 + 0.45 * surfNoise(v_world.xz * 5.0 + flowDir * t * 1.7);
+        float glitter = (pow(rs, 720.0) * 5.0 + pow(rs, 140.0) * 0.85 + pow(rs, 18.0) * 0.10) * sparkle;
+        col += sunCol * glitter * u_surfC.z;
+      }
       // 岸泡: 水深が浅い所（シーンデプス）×レース模様。深度が無い場合は
       // 岸距離の帯へ戻る。波頭の白波は Gerstner の crest と法線の crest。
       float foamBand;
@@ -609,15 +669,21 @@ ${f.SURFACE ? `  {
       } else {
         foamBand = u_surfB.w > 0.001 ? pow(clamp(1.0 - shore / u_surfB.w, 0.0, 1.0), 1.6) : 0.0;
       }
-      float lace = surfNoise(v_world.xz * 2.2 - flowDir * t * 0.25) * 0.6
-                 + surfNoise(v_world.xz * 5.5 + flowPerp * t * 0.4) * 0.4;
-      float foam = foamBand * smoothstep(0.38, 0.78, lace + foamBand * 0.45);
+      vec2 laceP = v_world.xz + slope * 2.2; /* 傾きで泡の模様を崩す */
+      float lace = surfNoise(laceP * 2.2 - flowDir * t * 0.25) * 0.5
+                 + surfNoise(laceP * 5.5 + flowPerp * t * 0.4) * 0.32
+                 + surfNoise(laceP * 13.0 - flowDir * t * 0.7) * 0.18 * fadeDetail;
+      /* 岸へ寄せては返す帯（水深の等高線に沿って動く） */
+      float lap = hasBottom > 0.5 ? 0.55 + 0.45 * sin(t * 1.4 - waterDepth * 9.0) : 1.0;
+      float foam = foamBand * lap * smoothstep(0.42, 0.82, lace + foamBand * 0.42);
       float crestFoam = crest * 0.18;
 ${f.GERSTNER ? '      crestFoam += v_crest * 0.55;' : ''}
       foam += crestFoam * smoothstep(0.45, 0.85, lace) * fadeDetail;
       foam = clamp(foam, 0.0, 1.0) * u_surfC.x;
-      col = mix(col, surfCol(vec3(0.93, 0.97, 0.99)), foam * 0.9);
-      outColor = vec4(col, clamp(alpha * (0.88 + 0.12 * fres) + foam * 0.25, 0.0, 1.0));
+      col = mix(col, surfCol(vec3(0.90, 0.95, 0.98)), foam * 0.88);
+      /* 岸際は水深で柔らかく消す（waterShoreFade と同式。交線を隠す） */
+      float shoreFade = hasBottom > 0.5 ? smoothstep(0.0, 0.09, waterDepth) : 1.0;
+      outColor = vec4(col, clamp((alpha * (0.88 + 0.12 * fres) + foam * 0.25) * mix(0.25, 1.0, shoreFade), 0.0, 1.0));
     } else if (u_surfType == 2) {
       // ガラス: A=(屈折率,厚み,すり,水滴) B=(反射,屈折,色濃さ,0)
       // 見え方は不透明度ではなく、映り込み・切り口の縁・太陽の反射で作る。

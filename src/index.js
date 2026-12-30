@@ -36,7 +36,7 @@ import { NavigationGrid } from './navigation.js';
 import { CharacterController } from './character-controller.js';
 import { sunVector, sunAnglesFromVector, sunAnglesFromTime, sunLighting, SUN_AZIMUTH_RANGE, SUN_ELEVATION_RANGE } from './sun.js';
 import { DayNightCycle, SkySystem, FogSystem, WaterSystem } from './environment.js';
-import { RealisticWater, RippleField, createWaterMaterial, normalizeWaterSettings, waterDepthColor, foamFactor, causticsPattern, DEFAULT_WATER_SETTINGS, WATER_STATUS, waterReflectionWeight, waterShallowColor, sunGlitterFactor, waterFresnel, waterPhysicalFresnel, WATER_PRESETS, WATER_PRESET_NAMES, waterPreset, gerstnerWaves, gerstnerSample, waterTransmittance, shoreFoamFromDepth } from './water.js';
+import { RealisticWater, RippleField, createWaterMaterial, normalizeWaterSettings, waterDepthColor, foamFactor, causticsPattern, DEFAULT_WATER_SETTINGS, WATER_STATUS, waterReflectionWeight, waterShallowColor, sunGlitterFactor, waterFresnel, waterPhysicalFresnel, WATER_PRESETS, WATER_PRESET_NAMES, waterPreset, gerstnerWaves, gerstnerSample, waterTransmittance, shoreFoamFromDepth, waterDetailWaves, waterDetailSlope, waterReflectionBlurRadius, waterSunSpecular, waterShoreFade } from './water.js';
 import { createGlassMaterial, normalizeGlassSettings, glassTintFactor, refractionOffset, frostBlurRadius, DEFAULT_GLASS_SETTINGS, GLASS_STATUS, glassFresnel, glassReflectionWeight, glassEdgeFactor } from './glass.js';
 import { createMirrorMesh, createMirrorMaterial, normalizeMirrorSettings, MIRROR_RESOLUTIONS, DEFAULT_MIRROR_SETTINGS, MIRROR_STATUS, mirrorEdgeFactor } from './mirror.js';
 import { sortTransparent, fresnelSchlick, reflectionMatrix, reflectPoint, reflectDirection, TRANSPARENT_MODES, clamp01, clampRange, fresnelF0FromIOR, fresnelFromIOR, surfacePlaneNormal, reflectionPlaneForMesh, obliqueClipProjection, panelEdgeFactor } from './transparent.js';
@@ -104,9 +104,9 @@ const COLOR_SPACE = { COLOR_SPACE_MODES, COLOR_SPACE_STATUS, normalizeColorSpace
 Object.assign(EXTRA, COLOR_SPACE);
 export { COLOR_SPACE_MODES, COLOR_SPACE_STATUS, normalizeColorSpace, srgbToLinearValue, linearToSrgbValue, srgbToLinearRGB, linearToSrgbRGB };
 // R4: 水の本物化（Gerstner波・プリセット・吸収・水深泡）
-const WATER_R4 = { WATER_PRESETS, WATER_PRESET_NAMES, waterPreset, gerstnerWaves, gerstnerSample, waterTransmittance, shoreFoamFromDepth };
+const WATER_R4 = { WATER_PRESETS, WATER_PRESET_NAMES, waterPreset, gerstnerWaves, gerstnerSample, waterTransmittance, shoreFoamFromDepth, waterDetailWaves, waterDetailSlope, waterReflectionBlurRadius, waterSunSpecular, waterShoreFade };
 Object.assign(EXTRA, WATER_R4);
-export { WATER_PRESETS, WATER_PRESET_NAMES, waterPreset, gerstnerWaves, gerstnerSample, waterTransmittance, shoreFoamFromDepth };
+export { WATER_PRESETS, WATER_PRESET_NAMES, waterPreset, gerstnerWaves, gerstnerSample, waterTransmittance, shoreFoamFromDepth, waterDetailWaves, waterDetailSlope, waterReflectionBlurRadius, waterSunSpecular, waterShoreFade };
 // R5: 画面空間反射（SSR）
 import { DEFAULT_SSR_SETTINGS, SSR_STATUS, normalizeSsrSettings, octEncodeNormal, octDecodeNormal, ssrEdgeFade, ssrRoughnessFade, ssrFresnelWeight, ssrDistanceFade, ssrRoughnessLod } from './ssr.js';
 const SSR_R5 = { DEFAULT_SSR_SETTINGS, SSR_STATUS, normalizeSsrSettings, octEncodeNormal, octDecodeNormal, ssrEdgeFade, ssrRoughnessFade, ssrFresnelWeight, ssrDistanceFade, ssrRoughnessLod };

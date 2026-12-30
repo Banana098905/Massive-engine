@@ -37,7 +37,7 @@ footer{max-width:1080px;margin:auto;padding:0 20px 36px;color:#7f9ab5;font-size:
 <div class="note"><div>
 <strong>今回の改良（2026-12-28）</strong> — 水・ガラス・鏡・金属・雨を個別に良くしている枠:
 <div class="links">
-<a class="btn" href="lab/water.html">水だけ</a>
+<a class="btn" href="lab/water.html?v=20261230g">水だけ</a>
 <a class="btn" href="lab/glass.html">ガラスだけ</a>
 <a class="btn" href="lab/mirror.html">鏡だけ</a>
 <a class="btn" href="lab/metal.html">金属</a>
@@ -62,9 +62,9 @@ footer{max-width:1080px;margin:auto;padding:0 20px 36px;color:#7f9ab5;font-size:
 <section class="card"><h2>色（リニア色空間 R3）</h2><span class="badge exp">実験中</span>
 <p>灰色の段階と彩度の高い色の球だけ。従来（表示値のまま計算）とリニア（色を直してから光を計算し、最後に表示色へ戻す）を切り替えて比べる。映り込みの色の正しさもここで決まる。</p>
 <div class="links"><a class="btn" href="lab/color.html">色だけ</a></div></section>
-<section class="card"><h2>水（R4）</h2><span class="badge exp">実験中</span>
-<p>Gerstner波（波頭が尖る変位）、シーンデプスによる水深の色と岸泡、吸収で赤から消える水底、HDR屈折・反射。海／湖／川／池の性質を切り替えて比べる。屈折は画面内のみ（部分実装）。</p>
-<div class="links"><a class="btn" href="lab/water.html">水だけ</a></div></section>
+<section class="card"><h2>水（R4＋質改善）</h2><span class="badge exp">実験中</span>
+<p>Gerstner波、方向性細波、斜面分散でぼける反射、GGXの太陽の光の道、シーンデプスによる水深の色と岸泡、岸際の柔らかい消え方。細波・ぼかし・散乱は0で従来寄りと比較できる。屈折は画面内のみ（部分実装）。</p>
+<div class="links"><a class="btn" href="lab/water.html?v=20261230g">水だけ</a></div></section>
 <section class="card"><h2>濡れた地面（SSR R5）</h2><span class="badge exp">実験中</span>
 <p>画面空間反射。深度レイマーチで実景を地面に映す。粗さでぼけ、画面端でなめらかに消える。画面の外にある物は映らない（部分実装）。</p>
 <div class="links"><a class="btn" href="lab/ssr.html">濡れた地面だけ</a></div></section>

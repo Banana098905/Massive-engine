@@ -19,28 +19,28 @@ export const WATER_PRESETS = Object.freeze({
     flowSpeed: 0.5, normalStrength: 1.1, normalScale: 0.8, depthDistance: 9,
     shallowColor: '#5fc6d8', deepColor: '#073d5c', skyColor: '#bfe3f2',
     foamWidth: 1.4, foamStrength: 0.9, causticsStrength: 0.35, sunGlitter: 1.2,
-    absorption: 0.55, clarity: 0.75, shoreFoamDepth: 0.55,
+    absorption: 0.55, clarity: 0.75, shoreFoamDepth: 0.55, detailWaves: 1.15, reflectionBlur: 1.1, scatterStrength: 0.85,
   }),
   lake: Object.freeze({
     label: '湖', gerstnerStrength: 0.55, steepness: 0.45, waveAmplitude: 0.05, waveLength: 9,
     flowSpeed: 0.22, normalStrength: 0.8, normalScale: 1.1, depthDistance: 6,
     shallowColor: '#7fd4e8', deepColor: '#0b4a63', skyColor: '#bfe3f2',
     foamWidth: 0.7, foamStrength: 0.55, causticsStrength: 0.5, sunGlitter: 1,
-    absorption: 0.7, clarity: 0.85, shoreFoamDepth: 0.35,
+    absorption: 0.7, clarity: 0.85, shoreFoamDepth: 0.35, detailWaves: 0.8, reflectionBlur: 0.75, scatterStrength: 1,
   }),
   river: Object.freeze({
     label: '川', gerstnerStrength: 0.35, steepness: 0.35, waveAmplitude: 0.04, waveLength: 5,
     flowSpeed: 1.1, normalStrength: 0.9, normalScale: 1.6, depthDistance: 2.5,
     shallowColor: '#8fd8c8', deepColor: '#14524a', skyColor: '#cfe8dd',
     foamWidth: 0.5, foamStrength: 0.8, causticsStrength: 0.65, sunGlitter: 0.8,
-    absorption: 0.9, clarity: 0.7, shoreFoamDepth: 0.3,
+    absorption: 0.9, clarity: 0.7, shoreFoamDepth: 0.3, detailWaves: 1, reflectionBlur: 0.9, scatterStrength: 0.9,
   }),
   pond: Object.freeze({
     label: '池', gerstnerStrength: 0.25, steepness: 0.25, waveAmplitude: 0.02, waveLength: 4,
     flowSpeed: 0.1, normalStrength: 0.55, normalScale: 1.4, depthDistance: 1.8,
     shallowColor: '#9fd8b0', deepColor: '#1d4a33', skyColor: '#d8ecd8',
     foamWidth: 0.35, foamStrength: 0.35, causticsStrength: 0.55, sunGlitter: 0.7,
-    absorption: 1.25, clarity: 0.55, shoreFoamDepth: 0.22,
+    absorption: 1.25, clarity: 0.55, shoreFoamDepth: 0.22, detailWaves: 0.55, reflectionBlur: 0.55, scatterStrength: 0.7,
   }),
 });
 export const WATER_PRESET_NAMES = Object.freeze(Object.keys(WATER_PRESETS));
@@ -61,6 +61,9 @@ export const DEFAULT_WATER_SETTINGS = Object.freeze({
   preset: null, gerstnerStrength: 1, steepness: 0.7,
   waveAmplitude: 0.08, waveLength: 12,
   absorption: 0.7, clarity: 0.8, shoreFoamDepth: 0.4,
+  // 水質改善（2026-12-30）: 方向性細波・反射ぼかし・散乱。
+  // detailWaves=0 / reflectionBlur=0 / scatterStrength=0 で従来寄りに戻せる。
+  detailWaves: 1, reflectionBlur: 1, scatterStrength: 1,
 });
 export function normalizeWaterSettings(o = {}) {
   const preset = o.preset && WATER_PRESETS[o.preset] ? o.preset : null;
@@ -91,6 +94,9 @@ export function normalizeWaterSettings(o = {}) {
     absorption: clampRange(pick('absorption'), 0, 4, d.absorption),
     clarity: clamp01(pick('clarity')),
     shoreFoamDepth: clampRange(pick('shoreFoamDepth'), 0.01, 10, d.shoreFoamDepth),
+    detailWaves: clampRange(pick('detailWaves'), 0, 2, d.detailWaves),
+    reflectionBlur: clampRange(pick('reflectionBlur'), 0, 2, d.reflectionBlur),
+    scatterStrength: clampRange(pick('scatterStrength'), 0, 2, d.scatterStrength),
   };
 }
 
@@ -159,6 +165,68 @@ export function gerstnerSample(x, z, time = 0, settings = {}) {
   return { position: [px, py, pz], normal: [nx, ny, nz], crest, jacobian };
 }
 
+
+/**
+ * 細波スペクトル（12波）。値ノイズの等方的なまだらではなく、流れ方向を
+ * 中心に散らした方向波を解析勾配で重ねる。波長は約2.8m→0.16m、
+ * 角周波数は深水波の分散関係 ω=sqrt(gk)。slopeAmplitude は勾配の振幅
+ * （高さ振幅×k）で、遠景で細波が消えても slopeVariance が反射の
+ * 粗さとして残る（シェーダ u_waterDetail と同式）。
+ */
+export function waterDetailWaves(settings = {}) {
+  const s = normalizeWaterSettings(settings);
+  const baseAng = s.flowDirectionDeg * Math.PI / 180;
+  const spread = [0, 0.45, -0.5, 0.95, -1.05, 0.25, -0.3, 1.35, -1.45, 0.7, -0.75, 1.8];
+  const phase = [0, 1.7, 4.1, 2.6, 5.3, 0.9, 3.4, 5.9, 1.2, 4.7, 2.1, 0.4];
+  return spread.map((off, i) => {
+    const wavelength = Math.max(0.08, 2.8 * Math.pow(0.78, i) / Math.max(s.normalScale, 0.05));
+    const k = Math.PI * 2 / wavelength;
+    const slopeAmplitude = 0.085 * Math.pow(0.86, i) * s.detailWaves * s.normalStrength;
+    return {
+      dir: [Math.cos(baseAng + off), Math.sin(baseAng + off)],
+      wavelength, k, slopeAmplitude,
+      omega: Math.sqrt(9.81 * k) * (0.45 + s.flowSpeed * 0.65),
+      phase: phase[i],
+    };
+  });
+}
+/** 細波の勾配サンプル（CPU、シェーダと同式）。distance で細波を弱める。 */
+export function waterDetailSlope(x, z, time = 0, settings = {}, distance = 0) {
+  const waves = Array.isArray(settings) ? settings : waterDetailWaves(settings);
+  let gx = 0, gz = 0, variance = 0;
+  for (const w of waves) {
+    const fade = Math.exp(-Math.max(0, distance) * w.k * 0.012);
+    const c = Math.cos(w.k * (w.dir[0] * x + w.dir[1] * z) - w.omega * time + w.phase);
+    gx += w.dir[0] * w.slopeAmplitude * fade * c;
+    gz += w.dir[1] * w.slopeAmplitude * fade * c;
+    variance += 0.5 * w.slopeAmplitude * w.slopeAmplitude;
+  }
+  return { slope: [gx, gz], variance };
+}
+/** 反射のぼかし半径（UV単位）。斜面分散と距離で広がり、0で従来の鋭い反射。 */
+export function waterReflectionBlurRadius(slopeVariance, distance = 0, settings = {}) {
+  const s = normalizeWaterSettings(settings);
+  const rough = Math.sqrt(Math.max(0, slopeVariance));
+  return s.reflectionBlur * Math.min(0.02, (0.0015 + rough * 0.028) * (0.55 + Math.min(1, Math.max(0, distance) / 45)));
+}
+/**
+ * 太陽のGGX反射（細波の斜面分散を粗さとして使う。シェーダと同式）。
+ * 戻り値は放射輝度の倍率。粗いほど光の道が広がって弱くなる。
+ */
+export function waterSunSpecular({ noH = 1, noV = 1, noL = 1, slopeVariance = 0.01, sunGlitter = 1 } = {}) {
+  const alpha = Math.min(0.55, Math.max(0.025, Math.sqrt(Math.max(0, slopeVariance)) * 1.15));
+  const a2 = alpha * alpha;
+  const d = Math.max(0, noH) ** 2 * (a2 - 1) + 1;
+  const dist = a2 / (Math.PI * d * d);
+  const fres = 0.0201 + (1 - 0.0201) * Math.pow(1 - Math.min(1, Math.max(0, noV)), 5);
+  return Math.min(8, dist * fres * Math.max(0, noL) / Math.max(4 * Math.max(0, noV), 0.08)) * clampRange(sunGlitter, 0, 4, 1);
+}
+/** 岸際の柔らかい消え方 0..1（水底との交線を隠す。シェーダと同式）。 */
+export function waterShoreFade(depthM) {
+  const t = Math.min(1, Math.max(0, depthM / 0.09));
+  return t * t * (3 - 2 * t);
+}
+
 /** 深さ(m)から浅い色→深い色。戻り値は [r,g,b] 0..1。 */
 export function waterDepthColor(depthM, settings = {}) {
   const s = normalizeWaterSettings(settings);
@@ -217,8 +285,12 @@ export function sunGlitterFactor(dotReflectSun, sunGlitter = 1) {
  * 干渉する波の模様を水底色へ加算する近似）。戻り値 0..1。
  */
 export function causticsPattern(x, z, time = 0) {
-  const a = Math.sin(x * 2.1 + time * 1.3) + Math.sin(z * 1.7 - time * 1.1) + Math.sin((x + z) * 1.3 + time * 0.7);
-  return Math.pow(clamp01(0.5 + a / 6), 3);
+  // 稜線3層の干渉（シェーダの caustic と同系統）。細い網目だけが光る。
+  const ridge = (v) => 1 - Math.abs(Math.sin(v));
+  const a = ridge(x * 2.3 + Math.sin(z * 1.4 + time * 0.7) * 1.2 + time * 0.9);
+  const b = ridge(z * 2.7 + Math.sin(x * 1.2 - time * 0.6) * 1.1 - time * 0.8);
+  const c = ridge((x - z) * 1.6 + time * 0.55);
+  return clamp01(Math.pow(a * b, 3) * 0.85 + Math.pow(b * c, 4) * 0.5);
 }
 /** 波紋フィールド。addRipple で発生し、広がって消える。 */
 export class RippleField {
@@ -337,7 +409,11 @@ export const WATER_STATUS = Object.freeze({
   shoreFoam: 'IMPLEMENTED (from scene depth; uv-edge proxy fallback)',
   absorption: 'IMPLEMENTED (Beer-Lambert, per-channel)',
   presets: 'IMPLEMENTED (sea/lake/river/pond)',
-  sunGlitterPath: 'IMPLEMENTED', ripples: 'IMPLEMENTED', reflectionPlane: 'IMPLEMENTED (reflectionPlaneForMesh: geometry extents x basis length; oblique near-plane clipping)', caustics: 'EXPERIMENTAL (alternative pattern, not light transport)'
+  sunGlitterPath: 'IMPLEMENTED', ripples: 'IMPLEMENTED', reflectionPlane: 'IMPLEMENTED (reflectionPlaneForMesh: geometry extents x basis length; oblique near-plane clipping)', caustics: 'EXPERIMENTAL (ridged interference pattern, not light transport)',
+  detailWaves: 'IMPLEMENTED (12 directional waves, analytic slope; detailWaves=0 returns to legacy noise normals)',
+  reflectionBlur: 'IMPLEMENTED (slope-variance multi-tap blur; reflectionBlur=0 is sharp legacy sampling)',
+  scatter: 'IMPLEMENTED (backlit crest/shallow scattering approximation)',
+  shoreFade: 'IMPLEMENTED (depth-based soft shoreline alpha)'
 });
 export { fresnelSchlick as waterFresnel };
 /** 水の物理フレネル（ior=1.33）。反射の混ぜ具合は waterReflectionWeight。 */
