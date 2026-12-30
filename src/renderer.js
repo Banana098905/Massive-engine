@@ -12,6 +12,7 @@ import { normalizeAntialiasSettings, normalizeDepthOfFieldSettings, normalizeMot
 import { normalizeSsrSettings } from './ssr.js';
 import { resolvePcssSettings } from './pcss.js';
 import { normalizeTaaSettings, taaJitter, jitteredViewProjection } from './taa.js';
+import { normalizeVolumetricSettings } from './volumetric.js';
 
 const WRAP = g => ({ repeat: g.REPEAT, clamp: g.CLAMP_TO_EDGE, mirror: g.MIRRORED_REPEAT });
 const _f32 = new Float32Array(16), _n9 = new Float32Array(9);
@@ -66,6 +67,9 @@ export class WebGL2Renderer extends RendererBackend {
     this.stats.taa = 'off'; this._taaOn = false; this._taaFrame = 0;
     this._taaHistory = [null, null]; this._taaHistoryIndex = 0; this._taaHistoryValid = false;
     this._taaProgram = null; this._taaKey = '';
+    // R8: ボリュメトリクス（既定OFF。低解像度レイマーチ、MRT 2出力）
+    this.stats.volumetric = 'off'; this._volTarget = null; this._volProgram = null;
+    this._volShadow = null; this._volTime = 0; this._volDummyArray = null;
     this._prevViewProjection = null; this._invViewProjection = mat4.create();
     // 解析環境（scene.environmentAuto）のキャッシュ。本格 IBL があれば使わない
     this._autoEnv = null; this._autoEnvKey = ''; this.stats.environment = 'analytic-shader'; this.stats.reflectionProbes = 0; this.stats.probeCaptures = 0;
@@ -467,6 +471,217 @@ void main(){
     this.stats.drawCalls++; this.stats.triangles++;
     return write.tex;
   }
+
+  /** R8: ボリュメトリクス用ターゲット（MRT: 0=inscatter, 1=透過率）。 */
+  _ensureVolTarget(w, h, float = false) {
+    const gl = this.gl; let t = this._volTarget;
+    if (t && t.w === w && t.h === h && t.float === float) return t;
+    if (t) { gl.deleteFramebuffer(t.fbo); gl.deleteTexture(t.tex); gl.deleteTexture(t.texT); }
+    t = { w, h, float, fbo: gl.createFramebuffer(), tex: gl.createTexture(), texT: gl.createTexture() };
+    gl.activeTexture(gl.TEXTURE5);
+    for (const [tex, attach] of [[t.tex, gl.COLOR_ATTACHMENT0], [t.texT, gl.COLOR_ATTACHMENT1]]) {
+      gl.bindTexture(gl.TEXTURE_2D, tex);
+      if (float) gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA16F, w, h, 0, gl.RGBA, gl.HALF_FLOAT, null);
+      else gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, w, h, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, t.fbo); gl.framebufferTexture2D(gl.FRAMEBUFFER, attach, gl.TEXTURE_2D, tex, 0);
+    }
+    gl.drawBuffers([gl.COLOR_ATTACHMENT0, gl.COLOR_ATTACHMENT1]);
+    const ok = gl.checkFramebufferStatus(gl.FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE;
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.bindTexture(gl.TEXTURE_2D, null);
+    if (!ok) { gl.deleteFramebuffer(t.fbo); gl.deleteTexture(t.tex); gl.deleteTexture(t.texT); this._volTarget = null; throw new MassiveEngineError('Volumetric framebuffer is incomplete.', 'E_POSTPROCESS_FBO'); }
+    this._volTarget = t; return t;
+  }
+  /** R8: 使わない側のシャドウサンプラーへ張る 1x1 ダミー（未完成テクスチャ回避）。 */
+  _volDummyArrayTex() {
+    if (this._volDummyArray) return this._volDummyArray;
+    const gl = this.gl, tex = gl.createTexture();
+    gl.activeTexture(gl.TEXTURE5); gl.bindTexture(gl.TEXTURE_2D_ARRAY, tex);
+    gl.texImage3D(gl.TEXTURE_2D_ARRAY, 0, gl.DEPTH_COMPONENT24, 1, 1, 1, 0, gl.DEPTH_COMPONENT, gl.UNSIGNED_INT, null);
+    gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MIN_FILTER, gl.NEAREST); gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+    gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE); gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    gl.bindTexture(gl.TEXTURE_2D_ARRAY, null);
+    return (this._volDummyArray = tex);
+  }
+  /**
+   * R8: ボリュメトリクス。深度からレイを伸ばし、高度霧+雲スラブ+水中媒質を
+   * 単一散乱で積分する。太陽散乱は Henyey-Greenstein 位相関数に影マップの
+   * 遮蔽を掛ける（光の筋）。影が無いフレームは遮蔽なし（stats に出す）。
+   * 戻り値は { inscatter, transmittance } テクスチャ。合成はトーンマップ前。
+   * 式は src/volumetric.js の CPU 参照と同じ。制限は同ファイル冒頭（PARTIAL）。
+   */
+  _renderVolumetric(depthTex, w, h, vol, hdr) {
+    const gl = this.gl;
+    const w2 = Math.max(1, Math.round(w * vol.resolutionScale)), h2 = Math.max(1, Math.round(h * vol.resolutionScale));
+    const T = this._ensureVolTarget(w2, h2, hdr);
+    const prog = this._fullscreenProgram('_volProgram', `#version 300 es
+precision highp float; precision highp sampler2D; precision highp sampler2DArray;
+uniform sampler2D uDepth;
+uniform sampler2D uShadowMap;
+uniform sampler2DArray uShadowMapArray;
+uniform vec2 uResolution;
+uniform mat4 uInvViewProj;
+uniform mat4 uShadowMat;
+uniform vec3 uCamPos;
+uniform vec3 uSunDir;
+uniform vec3 uSunColor;
+uniform vec3 uFogColor;
+uniform vec3 uCloudColor;
+uniform vec3 uWaterColor;
+uniform vec4 uFog;
+uniform vec4 uSunParams;
+uniform vec4 uCloud;
+uniform vec4 uWater;
+uniform int uSteps;
+uniform int uShadowArray;
+layout(location = 0) out vec4 outInscatter;
+layout(location = 1) out vec4 outTransmittance;
+vec3 worldAt(vec2 uv, float depth){
+  vec4 wp = uInvViewProj * vec4(uv * 2.0 - 1.0, depth * 2.0 - 1.0, 1.0);
+  return wp.xyz / max(wp.w, 1e-9);
+}
+float hash31(vec3 p){
+  p = fract(p * 0.3183099 + vec3(0.1, 0.17, 0.13));
+  p *= 17.0;
+  return fract(p.x * p.y * p.z * (p.x + p.y + p.z));
+}
+float noise3(vec3 p){
+  vec3 i = floor(p); vec3 f = fract(p); f = f * f * (3.0 - 2.0 * f);
+  return mix(
+    mix(mix(hash31(i), hash31(i + vec3(1.0, 0.0, 0.0)), f.x),
+        mix(hash31(i + vec3(0.0, 1.0, 0.0)), hash31(i + vec3(1.0, 1.0, 0.0)), f.x), f.y),
+    mix(mix(hash31(i + vec3(0.0, 0.0, 1.0)), hash31(i + vec3(1.0, 0.0, 1.0)), f.x),
+        mix(hash31(i + vec3(0.0, 1.0, 1.0)), hash31(i + vec3(1.0, 1.0, 1.0)), f.x), f.y), f.z);
+}
+float fbm(vec3 p){
+  float v = 0.0; float a = 0.55;
+  for (int i = 0; i < 3; i++) { v += a * noise3(p); p = p * 2.13 + vec3(7.7); a *= 0.5; }
+  return v;
+}
+float shadowAt(vec3 p){
+  if (uWater.w < 0.5) return 1.0;
+  vec4 sp = uShadowMat * vec4(p, 1.0);
+  if (sp.x < 0.0 || sp.x > 1.0 || sp.y < 0.0 || sp.y > 1.0 || sp.z < 0.0 || sp.z > 1.0) return 1.0;
+  float d;
+  if (uShadowArray == 1) d = texture(uShadowMapArray, vec3(sp.xy, 0.0)).r;
+  else d = texture(uShadowMap, sp.xy).r;
+  return sp.z - uSunParams.w <= d ? 1.0 : 0.0;
+}
+void main(){
+  vec2 uv = gl_FragCoord.xy / uResolution;
+  float depth = texture(uDepth, uv).r;
+  vec3 farPoint = worldAt(uv, 1.0);
+  vec3 dir = normalize(farPoint - uCamPos);
+  float sceneDist = depth >= 0.99999 ? uFog.w : length(worldAt(uv, depth) - uCamPos);
+  float march = min(sceneDist, uFog.w);
+  float dt = march / float(uSteps);
+  float g = uSunParams.y;
+  float cosTheta = dot(dir, uSunDir);
+  float phase = (1.0 - g * g) / pow(max(1.0 + g * g - 2.0 * g * cosTheta, 1e-6), 1.5);
+  float jitter = fract(sin(dot(gl_FragCoord.xy, vec2(12.9898, 78.233))) * 43758.5453);
+  vec3 transmittance = vec3(1.0);
+  vec3 inscatter = vec3(0.0);
+  for (int i = 0; i < 128; i++) {
+    if (i >= uSteps) break;
+    vec3 p = uCamPos + dir * ((float(i) + jitter) * dt);
+    float extinction;
+    vec3 absorption;
+    vec3 scatterColor;
+    if (p.y < uWater.x) {
+      extinction = uWater.y;
+      absorption = extinction * vec3(1.8, 0.75, 0.45);
+      scatterColor = uWaterColor;
+    } else {
+      float fog = uFog.x * exp(-max(p.y - uFog.z, 0.0) / uFog.y);
+      float cloud = 0.0;
+      if (uCloud.x > 0.0 && uCloud.w > 0.0) {
+        float hh = (p.y - uCloud.y) / uCloud.z;
+        if (hh > 0.0 && hh < 1.0) {
+          float profile = smoothstep(0.0, 0.25, hh) * (1.0 - smoothstep(0.75, 1.0, hh));
+          float n = fbm(p * 0.011 + vec3(uWater.z * 0.006, 0.0, uWater.z * 0.002));
+          float shaped = smoothstep(1.0 - uCloud.x - 0.2, 1.0 - uCloud.x + 0.2, n);
+          cloud = uCloud.w * profile * shaped;
+        }
+      }
+      extinction = fog + cloud;
+      absorption = vec3(extinction);
+      scatterColor = extinction > 0.0 ? (uFogColor * fog + uCloudColor * cloud) / extinction : uFogColor;
+    }
+    if (extinction <= 0.0) continue;
+    float shadow = shadowAt(p);
+    vec3 radiance = scatterColor * uSunParams.z
+      + uSunColor * uSunParams.x * phase * shadow;
+    vec3 segT = exp(-absorption * dt);
+    vec3 ratio = extinction / max(absorption, vec3(1e-6));
+    inscatter += transmittance * radiance * ratio * (1.0 - segT);
+    transmittance *= segT;
+    if (max(transmittance.r, max(transmittance.g, transmittance.b)) < 0.003) break;
+  }
+  outInscatter = vec4(inscatter, 1.0);
+  outTransmittance = vec4(transmittance, 1.0);
+}`);
+    const shadow = this._volShadow;
+    gl.disable(gl.DEPTH_TEST); gl.depthMask(false); gl.disable(gl.BLEND);
+    this._postVao = this._postVao || gl.createVertexArray();
+    gl.bindVertexArray(this._postVao);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, T.fbo); gl.viewport(0, 0, w2, h2);
+    gl.useProgram(prog.p);
+    gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, depthTex); gl.uniform1i(prog.u('uDepth'), 0);
+    // 影マップは生深度で読む（比較モードを切り NEAREST。終わったら戻す）
+    if (shadow && !shadow.array) {
+      gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, this._shadow.tex);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_COMPARE_MODE, gl.NONE);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+    } else {
+      gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, depthTex);
+    }
+    gl.uniform1i(prog.u('uShadowMap'), 1);
+    if (shadow && shadow.array) {
+      gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_2D_ARRAY, this._shadow.tex);
+      gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_COMPARE_MODE, gl.NONE);
+      gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+      gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+    } else {
+      gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_2D_ARRAY, this._volDummyArrayTex());
+    }
+    gl.uniform1i(prog.u('uShadowMapArray'), 2);
+    gl.uniform1i(prog.u('uShadowArray'), shadow && shadow.array ? 1 : 0);
+    gl.uniform2f(prog.u('uResolution'), w2, h2);
+    gl.uniformMatrix4fv(prog.u('uInvViewProj'), false, Float32Array.from(this._invViewProjection));
+    gl.uniformMatrix4fv(prog.u('uShadowMat'), false, shadow ? shadow.mat : new Float32Array(16));
+    const cam = this._camera._world;
+    gl.uniform3f(prog.u('uCamPos'), cam[12], cam[13], cam[14]);
+    const hasSun = this._nDir > 0;
+    gl.uniform3f(prog.u('uSunDir'), hasSun ? this._dirL[0] : 0, hasSun ? this._dirL[1] : 1, hasSun ? this._dirL[2] : 0);
+    // 太陽色は linear 時はリニア化済み（_dirC）。霧・雲・水の色も同じ扱いにする
+    gl.uniform3f(prog.u('uSunColor'), hasSun ? this._dirC[0] : 0, hasSun ? this._dirC[1] : 0, hasSun ? this._dirC[2] : 0);
+    const fogC = this._lin(vol.fogColor), cloudC = this._lin(vol.cloudColor), waterC = this._lin(vol.underwaterColor);
+    gl.uniform3f(prog.u('uFogColor'), fogC[0], fogC[1], fogC[2]);
+    gl.uniform3f(prog.u('uCloudColor'), cloudC[0], cloudC[1], cloudC[2]);
+    gl.uniform3f(prog.u('uWaterColor'), waterC[0], waterC[1], waterC[2]);
+    gl.uniform4f(prog.u('uFog'), vol.fogDensity, vol.fogHeight, vol.fogBaseHeight, vol.maxDistance);
+    gl.uniform4f(prog.u('uSunParams'), vol.sunIntensity, vol.anisotropy, vol.ambientIntensity, vol.shadowBias);
+    gl.uniform4f(prog.u('uCloud'), vol.cloudCoverage, vol.cloudBase, vol.cloudThickness, vol.cloudDensity);
+    gl.uniform4f(prog.u('uWater'), vol.waterLevel, vol.underwaterDensity, this._volTime, shadow ? 1 : 0);
+    gl.uniform1i(prog.u('uSteps'), vol.steps);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+    if (shadow) {
+      const target = shadow.array ? gl.TEXTURE_2D_ARRAY : gl.TEXTURE_2D;
+      gl.activeTexture(gl.TEXTURE1); gl.bindTexture(target, this._shadow.tex);
+      gl.texParameteri(target, gl.TEXTURE_COMPARE_MODE, gl.COMPARE_REF_TO_TEXTURE);
+      gl.texParameteri(target, gl.TEXTURE_COMPARE_FUNC, gl.LEQUAL);
+      gl.texParameteri(target, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+      gl.texParameteri(target, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+      gl.bindTexture(target, null);
+    }
+    gl.bindTexture(gl.TEXTURE_2D, null); gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_2D_ARRAY, null);
+    gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, null); gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, null);
+    this._invalidateTexState();
+    this.stats.drawCalls++; this.stats.triangles++;
+    return { inscatter: T.tex, transmittance: T.texT };
+  }
   _postPass(pipeline, w, h, { hdr = false, linear = false, sourceTex = null } = {}) {
     const srcTex = sourceTex || this._postTarget.tex;
     const gl = this.gl, t = this._postTarget; this._postVao = this._postVao || gl.createVertexArray();
@@ -503,6 +718,19 @@ void main(){
       : ssr.intensity <= 0 ? 'on (intensity 0)' : 'on';
     if (ssr.enabled && perspective && t.gbuffer && ssr.intensity > 0)
       ssrTex = this._renderSSR(srcTex, t.depth, t.gbuffer, w, h, ssr, hdr);
+    // R8: ボリュメトリクス（深度レイマーチ。影が無いフレームは遮蔽なしで動かし、その旨を出す）
+    const vol = normalizeVolumetricSettings(effect('volumetric'));
+    let volTex = null;
+    if (!vol.enabled) this.stats.volumetric = 'off';
+    else if (!perspective) this.stats.volumetric = 'unsupported (perspective camera only)';
+    else {
+      volTex = this._renderVolumetric(t.depth, w, h, vol, hdr);
+      const notes = [];
+      if (!this._volShadow) notes.push('no shadow map: shafts unoccluded');
+      if (this._nDir <= 0) notes.push('no directional light');
+      if (this._camera._world[13] < vol.waterLevel) notes.push('underwater');
+      this.stats.volumetric = 'on' + (notes.length ? ' (' + notes.join('; ') + ')' : '');
+    }
     if (bloom.enabled) bloomTex = this._renderBloom(srcTex, w, h, bloom, hdr);
     const custom = [...pipe.customShaders].filter(([, s]) => s.enabled), decl = [], body = [], bindings = [];
     for (const [name, s] of custom) {
@@ -532,6 +760,8 @@ uniform float uBloomIntensity;
 uniform sampler2D uAO; uniform int uUseAO;
 // R5: SSR 合成（トーンマップ前。粗さでミップを引いてぼかす）
 uniform sampler2D uSSR; uniform sampler2D uGBuffer; uniform int uUseSsr; uniform float uSsrIntensity;
+// R8: ボリュメトリクス合成（トーンマップ前。scene * 透過率 + 散乱光）
+uniform sampler2D uVolInscatter; uniform sampler2D uVolTransmittance; uniform int uUseVolumetric;
 // 段階5: カメラ仕上げ（すべて OFF のとき下の分岐は一切通らず従来経路）
 uniform int uFxaa; uniform float uFxaaStrength;
 uniform int uDof; uniform vec4 uDofParams; uniform vec2 uDofLens; uniform vec2 uCamNearFar;
@@ -578,6 +808,9 @@ void main(){
     float rough = texture(uGBuffer, uv).b;
     vec4 refl = textureLod(uSSR, uv, rough * rough * 4.0);
     c.rgb += refl.rgb * refl.a * uSsrIntensity;
+  }
+  if (uUseVolumetric == 1) {
+    c.rgb = c.rgb * texture(uVolTransmittance, uv).rgb + texture(uVolInscatter, uv).rgb;
   }
   // 段階5 サンプリング段: DOF / モーションブラー / FXAA（順に上書きで合成）
   if (uDof == 1) {
@@ -689,6 +922,10 @@ void main(){
     gl.uniform1i(get('uSSR'), 2); gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_2D, ssrTex || srcTex);
     gl.uniform1i(get('uGBuffer'), 4); gl.activeTexture(gl.TEXTURE4); gl.bindTexture(gl.TEXTURE_2D, t.gbuffer || srcTex);
     gl.uniform1i(get('uUseSsr'), ssrTex ? 1 : 0); gl.uniform1f(get('uSsrIntensity'), ssr.intensity);
+    // R8: ボリュメトリクスは unit 5（散乱光）と unit 7（透過率）
+    gl.uniform1i(get('uVolInscatter'), 5); gl.activeTexture(gl.TEXTURE5); gl.bindTexture(gl.TEXTURE_2D, volTex ? volTex.inscatter : srcTex);
+    gl.uniform1i(get('uVolTransmittance'), 7); gl.activeTexture(gl.TEXTURE7); gl.bindTexture(gl.TEXTURE_2D, volTex ? volTex.transmittance : srcTex);
+    gl.uniform1i(get('uUseVolumetric'), volTex ? 1 : 0);
     // 段階5: 深度は unit 1（ポストパス内。AO unit6 / bloom unit3 の既存割当は維持）
     gl.uniform1i(get('uDepth'), 1); gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, t.depth);
     gl.uniform1i(get('uFxaa'), fxaaOn ? 1 : 0); gl.uniform1f(get('uFxaaStrength'), aa.strength);
@@ -714,7 +951,7 @@ void main(){
     gl.uniform1i(get('uOutline'), ou.enabled ? 1 : 0); gl.uniform1f(get('uEdge'), ou.threshold || .12); gl.uniform3fv(get('uOutlineColor'), ou.color || [0, 0, 0]);
     for (const [n, v, type] of bindings) { const loc = get(n); if (type === 'float') gl.uniform1f(loc, v); else gl['uniform' + type.slice(-1) + 'fv'](loc, v); }
     gl.drawArrays(gl.TRIANGLES, 0, 3);
-    gl.bindTexture(gl.TEXTURE_2D, null); gl.activeTexture(gl.TEXTURE6); gl.bindTexture(gl.TEXTURE_2D, null); gl.activeTexture(gl.TEXTURE4); gl.bindTexture(gl.TEXTURE_2D, null); gl.activeTexture(gl.TEXTURE3); gl.bindTexture(gl.TEXTURE_2D, null); gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_2D, null); gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, null); gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, null);
+    gl.bindTexture(gl.TEXTURE_2D, null); gl.activeTexture(gl.TEXTURE6); gl.bindTexture(gl.TEXTURE_2D, null); gl.activeTexture(gl.TEXTURE4); gl.bindTexture(gl.TEXTURE_2D, null); gl.activeTexture(gl.TEXTURE3); gl.bindTexture(gl.TEXTURE_2D, null); gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_2D, null); gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, null); gl.activeTexture(gl.TEXTURE5); gl.bindTexture(gl.TEXTURE_2D, null); gl.activeTexture(gl.TEXTURE7); gl.bindTexture(gl.TEXTURE_2D, null); gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, null);
     gl.bindVertexArray(null); gl.depthMask(true); gl.enable(gl.DEPTH_TEST);
     this._st.prog = null; this._st.vao = null; this._st.depthTest = true; this._st.depthWrite = true; this._invalidateTexState();
     this.stats.drawCalls++; this.stats.triangles++;
@@ -1462,6 +1699,14 @@ void main(){
     this._taaOn = taaOn;
     this.stats.taa = taaOn ? 'on' : 'off';
     if (!taaOn) { this._taaHistoryValid = false; this._taaKey = ''; }
+    // R8: ボリュメトリクス（既定OFF。遮蔽は方向光の影1枚、CSM時は先頭カスケード）
+    const volSettings = post && post.effects ? normalizeVolumetricSettings(post.effects.get('volumetric') || {}) : null;
+    this.stats.volumetric = volSettings && volSettings.enabled
+      ? (camera.fov ? 'on' : 'unsupported (perspective camera only)') : 'off';
+    this._volTime = ctx.time || 0;
+    this._volShadow = base.shadowOn && this._shadow
+      ? { mat: base.cascadeMatF ? base.cascadeMatF.slice(0, 16) : base.shadowMatF, array: !!this._shadow.array }
+      : null;
     let taaJitterPx = [0, 0];
     const needPost = !!(post || hdr || this._linear); // linear は出力エンコードのためポスト必須
     let postW=W,postH=H;
@@ -1641,6 +1886,9 @@ void main(){
       this._freePostTarget();if(this._postProgram)gl.deleteProgram(this._postProgram);if(this._postVao)gl.deleteVertexArray(this._postVao);
       for (const t of [this._sceneColorTarget, this._reflectTarget, this._reflectTargetWater, this._reflectTargetMirror, this._probeTarget]) if (t) this._freeSurfaceTarget(t);
       for (const t of [this._bloomA, this._bloomB, this._aoA, this._aoB, this._ssrTarget, this._taaHistoryA, this._taaHistoryB]) if (t) { gl.deleteFramebuffer(t.fbo); gl.deleteTexture(t.tex); }
+      if (this._volTarget) { gl.deleteFramebuffer(this._volTarget.fbo); gl.deleteTexture(this._volTarget.tex); gl.deleteTexture(this._volTarget.texT); }
+      if (this._volDummyArray) gl.deleteTexture(this._volDummyArray);
+      if (this._volProgram) gl.deleteProgram(this._volProgram.p);
       if (this._brightProgram) gl.deleteProgram(this._brightProgram.p); if (this._blurProgram) gl.deleteProgram(this._blurProgram.p); if (this._aoProgram) gl.deleteProgram(this._aoProgram.p); if (this._aoBlurProgram) gl.deleteProgram(this._aoBlurProgram.p); if (this._ssrProgram) gl.deleteProgram(this._ssrProgram.p); if (this._taaProgram) gl.deleteProgram(this._taaProgram.p);
       for (const p of this.programs.values()) gl.deleteProgram(p.program);
       if (this._timer) for (const q of this._timer.pending) gl.deleteQuery(q);

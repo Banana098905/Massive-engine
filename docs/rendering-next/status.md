@@ -1,6 +1,6 @@
 # 状態・納品メモ（PHASE E 形式、段階ごとに更新）
 
-最終更新: 2026-12-29（R7 TAA + ポストシェーダ宣言漏れ修正）
+最終更新: 2026-12-30（R8 ボリュメトリクス）
 
 ## ポストシェーダ宣言漏れ修正（2026-12-29、本人の実画面エラー）
 
@@ -45,6 +45,39 @@
 - 全labページにエラー表示（画面下）を追加。真っ黒で原因不明を防ぐ。
 - 検証: ユニット697合格/1スキップ/失敗0。全labページをモックGLで
   起動し生成シェーダ全件をMesaで実コンパイル確認。実ブラウザ実描画は未確認。
+
+## 実装済み（今回 R8）
+
+- ボリュメトリクス: `postProcessing.setEffect('volumetric', {enabled,
+  quality, steps, resolutionScale, fogDensity, fogHeight, fogBaseHeight,
+  fogColor, ambientIntensity, sunIntensity, anisotropy, cloudCoverage,
+  cloudBase, cloudThickness, cloudDensity, cloudColor, waterLevel,
+  underwaterDensity, underwaterColor, maxDistance, shadowBias})`
+  （既定OFFで従来と完全同一）。深度からレイを伸ばし、解像度を落とした
+  フルスクリーンパス（MRT 2出力: 散乱光 / 透過率）で単一散乱を積分し、
+  トーンマップ前に scene * 透過率 + 散乱光 で合成する。
+- 高度霧（地面近くで濃く上ほど薄い）、雲スラブ（3Dノイズの層。
+  中へ入れる）、水中媒質（waterLevel より下。赤から吸収されて青緑に寄る。
+  カメラが水面下でも視線が潜っても同じ式）。
+- 光の筋: 太陽方向・色は既存の方向光から取り、Henyey-Greenstein
+  位相関数（前方散乱）に影マップの遮蔽を掛ける。遮蔽は方向光の影1枚
+  （CSM時は先頭カスケード）。影が無いフレームは遮蔽なしで動かし、
+  `stats.volumetric` に理由を出す（偽装しない）。
+- 品質段 low/medium/high/ultra でステップ数16/32/48/64と解像度
+  0.25/0.5/0.5/1。steps / resolutionScale の明示指定（0以外）が優先。
+- 既存の局所霧シェル（FogVolumeSystem）と加算シャフト、距離霧
+  （FogSystem）は消していない。同時に有効化すると霧が二重になるため、
+  レイマーチ有効時はそちらを切る。置き換えの入口はこの効果。
+- 実験ページ: `lab/volumetric.html`（霧と光だけ。地面と遮蔽の箱最小限、
+  霧の濃さ・高さ・太陽・前方散乱・雲・水中・品質）。全labページの
+  import map 版を `20261230a` へ上げ、新モジュール `src/volumetric.js`
+  を追加した。
+- 制限（PARTIAL）: 単一散乱のみ（多重散乱は ambientIntensity の一様な
+  環境散乱で代用）。遮蔽は方向光の影1枚だけで範囲外は光が漏れる。
+  点光源・スポットの体積光なし。低解像度積分で細い遮蔽物の縁がにじむ。
+  時間蓄積なし（TAA履歴にも入らない）。ブルーム・DOF・モーション
+  ブラー・FXAAは合成前の色を見るため光の筋の明点は滲まない。
+  WebGPU未対応。
 
 ## 実装済み（今回 R7）
 
@@ -183,7 +216,18 @@
 
 ## 検証
 
-- `npm test` 全件: **716 pass / 1 skip / 0 fail**（717件、R6時点707+新規9）。
+- `npm test` 全件: **729 pass / 1 skip / 0 fail**（730件、R7時点718+新規11）。
+  新規 `tests/unit/volumetric-r8.test.js` 11件: 設定既定OFF・品質段・
+  クランプ、位相関数（等方1・前方散乱の既知値）、高度霧の1/e点と単調性、
+  雲スラブの内外・coverage/noise単調性、水中密度と赤優先吸収、
+  レイ積分（無媒質は恒等・霧の透過率exp(-3)・遮蔽で光の筋が消える・
+  水中の色寄り）、パイプライン登録・検証、レンダラ配線
+  （トーンマップ前合成・影1枚・stats）、公開API。
+  シェーダ実コンパイル: メイン1204組み合わせ（単体・全ペア・代表フル・
+  ランダム）+ renderer内テンプレート10件 = 2418件を Mesa（llvmpipe、
+  GL 4.5 core）で実コンパイルし失敗0。テンプレート8件はリンクも確認。
+  未宣言uniform回帰テスト（post-shader-decls）の対象に新シェーダも
+  入っている（テンプレート10件中1件がボリュメトリクス）。
   新規 `tests/unit/taa-r7.test.js` 9件: 設定既定OFF・クランプ、Halton
   ジッタ（±0.5px・16フレーム循環・全て異なる位置）、ジッタ投影の
   既知値、履歴重みの速度減衰、分散クリッピング、解決の収束、
@@ -216,7 +260,7 @@
 
 ## 未実装（次段階）
 
-R8ボリュメトリクス本物化 / R9 GI近似拡張 /
+R9 GI近似拡張 /
 R10物理大気 / R11材質プリセット / R12品質・性能。詳細は `phase-b-design.md`。
 
 ## 制約・既知の問題
@@ -235,6 +279,11 @@ R10物理大気 / R11材質プリセット / R12品質・性能。詳細は `pha
 ## 動作確認方法（本人用、個別の枠）
 
 push後:
+- 霧と光だけ: https://banana098905.github.io/Massive-engine/lab/volumetric.html?v=20261230a
+  地面近くの霧が奥ほど濃く、上ほど薄いか。太陽を低くしたとき箱の影の
+  部分で光の筋が欠けるか。前方散乱を上げると太陽側だけ明るくなるか。
+  雲の量を上げて頭上の層が見えるか。水中にすると赤から消えて
+  青緑に寄るか。切ると霧も筋も消えて素の景色に戻るか。
 - ギザギザだけ: https://banana098905.github.io/Massive-engine/lab/taa.html
   斜めの細い棒と奥の細い柱で、縁の階段とちらつきがTAAで抑えられるか。
   TAAを切ると階段が戻るか。履歴の重みを上げると滑らかになる代わり、
@@ -266,6 +315,11 @@ push後:
 
 ## 変更ファイル（今回）
 
+R8: src/volumetric.js（新規）, src/postprocessing.js, src/renderer.js,
+src/index.js, lab/volumetric.html（新規）, lab/*.html
+（import map版上げ+volumetric.js追加）, index.html,
+tests/unit/volumetric-r8.test.js（新規）, tests/unit/lab-pages.test.js（ページ一覧）,
+docs/rendering-next/ 3文書
 R7: src/taa.js（新規）, src/postprocessing.js, src/renderer.js,
 src/engine.js, src/index.js, lab/taa.html（新規）, lab/*.html
 （import map版上げ+taa.js追加）, index.html,

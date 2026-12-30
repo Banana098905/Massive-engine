@@ -6,6 +6,7 @@ import {
 } from './camera-finish.js';
 import { DEFAULT_SSR_SETTINGS } from './ssr.js';
 import { DEFAULT_TAA_SETTINGS } from './taa.js';
+import { DEFAULT_VOLUMETRIC_SETTINGS, VOLUMETRIC_QUALITIES } from './volumetric.js';
 const EFFECT_DEFAULTS = {
   posterize: { enabled: false, levels: 6 },
   dithering: { enabled: false, strength: 0.12 },
@@ -26,7 +27,9 @@ const EFFECT_DEFAULTS = {
   // R5: 画面空間反射（既定OFF。Material.ssr > 0 の面だけが反射を受ける）
   ssr: { ...DEFAULT_SSR_SETTINGS },
   // R7: 時間的アンチエイリアス（既定OFF。MSAAとは併用しない）
-  taa: { ...DEFAULT_TAA_SETTINGS }
+  taa: { ...DEFAULT_TAA_SETTINGS },
+  // R8: ボリュメトリクス（既定OFF。レイマーチ霧・雲・水中。steps/resolutionScale の 0 は品質段の値）
+  volumetric: { ...DEFAULT_VOLUMETRIC_SETTINGS }
 };
 
 export const TONEMAP_MODES = Object.freeze(['aces', 'reinhard', 'filmic']);
@@ -110,6 +113,29 @@ export class PostProcessPipeline {
       next.jitterScale = clamp(finite(next.jitterScale, 'jitterScale'), 0, 1);
       next.clampGamma = clamp(finite(next.clampGamma, 'clampGamma'), 0.25, 4);
       next.maxVelocity = clamp(finite(next.maxVelocity, 'maxVelocity'), 1, 256);
+    }
+    if (name === 'volumetric') {
+      if (!VOLUMETRIC_QUALITIES.includes(next.quality)) throw new RangeError('volumetric.quality must be one of ' + VOLUMETRIC_QUALITIES.join(', '));
+      next.steps = Math.max(0, Math.min(128, Math.round(finite(next.steps, 'steps'))));
+      next.resolutionScale = clamp(finite(next.resolutionScale, 'resolutionScale'), 0, 1);
+      next.fogDensity = clamp(finite(next.fogDensity, 'fogDensity'), 0, 0.5);
+      next.fogHeight = clamp(finite(next.fogHeight, 'fogHeight'), 0.5, 500);
+      next.fogBaseHeight = clamp(finite(next.fogBaseHeight, 'fogBaseHeight'), -1000, 5000);
+      next.ambientIntensity = clamp(finite(next.ambientIntensity, 'ambientIntensity'), 0, 4);
+      next.sunIntensity = clamp(finite(next.sunIntensity, 'sunIntensity'), 0, 8);
+      next.anisotropy = clamp(finite(next.anisotropy, 'anisotropy'), -0.9, 0.9);
+      next.cloudCoverage = clamp(finite(next.cloudCoverage, 'cloudCoverage'), 0, 1);
+      next.cloudBase = clamp(finite(next.cloudBase, 'cloudBase'), -500, 5000);
+      next.cloudThickness = clamp(finite(next.cloudThickness, 'cloudThickness'), 0.5, 1000);
+      next.cloudDensity = clamp(finite(next.cloudDensity, 'cloudDensity'), 0, 2);
+      next.waterLevel = clamp(finite(next.waterLevel, 'waterLevel'), -10000, 10000);
+      next.underwaterDensity = clamp(finite(next.underwaterDensity, 'underwaterDensity'), 0, 2);
+      next.maxDistance = clamp(finite(next.maxDistance, 'maxDistance'), 1, 5000);
+      next.shadowBias = clamp(finite(next.shadowBias, 'shadowBias'), 0, 0.05);
+      for (const key of ['fogColor', 'cloudColor', 'underwaterColor']) {
+        if (!Array.isArray(next[key]) || next[key].length !== 3 || next[key].some(v => !Number.isFinite(v))) throw new TypeError('volumetric.' + key + ' must be three finite values');
+        next[key] = next[key].map(v => clamp(v, 0, 4));
+      }
     }
     if (name === 'colorGrade') {
       if (!COLOR_GRADE_PRESET_NAMES.includes(next.preset)) throw new RangeError('colorGrade.preset must be one of ' + COLOR_GRADE_PRESET_NAMES.join(', '));

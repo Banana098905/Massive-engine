@@ -122,6 +122,11 @@ import { DEFAULT_TAA_SETTINGS, TAA_STATUS, normalizeTaaSettings, halton, TAA_JIT
 const TAA_R7 = { DEFAULT_TAA_SETTINGS, TAA_STATUS, normalizeTaaSettings, halton, TAA_JITTER_FRAMES, taaJitter, jitteredViewProjection, taaHistoryWeight, taaClampHistory, taaResolvePixel };
 Object.assign(EXTRA, TAA_R7);
 export { DEFAULT_TAA_SETTINGS, TAA_STATUS, normalizeTaaSettings, halton, TAA_JITTER_FRAMES, taaJitter, jitteredViewProjection, taaHistoryWeight, taaClampHistory, taaResolvePixel };
+// R8: ボリュメトリクス（レイマーチ霧・雲・水中）
+import { DEFAULT_VOLUMETRIC_SETTINGS, VOLUMETRIC_STATUS, VOLUMETRIC_QUALITIES, VOLUMETRIC_QUALITY_PRESETS, VOLUMETRIC_WATER_ABSORPTION, normalizeVolumetricSettings, volumetricQualityPreset, henyeyGreenstein, heightFogDensity, cloudSlabDensity, underwaterDensityAt, volumetricDensityAt, volumetricTransmittance, underwaterTransmittance, integrateVolumetricRay } from './volumetric.js';
+const VOLUMETRIC_R8 = { DEFAULT_VOLUMETRIC_SETTINGS, VOLUMETRIC_STATUS, VOLUMETRIC_QUALITIES, VOLUMETRIC_QUALITY_PRESETS, VOLUMETRIC_WATER_ABSORPTION, normalizeVolumetricSettings, volumetricQualityPreset, henyeyGreenstein, heightFogDensity, cloudSlabDensity, underwaterDensityAt, volumetricDensityAt, volumetricTransmittance, underwaterTransmittance, integrateVolumetricRay };
+Object.assign(EXTRA, VOLUMETRIC_R8);
+export { DEFAULT_VOLUMETRIC_SETTINGS, VOLUMETRIC_STATUS, VOLUMETRIC_QUALITIES, VOLUMETRIC_QUALITY_PRESETS, VOLUMETRIC_WATER_ABSORPTION, normalizeVolumetricSettings, volumetricQualityPreset, henyeyGreenstein, heightFogDensity, cloudSlabDensity, underwaterDensityAt, volumetricDensityAt, volumetricTransmittance, underwaterTransmittance, integrateVolumetricRay };
 const API = Object.freeze({
   create, Engine, isSupported, version: VERSION, ENGINE_VERSION, API_VERSION, isApiCompatible, parseVersion, formatVersion, ModuleManager, MODULE_STATE, Config, Logger, LOG_LEVELS, MassiveEngineError, Pool, JobQueue, Emitter, RingStat, mat4, quat, vec3, Frustum, Geometry, Texture, Material,
   Node, Group, Scene, Mesh, InstancedMesh, Light, AmbientLight, DirectionalLight, PointLight, SpotLight, Camera, PerspectiveCamera, OrthographicCamera, createGridHelper,

@@ -37,6 +37,7 @@ footer{max-width:1080px;margin:auto;padding:0 20px 36px;color:#7f9ab5;font-size:
 <a class="btn" href="lab/ssr.html">濡れた地面だけ（SSR）</a>
 <a class="btn" href="lab/shadow.html">影だけ（PCSS）</a>
 <a class="btn" href="lab/taa.html">ギザギザだけ（TAA）</a>
+<a class="btn" href="lab/volumetric.html">霧と光だけ（ボリュメトリクス）</a>
 </div>
 <div style="color:#9fb6cc;font-size:12.5px;margin-top:6px">雨は筋をカメラ向きの細い四角形にして、太さと濃さが距離で変わる形に作り替えた（近くで1本だけ太くならない）。各枠の詳しい説明は下のカードに。</div>
 </div></div>
@@ -59,6 +60,9 @@ footer{max-width:1080px;margin:auto;padding:0 20px 36px;color:#7f9ab5;font-size:
 <section class="card"><h2>ギザギザ（TAA R7）</h2><span class="badge exp">実験中</span>
 <p>時間的アンチエイリアス。投影を毎フレーム少しずらして前フレームと混ぜ、細い線の階段とちらつきを抑える。物体の速度は測っていないので動く物の残像は近似（部分実装）。MSAAとは併用しない。</p>
 <div class="links"><a class="btn" href="lab/taa.html">ギザギザだけ</a></div></section>
+<section class="card"><h2>霧と光（ボリュメトリクス R8）</h2><span class="badge exp">実験中</span>
+<p>深度レイマーチの単一散乱。高度で薄くなる霧、入れる雲の層、水中の吸収（赤から消える）、影で欠ける光の筋。局所霧シェルと加算シャフトの置き換え入口。多重散乱なし（部分実装）。</p>
+<div class="links"><a class="btn" href="lab/volumetric.html">霧と光だけ</a></div></section>
 <section class="card"><h2>ガラス</h2><span class="badge exp">実験中</span>
 <p>段階3。屈折率と厚み、色ガラス、すり・水滴の代替表現、縁のフレネル。後ろの物がずれて見えるかを見る枠。</p>
 <div class="links"><a class="btn" href="lab/glass.html">ガラスだけ</a></div></section>

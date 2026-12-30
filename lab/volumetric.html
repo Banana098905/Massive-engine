@@ -1,0 +1,249 @@
+<!doctype html><html lang="ja"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>霧と光だけ（ボリュメトリクス） — MASSIVE ENGINE 実験場</title><style>html,body{margin:0;height:100%;background:#0b1220;color:#e8f0f8;font:14px system-ui}canvas{width:100vw;height:100vh;display:block}
+.panel{position:fixed;top:12px;left:12px;background:rgba(14,21,34,.92);border:1px solid #1d2b3f;border-radius:10px;padding:12px;width:300px}
+.panel h1{font-size:15px;margin:0 0 8px}.row{display:flex;gap:8px;align-items:center;margin:6px 0}
+.row label{flex:1;color:#9fb6cc;font-size:12px}input[type=range]{flex:1.2;accent-color:#5aa6e8}
+.val{width:44px;text-align:right;font-family:ui-monospace,monospace;font-size:12px}
+a{color:#8fc3ff;font-size:12px}.note{color:#7f9ab5;font-size:11px;margin:8px 0}
+select{background:#152a47;color:#cfe6ff;border:1px solid #2b4a73;border-radius:8px;padding:4px 8px}</style></head><body>
+<canvas id="view"></canvas>
+<div class="panel"><h1>霧と光だけ（ボリュメトリクス R8）</h1>
+<div class="row"><label>レイマーチ霧・光の筋</label><input id="volOn" type="checkbox" checked></div>
+<div class="row"><label>霧の濃さ</label><input id="fogDensity" type="range" min="0" max="0.08" step="0.001" value="0.02"><span class="val" id="fogDensityV">0.020</span></div>
+<div class="row"><label>霧の高さ（m）</label><input id="fogHeight" type="range" min="2" max="40" step="1" value="12"><span class="val" id="fogHeightV">12</span></div>
+<div class="row"><label>太陽の高さ</label><input id="sunH" type="range" min="0.12" max="1.2" step="0.01" value="0.42"><span class="val" id="sunHV">0.42</span></div>
+<div class="row"><label>前方散乱（光の筋の強さ）</label><input id="anisotropy" type="range" min="-0.2" max="0.85" step="0.01" value="0.35"><span class="val" id="anisotropyV">0.35</span></div>
+<div class="row"><label>雲の量</label><input id="cloudCoverage" type="range" min="0" max="1" step="0.01" value="0"><span class="val" id="cloudCoverageV">0.00</span></div>
+<div class="row"><label>水中（カメラを水面下へ）</label><input id="underwater" type="checkbox"></div>
+<div class="row"><label>水の濃さ</label><input id="underwaterDensity" type="range" min="0" max="0.4" step="0.005" value="0.12"><span class="val" id="underwaterDensityV">0.120</span></div>
+<div class="row"><label>品質</label><select id="quality"><option value="low">low</option><option value="medium" selected>medium</option><option value="high">high</option><option value="ultra">ultra</option></select></div>
+<p class="note">主役は霧と光だけ。地面と、影を落とす箱が最小限。霧は地面近くで濃く上ほど薄い。箱の影の部分では光の筋が欠けるか、太陽を低くして見る。雲の量を上げると頭上の層に入れる。水中にすると赤から消えて青緑に寄る。単一散乱の近似で、多重散乱はしていない。ドラッグで回転、ホイールで寄る。</p>
+<p class="note" id="statsLine">状態: -</p>
+<a href="../index.html">実験場トップへ戻る</a></div>
+<script>
+// 実験場: エラーを画面に出す（真っ黒で原因不明、を防ぐ）
+(function(){
+  function show(msg){
+    var d=document.getElementById('lab-error');
+    if(!d){ d=document.createElement('div'); d.id='lab-error';
+      d.style.cssText='position:fixed;left:12px;right:12px;bottom:12px;z-index:99;background:#3a1020;color:#ffd7e0;border:1px solid #a33;border-radius:10px;padding:12px;font:12px ui-monospace,monospace;white-space:pre-wrap;max-height:40vh;overflow:auto';
+      (document.body||document.documentElement).appendChild(d); }
+    d.textContent='エラーが出ています（この文をそのまま伝えてください）:\n'+msg;
+  }
+  window.addEventListener('error',function(e){ show((e.message||'error')+(e.filename?'\n'+e.filename+':'+e.lineno:'')); });
+  window.addEventListener('unhandledrejection',function(e){ var r=e.reason; show(r instanceof Error?(r.name+': '+r.message+(r.stack?'\n'+r.stack:'')):String(r)); });
+  var ce=console.error.bind(console);
+  console.error=function(){ try{ show(Array.prototype.map.call(arguments,function(a){return a instanceof Error?(a.name+': '+a.message+(a.stack?'\n'+a.stack:'')):String(a)}).join(' ')); }catch(_){} ce.apply(null,arguments); };
+})();
+</script>
+<script type="importmap">
+{
+ "imports": {
+  "../src/advanced-rendering.js": "../src/advanced-rendering.js?v=20261230a",
+  "../src/animation.js": "../src/animation.js?v=20261230a",
+  "../src/assets.js": "../src/assets.js?v=20261230a",
+  "../src/audio.js": "../src/audio.js?v=20261230a",
+  "../src/camera-finish.js": "../src/camera-finish.js?v=20261230a",
+  "../src/character-controller.js": "../src/character-controller.js?v=20261230a",
+  "../src/cloud.js": "../src/cloud.js?v=20261230a",
+  "../src/collision/broadphase.js": "../src/collision/broadphase.js?v=20261230a",
+  "../src/collision/flags.js": "../src/collision/flags.js?v=20261230a",
+  "../src/collision/heightfield.js": "../src/collision/heightfield.js?v=20261230a",
+  "../src/collision/index.js": "../src/collision/index.js?v=20261230a",
+  "../src/collision/narrowphase.js": "../src/collision/narrowphase.js?v=20261230a",
+  "../src/collision/shapes.js": "../src/collision/shapes.js?v=20261230a",
+  "../src/collision/world.js": "../src/collision/world.js?v=20261230a",
+  "../src/color-space.js": "../src/color-space.js?v=20261230a",
+  "../src/controls.js": "../src/controls.js?v=20261230a",
+  "../src/core/config.js": "../src/core/config.js?v=20261230a",
+  "../src/core/index.js": "../src/core/index.js?v=20261230a",
+  "../src/core/logger.js": "../src/core/logger.js?v=20261230a",
+  "../src/core/module-manager.js": "../src/core/module-manager.js?v=20261230a",
+  "../src/core/version.js": "../src/core/version.js?v=20261230a",
+  "../src/debug.js": "../src/debug.js?v=20261230a",
+  "../src/engine.js": "../src/engine.js?v=20261230a",
+  "../src/environment.js": "../src/environment.js?v=20261230a",
+  "../src/fluid-gpu.js": "../src/fluid-gpu.js?v=20261230a",
+  "../src/fluid.js": "../src/fluid.js?v=20261230a",
+  "../src/fog-volume.js": "../src/fog-volume.js?v=20261230a",
+  "../src/formats/gltf.js": "../src/formats/gltf.js?v=20261230a",
+  "../src/formats/hdr.js": "../src/formats/hdr.js?v=20261230a",
+  "../src/formats/index.js": "../src/formats/index.js?v=20261230a",
+  "../src/formats/ply.js": "../src/formats/ply.js?v=20261230a",
+  "../src/formats/stl.js": "../src/formats/stl.js?v=20261230a",
+  "../src/game/ecs.js": "../src/game/ecs.js?v=20261230a",
+  "../src/game/game.js": "../src/game/game.js?v=20261230a",
+  "../src/game/index.js": "../src/game/index.js?v=20261230a",
+  "../src/game/input.js": "../src/game/input.js?v=20261230a",
+  "../src/game/loop.js": "../src/game/loop.js?v=20261230a",
+  "../src/game/objects.js": "../src/game/objects.js?v=20261230a",
+  "../src/game/scene.js": "../src/game/scene.js?v=20261230a",
+  "../src/generated/terrain-worker-source.js": "../src/generated/terrain-worker-source.js?v=20261230a",
+  "../src/generated/worker-source.js": "../src/generated/worker-source.js?v=20261230a",
+  "../src/geometry.js": "../src/geometry.js?v=20261230a",
+  "../src/glass.js": "../src/glass.js?v=20261230a",
+  "../src/gpu-broadphase-shaders.js": "../src/gpu-broadphase-shaders.js?v=20261230a",
+  "../src/gpu-collision.js": "../src/gpu-collision.js?v=20261230a",
+  "../src/gpu-contact-shaders.js": "../src/gpu-contact-shaders.js?v=20261230a",
+  "../src/gpu-culling-shaders.js": "../src/gpu-culling-shaders.js?v=20261230a",
+  "../src/gpu-culling.js": "../src/gpu-culling.js?v=20261230a",
+  "../src/gpu-driven-shaders.js": "../src/gpu-driven-shaders.js?v=20261230a",
+  "../src/gpu-driven.js": "../src/gpu-driven.js?v=20261230a",
+  "../src/gpu-particle-presets.js": "../src/gpu-particle-presets.js?v=20261230a",
+  "../src/gpu-particle-shaders.js": "../src/gpu-particle-shaders.js?v=20261230a",
+  "../src/gpu-particles.js": "../src/gpu-particles.js?v=20261230a",
+  "../src/gpu-physics-shaders.js": "../src/gpu-physics-shaders.js?v=20261230a",
+  "../src/gpu-physics.js": "../src/gpu-physics.js?v=20261230a",
+  "../src/gpu-skinning-shaders.js": "../src/gpu-skinning-shaders.js?v=20261230a",
+  "../src/gpu-skinning.js": "../src/gpu-skinning.js?v=20261230a",
+  "../src/handles.js": "../src/handles.js?v=20261230a",
+  "../src/hzb-shaders.js": "../src/hzb-shaders.js?v=20261230a",
+  "../src/hzb.js": "../src/hzb.js?v=20261230a",
+  "../src/ibl.js": "../src/ibl.js?v=20261230a",
+  "../src/ik.js": "../src/ik.js?v=20261230a",
+  "../src/index.js": "../src/index.js?v=20261230a",
+  "../src/input.js": "../src/input.js?v=20261230a",
+  "../src/material.js": "../src/material.js?v=20261230a",
+  "../src/math.js": "../src/math.js?v=20261230a",
+  "../src/meshlet-shaders.js": "../src/meshlet-shaders.js?v=20261230a",
+  "../src/meshlet.js": "../src/meshlet.js?v=20261230a",
+  "../src/mirror.js": "../src/mirror.js?v=20261230a",
+  "../src/navigation.js": "../src/navigation.js?v=20261230a",
+  "../src/node.js": "../src/node.js?v=20261230a",
+  "../src/occlusion.js": "../src/occlusion.js?v=20261230a",
+  "../src/particles.js": "../src/particles.js?v=20261230a",
+  "../src/pcss.js": "../src/pcss.js?v=20261230a",
+  "../src/physics-integration.js": "../src/physics-integration.js?v=20261230a",
+  "../src/physics-worker-client.js": "../src/physics-worker-client.js?v=20261230a",
+  "../src/physics-worker-entry.js": "../src/physics-worker-entry.js?v=20261230a",
+  "../src/physics.js": "../src/physics.js?v=20261230a",
+  "../src/postprocessing.js": "../src/postprocessing.js?v=20261230a",
+  "../src/presets.js": "../src/presets.js?v=20261230a",
+  "../src/profiler.js": "../src/profiler.js?v=20261230a",
+  "../src/quality.js": "../src/quality.js?v=20261230a",
+  "../src/rain.js": "../src/rain.js?v=20261230a",
+  "../src/raycast.js": "../src/raycast.js?v=20261230a",
+  "../src/reflection-probe.js": "../src/reflection-probe.js?v=20261230a",
+  "../src/render/backend-manager.js": "../src/render/backend-manager.js?v=20261230a",
+  "../src/render/backends/webgl2.js": "../src/render/backends/webgl2.js?v=20261230a",
+  "../src/render/backends/webgpu-shaders.js": "../src/render/backends/webgpu-shaders.js?v=20261230a",
+  "../src/render/backends/webgpu.js": "../src/render/backends/webgpu.js?v=20261230a",
+  "../src/render/capabilities.js": "../src/render/capabilities.js?v=20261230a",
+  "../src/render/compute.js": "../src/render/compute.js?v=20261230a",
+  "../src/render/index.js": "../src/render/index.js?v=20261230a",
+  "../src/render/interface.js": "../src/render/interface.js?v=20261230a",
+  "../src/render/resources.js": "../src/render/resources.js?v=20261230a",
+  "../src/renderer.js": "../src/renderer.js?v=20261230a",
+  "../src/resources.js": "../src/resources.js?v=20261230a",
+  "../src/rigid/constraints.js": "../src/rigid/constraints.js?v=20261230a",
+  "../src/rigid/index.js": "../src/rigid/index.js?v=20261230a",
+  "../src/rigid/inertia.js": "../src/rigid/inertia.js?v=20261230a",
+  "../src/rigid/manifold.js": "../src/rigid/manifold.js?v=20261230a",
+  "../src/rigid/world.js": "../src/rigid/world.js?v=20261230a",
+  "../src/save-load.js": "../src/save-load.js?v=20261230a",
+  "../src/scene-helpers.js": "../src/scene-helpers.js?v=20261230a",
+  "../src/scene-io.js": "../src/scene-io.js?v=20261230a",
+  "../src/shaders.js": "../src/shaders.js?v=20261230a",
+  "../src/skeleton.js": "../src/skeleton.js?v=20261230a",
+  "../src/sky-atmosphere.js": "../src/sky-atmosphere.js?v=20261230a",
+  "../src/soft-body-gpu.js": "../src/soft-body-gpu.js?v=20261230a",
+  "../src/soft-body.js": "../src/soft-body.js?v=20261230a",
+  "../src/ssr.js": "../src/ssr.js?v=20261230a",
+  "../src/taa.js": "../src/taa.js?v=20261230a",
+  "../src/volumetric.js": "../src/volumetric.js?v=20261230a",
+  "../src/sun.js": "../src/sun.js?v=20261230a",
+  "../src/texture.js": "../src/texture.js?v=20261230a",
+  "../src/timestep.js": "../src/timestep.js?v=20261230a",
+  "../src/transparent.js": "../src/transparent.js?v=20261230a",
+  "../src/util.js": "../src/util.js?v=20261230a",
+  "../src/voxel.js": "../src/voxel.js?v=20261230a",
+  "../src/water.js": "../src/water.js?v=20261230a",
+  "../src/world/chunk.js": "../src/world/chunk.js?v=20261230a",
+  "../src/world/culling.js": "../src/world/culling.js?v=20261230a",
+  "../src/world/entities.js": "../src/world/entities.js?v=20261230a",
+  "../src/world/index.js": "../src/world/index.js?v=20261230a",
+  "../src/world/loader.js": "../src/world/loader.js?v=20261230a",
+  "../src/world/lod.js": "../src/world/lod.js?v=20261230a",
+  "../src/world/memory.js": "../src/world/memory.js?v=20261230a",
+  "../src/world/monitor.js": "../src/world/monitor.js?v=20261230a",
+  "../src/world/noise.js": "../src/world/noise.js?v=20261230a",
+  "../src/world/origin.js": "../src/world/origin.js?v=20261230a",
+  "../src/world/physics.js": "../src/world/physics.js?v=20261230a",
+  "../src/world/pool.js": "../src/world/pool.js?v=20261230a",
+  "../src/world/props.js": "../src/world/props.js?v=20261230a",
+  "../src/world/stats.js": "../src/world/stats.js?v=20261230a",
+  "../src/world/streaming-world.js": "../src/world/streaming-world.js?v=20261230a",
+  "../src/world/terrain-job.js": "../src/world/terrain-job.js?v=20261230a",
+  "../src/world/terrain-worker-entry.js": "../src/world/terrain-worker-entry.js?v=20261230a",
+  "../src/world/terrain.js": "../src/world/terrain.js?v=20261230a",
+  "../src/world/worker-pool.js": "../src/world/worker-pool.js?v=20261230a"
+ }
+}
+</script>
+<script type="module">
+import * as ME from '../src/index.js?v=20261230a';
+
+const engine = new ME.Engine({ canvas: document.getElementById('view'), controls: true, defaultLights: false, background: '#a8c8e0', antialias: true, shadows: true });
+const scene = engine.scene;
+scene.environmentAuto = { intensity: 0.5 };
+const sky = new ME.SkySystem(scene, { topColor: [0.20, 0.42, 0.72], horizonColor: [0.88, 0.86, 0.80], size: 600 });
+scene.add(new ME.AmbientLight(0xdfeaf5, 0.35));
+const sun = new ME.DirectionalLight(0xffe3b3, 2.0, { direction: [0.35, -0.42, 0.55], castShadow: true,
+  shadow: { mapSize: 2048, extent: 34, bias: 0.0006, normalBias: 0.03 } });
+scene.add(sun);
+
+// 地面1枚（霧の濃さと影を見る主役）
+const ground = new ME.Mesh(ME.Geometry.box(140, 0.4, 100), new ME.Material({ color: '#8b8f7d', pbr: true, roughness: 0.95 }));
+ground.setPosition(0, -0.2, -18); ground.receiveShadow = true; scene.add(ground);
+
+// 遮蔽の箱だけ（光の筋が影で欠けるかを見る最小限）
+const boxMat = new ME.Material({ color: '#6d7684', pbr: true, roughness: 0.8 });
+for (const [x, h, z, w] of [[-11, 9, -16, 3.2], [-5.5, 6.5, -13, 2.4], [0, 10.5, -18, 3.6], [5.5, 7, -13.5, 2.4], [11, 8.5, -16, 3.2], [-7, 5, -6, 1.8], [7.5, 5.5, -6.5, 1.8]]) {
+  const m = new ME.Mesh(ME.Geometry.box(w, h, w), boxMat);
+  m.setPosition(x, h / 2, z); m.castShadow = true; m.receiveShadow = true; scene.add(m);
+}
+
+engine.postProcessing.setEffect('toneMapping', { enabled: true, mode: 'aces', exposure: 1.05 });
+const $ = id => document.getElementById(id);
+const apply = () => {
+  const h = +$('sunH').value;
+  // 太陽は奥（-z）側の低い位置から手前へ差す。光の筋を正面で見る配置
+  sun.direction = Float64Array.from([0.35, -h, 0.55]);
+  sky.setSunDirection(-0.35, h, -0.55);
+  engine.postProcessing.setEffect('volumetric', {
+    enabled: $('volOn').checked,
+    quality: $('quality').value,
+    fogDensity: +$('fogDensity').value,
+    fogHeight: +$('fogHeight').value,
+    fogColor: [0.82, 0.86, 0.90],
+    ambientIntensity: 0.32,
+    sunIntensity: 0.4,
+    anisotropy: +$('anisotropy').value,
+    cloudCoverage: +$('cloudCoverage').value,
+    cloudBase: 24, cloudThickness: 16, cloudDensity: 0.07,
+    waterLevel: $('underwater').checked ? 8 : -100,
+    underwaterDensity: +$('underwaterDensity').value,
+    underwaterColor: [0.05, 0.25, 0.30],
+    maxDistance: 260
+  });
+};
+apply();
+$('volOn').onchange = apply;
+$('underwater').onchange = apply;
+$('quality').onchange = apply;
+for (const [id, fmt] of [['fogDensity', v => v.toFixed(3)], ['fogHeight', v => String(v|0)],
+    ['sunH', v => v.toFixed(2)], ['anisotropy', v => v.toFixed(2)],
+    ['cloudCoverage', v => v.toFixed(2)], ['underwaterDensity', v => v.toFixed(3)]]) {
+  $(id).oninput = e => { $(id + 'V').textContent = fmt(+e.target.value); apply(); };
+}
+
+engine.camera.setPosition(0, 2.4, 15);
+engine.camera.lookAt(0, 2.2, -14);
+let statT = 0;
+engine.addUpdate((dt) => {
+  sky.update(engine.camera);
+  statT += dt;
+  if (statT > 0.5) { statT = 0; $('statsLine').textContent = '状態: ' + engine.getStats().volumetric; }
+});
+engine.start();
+</script></body></html>
