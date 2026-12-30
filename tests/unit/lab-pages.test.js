@@ -22,6 +22,25 @@ test('lab pages: 全ページにエラー表示があり、モジュール読み
   }
 });
 
+test('lab pages: スマホ対応（下シート・44px操作・タッチ視点・軽い既定）', () => {
+  for (const p of pages) {
+    const html = readFileSync(new URL(p, labDir), 'utf8');
+    assert.ok(html.includes('viewport-fit=cover'), p + ': viewport-fit');
+    assert.ok(html.includes('touch-action:none'), p + ': canvas touch-action');
+    assert.ok(html.includes('height:100dvh'), p + ': dvh canvas');
+    assert.ok(html.includes('max-height:46dvh'), p + ': panel is bottom sheet, not full screen');
+    assert.ok(html.includes('min-height:44px'), p + ': touch target size');
+    assert.ok(html.includes('panel-toggle') && html.includes('調整を開く'), p + ': panel toggle');
+    assert.ok(html.includes("quality: window.__labMobile ? 'medium' : 'high'"), p + ': mobile quality default');
+    assert.ok(html.includes('maxPixelRatio: window.__labMobile ? 1.5 : 2'), p + ': mobile pixel ratio cap');
+    assert.ok(html.includes('adaptiveQuality: window.__labMobile'), p + ': mobile adaptive quality');
+  }
+  const index = readFileSync(new URL('../../index.html', import.meta.url), 'utf8');
+  assert.ok(index.includes('@media (max-width:720px)'), 'index: mobile media query');
+  assert.ok(index.includes('grid-template-columns:1fr'), 'index: single column on phone');
+  assert.ok(index.includes('min-height:44px'), 'index: touch target links');
+});
+
 test('lab rain: 消し残しの未定義変数がない', () => {
   const html = readFileSync(new URL('rain.html', labDir), 'utf8');
   assert.ok(!html.includes('box(2.6,h'), 'leftover building fragment removed');

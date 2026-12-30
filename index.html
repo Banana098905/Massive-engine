@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="ja"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<html lang="ja"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <title>MASSIVE ENGINE 実験場</title>
 <style>
 :root{color-scheme:dark}*{box-sizing:border-box}
@@ -18,12 +18,22 @@ main{max-width:1080px;margin:auto;padding:18px 20px 40px;display:grid;grid-templ
 a.btn{color:#cfe6ff;text-decoration:none;border:1px solid #2b4a73;border-radius:8px;padding:5px 12px;font-size:13px;background:#152a47}
 a.btn:hover{background:#1c3a61}
 footer{max-width:1080px;margin:auto;padding:0 20px 36px;color:#7f9ab5;font-size:13px}
+
+/* スマホ対応 (2026-12-30) */
+@media (max-width:720px){
+ header{padding:20px 16px 4px}h1{font-size:24px}
+ .note{padding:0 12px}.note div{padding:12px}
+ main{grid-template-columns:1fr;padding:14px 12px 32px;gap:10px}
+ .card{padding:14px}.card p{font-size:14px}
+ a.btn{display:inline-flex;align-items:center;min-height:44px;padding:10px 14px;font-size:14px}
+ footer{padding:0 16px 28px}
+}
 </style></head><body>
 <header>
 <h1>MASSIVE ENGINE 実験場</h1>
 <p class="sub">今まで作ったものが、どんなものなのかを個別の枠で見る場所。ここで試して、良くなってから Studio へ入れる。</p>
 </header>
-<div class="note"><div>運用: 新しい表現はまずこの実験場で個別に良くする。Studio 本体（3D リポジトリ）には、ここで確認できてから入れる。直接 Studio に入れると壊れやすいため。</div></div>
+<div class="note"><div>スマホ対応: 各実験は指ドラッグで回転・2本指でズーム、調整パネルは「調整を開く」から。スマホでは品質medium・描画倍率上限1.5・自動品質調整が既定。運用: 新しい表現はまずこの実験場で個別に良くする。Studio 本体（3D リポジトリ）には、ここで確認できてから入れる。直接 Studio に入れると壊れやすいため。</div></div>
 <div class="note"><div>
 <strong>今回の改良（2026-12-28）</strong> — 水・ガラス・鏡・金属・雨を個別に良くしている枠:
 <div class="links">

@@ -1,11 +1,29 @@
-<!doctype html><html lang="ja"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<!doctype html><html lang="ja"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <title>反射プローブだけ — MASSIVE ENGINE 実験場</title><style>html,body{margin:0;height:100%;background:#0b1220;color:#e8f0f8;font:14px system-ui}canvas{width:100vw;height:100vh;display:block}
 .panel{position:fixed;top:12px;left:12px;background:rgba(14,21,34,.92);border:1px solid #1d2b3f;border-radius:10px;padding:12px;width:300px}
 .panel h1{font-size:15px;margin:0 0 8px}.row{display:flex;gap:8px;align-items:center;margin:6px 0}
 .row label{flex:1;color:#9fb6cc;font-size:12px}input[type=range]{flex:1.2;accent-color:#5aa6e8}
 .val{width:44px;text-align:right;font-family:ui-monospace,monospace;font-size:12px}
 select,button{background:#16233a;color:#cfe2f5;border:1px solid #2a405f;border-radius:7px;padding:5px 8px;font-size:12px;cursor:pointer}
-a{color:#8fc3ff;font-size:12px}.note{color:#7f9ab5;font-size:11px;margin:8px 0}</style></head><body>
+a{color:#8fc3ff;font-size:12px}.note{color:#7f9ab5;font-size:11px;margin:8px 0}
+/* スマホ対応 (2026-12-30): 画面を塞がない下シート＋指で触れる大きさ */
+canvas{touch-action:none;width:100%;height:100dvh}
+.panel{box-sizing:border-box;max-width:calc(100vw - 24px);max-height:calc(100dvh - 24px);overflow-y:auto;-webkit-overflow-scrolling:touch}
+.panel-toggle{display:none}
+@media (max-width:720px),(max-height:500px){
+ .panel{top:auto;left:8px;right:8px;bottom:calc(8px + env(safe-area-inset-bottom));width:auto;max-width:none;max-height:46dvh;padding:12px 14px;border-radius:14px}
+ .panel.collapsed{display:none}
+ .panel-toggle{display:block;position:fixed;top:calc(8px + env(safe-area-inset-top));right:8px;z-index:50;min-width:88px;min-height:44px;padding:10px 14px;border-radius:99px;border:1px solid #2b4a73;background:rgba(21,42,71,.94);color:#e8f0f8;font-size:14px}
+ .panel h1{font-size:16px;padding-right:4px}
+ .row{min-height:44px;margin:2px 0}
+ .row label{font-size:13px}
+ input[type=range]{height:36px;min-width:110px}
+ input[type=checkbox]{width:26px;height:26px;flex:none}
+ .btns button,button,select{min-height:44px;font-size:14px;padding:10px 12px}
+ .panel a{display:inline-flex;align-items:center;min-height:44px}
+ .legend{display:none}
+}
+</style></head><body>
 <canvas id="view"></canvas>
 <div class="panel"><h1>反射プローブだけ</h1>
 <div class="row"><label>プローブ有効</label><input id="on" type="checkbox" checked></div>
@@ -18,6 +36,19 @@ a{color:#8fc3ff;font-size:12px}.note{color:#7f9ab5;font-size:11px;margin:8px 0}<
 <div class="row"><button id="recap">今すぐ捕捉し直す</button><span class="val" id="stat" style="flex:1"></span></div>
 <p class="note">主役は金属球1個と、その場所の映り込みだけ。左の赤い壁・右の青い壁は、プローブが周囲を捕まえたかを見るための最小限。プローブを切ると全体の空だけが映る。球を横へ動かすと影響範囲の外で空の映り込みへ戻る。ドラッグで回転。</p>
 <a href="../index.html">実験場トップへ戻る</a></div>
+<script>
+// スマホ対応: 調整パネルは最初閉じて主役を見せ、ボタンで開閉。スマホ判定は品質既定にも使う
+(function(){
+  var mq=window.matchMedia('(max-width:720px),(max-height:500px)');
+  window.__labMobile = mq.matches || window.matchMedia('(pointer:coarse)').matches;
+  var panel=document.querySelector('.panel'); if(!panel) return;
+  var btn=document.createElement('button'); btn.type='button'; btn.className='panel-toggle';
+  function sync(){ btn.textContent=panel.classList.contains('collapsed')?'調整を開く':'調整を閉じる'; btn.setAttribute('aria-expanded',String(!panel.classList.contains('collapsed'))); }
+  if(mq.matches) panel.classList.add('collapsed');
+  btn.addEventListener('click',function(){ panel.classList.toggle('collapsed'); sync(); });
+  document.body.appendChild(btn); sync();
+})();
+</script>
 <script>
 // 実験場: エラーを画面に出す（真っ黒で原因不明、を防ぐ）
 (function(){
@@ -37,150 +68,150 @@ a{color:#8fc3ff;font-size:12px}.note{color:#7f9ab5;font-size:11px;margin:8px 0}<
 <script type="importmap">
 {
  "imports": {
-  "../src/advanced-rendering.js": "../src/advanced-rendering.js?v=20261230a",
-  "../src/animation.js": "../src/animation.js?v=20261230a",
-  "../src/assets.js": "../src/assets.js?v=20261230a",
-  "../src/audio.js": "../src/audio.js?v=20261230a",
-  "../src/camera-finish.js": "../src/camera-finish.js?v=20261230a",
-  "../src/character-controller.js": "../src/character-controller.js?v=20261230a",
-  "../src/cloud.js": "../src/cloud.js?v=20261230a",
-  "../src/collision/broadphase.js": "../src/collision/broadphase.js?v=20261230a",
-  "../src/collision/flags.js": "../src/collision/flags.js?v=20261230a",
-  "../src/collision/heightfield.js": "../src/collision/heightfield.js?v=20261230a",
-  "../src/collision/index.js": "../src/collision/index.js?v=20261230a",
-  "../src/collision/narrowphase.js": "../src/collision/narrowphase.js?v=20261230a",
-  "../src/collision/shapes.js": "../src/collision/shapes.js?v=20261230a",
-  "../src/collision/world.js": "../src/collision/world.js?v=20261230a",
-  "../src/color-space.js": "../src/color-space.js?v=20261230a",
-  "../src/controls.js": "../src/controls.js?v=20261230a",
-  "../src/core/config.js": "../src/core/config.js?v=20261230a",
-  "../src/core/index.js": "../src/core/index.js?v=20261230a",
-  "../src/core/logger.js": "../src/core/logger.js?v=20261230a",
-  "../src/core/module-manager.js": "../src/core/module-manager.js?v=20261230a",
-  "../src/core/version.js": "../src/core/version.js?v=20261230a",
-  "../src/debug.js": "../src/debug.js?v=20261230a",
-  "../src/engine.js": "../src/engine.js?v=20261230a",
-  "../src/environment.js": "../src/environment.js?v=20261230a",
-  "../src/fluid-gpu.js": "../src/fluid-gpu.js?v=20261230a",
-  "../src/fluid.js": "../src/fluid.js?v=20261230a",
-  "../src/fog-volume.js": "../src/fog-volume.js?v=20261230a",
-  "../src/formats/gltf.js": "../src/formats/gltf.js?v=20261230a",
-  "../src/formats/hdr.js": "../src/formats/hdr.js?v=20261230a",
-  "../src/formats/index.js": "../src/formats/index.js?v=20261230a",
-  "../src/formats/ply.js": "../src/formats/ply.js?v=20261230a",
-  "../src/formats/stl.js": "../src/formats/stl.js?v=20261230a",
-  "../src/game/ecs.js": "../src/game/ecs.js?v=20261230a",
-  "../src/game/game.js": "../src/game/game.js?v=20261230a",
-  "../src/game/index.js": "../src/game/index.js?v=20261230a",
-  "../src/game/input.js": "../src/game/input.js?v=20261230a",
-  "../src/game/loop.js": "../src/game/loop.js?v=20261230a",
-  "../src/game/objects.js": "../src/game/objects.js?v=20261230a",
-  "../src/game/scene.js": "../src/game/scene.js?v=20261230a",
-  "../src/generated/terrain-worker-source.js": "../src/generated/terrain-worker-source.js?v=20261230a",
-  "../src/generated/worker-source.js": "../src/generated/worker-source.js?v=20261230a",
-  "../src/geometry.js": "../src/geometry.js?v=20261230a",
-  "../src/glass.js": "../src/glass.js?v=20261230a",
-  "../src/gpu-broadphase-shaders.js": "../src/gpu-broadphase-shaders.js?v=20261230a",
-  "../src/gpu-collision.js": "../src/gpu-collision.js?v=20261230a",
-  "../src/gpu-contact-shaders.js": "../src/gpu-contact-shaders.js?v=20261230a",
-  "../src/gpu-culling-shaders.js": "../src/gpu-culling-shaders.js?v=20261230a",
-  "../src/gpu-culling.js": "../src/gpu-culling.js?v=20261230a",
-  "../src/gpu-driven-shaders.js": "../src/gpu-driven-shaders.js?v=20261230a",
-  "../src/gpu-driven.js": "../src/gpu-driven.js?v=20261230a",
-  "../src/gpu-particle-presets.js": "../src/gpu-particle-presets.js?v=20261230a",
-  "../src/gpu-particle-shaders.js": "../src/gpu-particle-shaders.js?v=20261230a",
-  "../src/gpu-particles.js": "../src/gpu-particles.js?v=20261230a",
-  "../src/gpu-physics-shaders.js": "../src/gpu-physics-shaders.js?v=20261230a",
-  "../src/gpu-physics.js": "../src/gpu-physics.js?v=20261230a",
-  "../src/gpu-skinning-shaders.js": "../src/gpu-skinning-shaders.js?v=20261230a",
-  "../src/gpu-skinning.js": "../src/gpu-skinning.js?v=20261230a",
-  "../src/handles.js": "../src/handles.js?v=20261230a",
-  "../src/hzb-shaders.js": "../src/hzb-shaders.js?v=20261230a",
-  "../src/hzb.js": "../src/hzb.js?v=20261230a",
-  "../src/ibl.js": "../src/ibl.js?v=20261230a",
-  "../src/ik.js": "../src/ik.js?v=20261230a",
-  "../src/index.js": "../src/index.js?v=20261230a",
-  "../src/input.js": "../src/input.js?v=20261230a",
-  "../src/material.js": "../src/material.js?v=20261230a",
-  "../src/math.js": "../src/math.js?v=20261230a",
-  "../src/meshlet-shaders.js": "../src/meshlet-shaders.js?v=20261230a",
-  "../src/meshlet.js": "../src/meshlet.js?v=20261230a",
-  "../src/mirror.js": "../src/mirror.js?v=20261230a",
-  "../src/navigation.js": "../src/navigation.js?v=20261230a",
-  "../src/node.js": "../src/node.js?v=20261230a",
-  "../src/occlusion.js": "../src/occlusion.js?v=20261230a",
-  "../src/particles.js": "../src/particles.js?v=20261230a",
-  "../src/pcss.js": "../src/pcss.js?v=20261230a",
-  "../src/physics-integration.js": "../src/physics-integration.js?v=20261230a",
-  "../src/physics-worker-client.js": "../src/physics-worker-client.js?v=20261230a",
-  "../src/physics-worker-entry.js": "../src/physics-worker-entry.js?v=20261230a",
-  "../src/physics.js": "../src/physics.js?v=20261230a",
-  "../src/postprocessing.js": "../src/postprocessing.js?v=20261230a",
-  "../src/presets.js": "../src/presets.js?v=20261230a",
-  "../src/profiler.js": "../src/profiler.js?v=20261230a",
-  "../src/quality.js": "../src/quality.js?v=20261230a",
-  "../src/rain.js": "../src/rain.js?v=20261230a",
-  "../src/raycast.js": "../src/raycast.js?v=20261230a",
-  "../src/reflection-probe.js": "../src/reflection-probe.js?v=20261230a",
-  "../src/render/backend-manager.js": "../src/render/backend-manager.js?v=20261230a",
-  "../src/render/backends/webgl2.js": "../src/render/backends/webgl2.js?v=20261230a",
-  "../src/render/backends/webgpu-shaders.js": "../src/render/backends/webgpu-shaders.js?v=20261230a",
-  "../src/render/backends/webgpu.js": "../src/render/backends/webgpu.js?v=20261230a",
-  "../src/render/capabilities.js": "../src/render/capabilities.js?v=20261230a",
-  "../src/render/compute.js": "../src/render/compute.js?v=20261230a",
-  "../src/render/index.js": "../src/render/index.js?v=20261230a",
-  "../src/render/interface.js": "../src/render/interface.js?v=20261230a",
-  "../src/render/resources.js": "../src/render/resources.js?v=20261230a",
-  "../src/renderer.js": "../src/renderer.js?v=20261230a",
-  "../src/resources.js": "../src/resources.js?v=20261230a",
-  "../src/rigid/constraints.js": "../src/rigid/constraints.js?v=20261230a",
-  "../src/rigid/index.js": "../src/rigid/index.js?v=20261230a",
-  "../src/rigid/inertia.js": "../src/rigid/inertia.js?v=20261230a",
-  "../src/rigid/manifold.js": "../src/rigid/manifold.js?v=20261230a",
-  "../src/rigid/world.js": "../src/rigid/world.js?v=20261230a",
-  "../src/save-load.js": "../src/save-load.js?v=20261230a",
-  "../src/scene-helpers.js": "../src/scene-helpers.js?v=20261230a",
-  "../src/scene-io.js": "../src/scene-io.js?v=20261230a",
-  "../src/shaders.js": "../src/shaders.js?v=20261230a",
-  "../src/skeleton.js": "../src/skeleton.js?v=20261230a",
-  "../src/sky-atmosphere.js": "../src/sky-atmosphere.js?v=20261230a",
-  "../src/soft-body-gpu.js": "../src/soft-body-gpu.js?v=20261230a",
-  "../src/soft-body.js": "../src/soft-body.js?v=20261230a",
-  "../src/ssr.js": "../src/ssr.js?v=20261230a",
-  "../src/taa.js": "../src/taa.js?v=20261230a",
-  "../src/volumetric.js": "../src/volumetric.js?v=20261230a",
-  "../src/sun.js": "../src/sun.js?v=20261230a",
-  "../src/texture.js": "../src/texture.js?v=20261230a",
-  "../src/timestep.js": "../src/timestep.js?v=20261230a",
-  "../src/transparent.js": "../src/transparent.js?v=20261230a",
-  "../src/util.js": "../src/util.js?v=20261230a",
-  "../src/voxel.js": "../src/voxel.js?v=20261230a",
-  "../src/water.js": "../src/water.js?v=20261230a",
-  "../src/world/chunk.js": "../src/world/chunk.js?v=20261230a",
-  "../src/world/culling.js": "../src/world/culling.js?v=20261230a",
-  "../src/world/entities.js": "../src/world/entities.js?v=20261230a",
-  "../src/world/index.js": "../src/world/index.js?v=20261230a",
-  "../src/world/loader.js": "../src/world/loader.js?v=20261230a",
-  "../src/world/lod.js": "../src/world/lod.js?v=20261230a",
-  "../src/world/memory.js": "../src/world/memory.js?v=20261230a",
-  "../src/world/monitor.js": "../src/world/monitor.js?v=20261230a",
-  "../src/world/noise.js": "../src/world/noise.js?v=20261230a",
-  "../src/world/origin.js": "../src/world/origin.js?v=20261230a",
-  "../src/world/physics.js": "../src/world/physics.js?v=20261230a",
-  "../src/world/pool.js": "../src/world/pool.js?v=20261230a",
-  "../src/world/props.js": "../src/world/props.js?v=20261230a",
-  "../src/world/stats.js": "../src/world/stats.js?v=20261230a",
-  "../src/world/streaming-world.js": "../src/world/streaming-world.js?v=20261230a",
-  "../src/world/terrain-job.js": "../src/world/terrain-job.js?v=20261230a",
-  "../src/world/terrain-worker-entry.js": "../src/world/terrain-worker-entry.js?v=20261230a",
-  "../src/world/terrain.js": "../src/world/terrain.js?v=20261230a",
-  "../src/world/worker-pool.js": "../src/world/worker-pool.js?v=20261230a"
+  "../src/advanced-rendering.js": "../src/advanced-rendering.js?v=20261230b",
+  "../src/animation.js": "../src/animation.js?v=20261230b",
+  "../src/assets.js": "../src/assets.js?v=20261230b",
+  "../src/audio.js": "../src/audio.js?v=20261230b",
+  "../src/camera-finish.js": "../src/camera-finish.js?v=20261230b",
+  "../src/character-controller.js": "../src/character-controller.js?v=20261230b",
+  "../src/cloud.js": "../src/cloud.js?v=20261230b",
+  "../src/collision/broadphase.js": "../src/collision/broadphase.js?v=20261230b",
+  "../src/collision/flags.js": "../src/collision/flags.js?v=20261230b",
+  "../src/collision/heightfield.js": "../src/collision/heightfield.js?v=20261230b",
+  "../src/collision/index.js": "../src/collision/index.js?v=20261230b",
+  "../src/collision/narrowphase.js": "../src/collision/narrowphase.js?v=20261230b",
+  "../src/collision/shapes.js": "../src/collision/shapes.js?v=20261230b",
+  "../src/collision/world.js": "../src/collision/world.js?v=20261230b",
+  "../src/color-space.js": "../src/color-space.js?v=20261230b",
+  "../src/controls.js": "../src/controls.js?v=20261230b",
+  "../src/core/config.js": "../src/core/config.js?v=20261230b",
+  "../src/core/index.js": "../src/core/index.js?v=20261230b",
+  "../src/core/logger.js": "../src/core/logger.js?v=20261230b",
+  "../src/core/module-manager.js": "../src/core/module-manager.js?v=20261230b",
+  "../src/core/version.js": "../src/core/version.js?v=20261230b",
+  "../src/debug.js": "../src/debug.js?v=20261230b",
+  "../src/engine.js": "../src/engine.js?v=20261230b",
+  "../src/environment.js": "../src/environment.js?v=20261230b",
+  "../src/fluid-gpu.js": "../src/fluid-gpu.js?v=20261230b",
+  "../src/fluid.js": "../src/fluid.js?v=20261230b",
+  "../src/fog-volume.js": "../src/fog-volume.js?v=20261230b",
+  "../src/formats/gltf.js": "../src/formats/gltf.js?v=20261230b",
+  "../src/formats/hdr.js": "../src/formats/hdr.js?v=20261230b",
+  "../src/formats/index.js": "../src/formats/index.js?v=20261230b",
+  "../src/formats/ply.js": "../src/formats/ply.js?v=20261230b",
+  "../src/formats/stl.js": "../src/formats/stl.js?v=20261230b",
+  "../src/game/ecs.js": "../src/game/ecs.js?v=20261230b",
+  "../src/game/game.js": "../src/game/game.js?v=20261230b",
+  "../src/game/index.js": "../src/game/index.js?v=20261230b",
+  "../src/game/input.js": "../src/game/input.js?v=20261230b",
+  "../src/game/loop.js": "../src/game/loop.js?v=20261230b",
+  "../src/game/objects.js": "../src/game/objects.js?v=20261230b",
+  "../src/game/scene.js": "../src/game/scene.js?v=20261230b",
+  "../src/generated/terrain-worker-source.js": "../src/generated/terrain-worker-source.js?v=20261230b",
+  "../src/generated/worker-source.js": "../src/generated/worker-source.js?v=20261230b",
+  "../src/geometry.js": "../src/geometry.js?v=20261230b",
+  "../src/glass.js": "../src/glass.js?v=20261230b",
+  "../src/gpu-broadphase-shaders.js": "../src/gpu-broadphase-shaders.js?v=20261230b",
+  "../src/gpu-collision.js": "../src/gpu-collision.js?v=20261230b",
+  "../src/gpu-contact-shaders.js": "../src/gpu-contact-shaders.js?v=20261230b",
+  "../src/gpu-culling-shaders.js": "../src/gpu-culling-shaders.js?v=20261230b",
+  "../src/gpu-culling.js": "../src/gpu-culling.js?v=20261230b",
+  "../src/gpu-driven-shaders.js": "../src/gpu-driven-shaders.js?v=20261230b",
+  "../src/gpu-driven.js": "../src/gpu-driven.js?v=20261230b",
+  "../src/gpu-particle-presets.js": "../src/gpu-particle-presets.js?v=20261230b",
+  "../src/gpu-particle-shaders.js": "../src/gpu-particle-shaders.js?v=20261230b",
+  "../src/gpu-particles.js": "../src/gpu-particles.js?v=20261230b",
+  "../src/gpu-physics-shaders.js": "../src/gpu-physics-shaders.js?v=20261230b",
+  "../src/gpu-physics.js": "../src/gpu-physics.js?v=20261230b",
+  "../src/gpu-skinning-shaders.js": "../src/gpu-skinning-shaders.js?v=20261230b",
+  "../src/gpu-skinning.js": "../src/gpu-skinning.js?v=20261230b",
+  "../src/handles.js": "../src/handles.js?v=20261230b",
+  "../src/hzb-shaders.js": "../src/hzb-shaders.js?v=20261230b",
+  "../src/hzb.js": "../src/hzb.js?v=20261230b",
+  "../src/ibl.js": "../src/ibl.js?v=20261230b",
+  "../src/ik.js": "../src/ik.js?v=20261230b",
+  "../src/index.js": "../src/index.js?v=20261230b",
+  "../src/input.js": "../src/input.js?v=20261230b",
+  "../src/material.js": "../src/material.js?v=20261230b",
+  "../src/math.js": "../src/math.js?v=20261230b",
+  "../src/meshlet-shaders.js": "../src/meshlet-shaders.js?v=20261230b",
+  "../src/meshlet.js": "../src/meshlet.js?v=20261230b",
+  "../src/mirror.js": "../src/mirror.js?v=20261230b",
+  "../src/navigation.js": "../src/navigation.js?v=20261230b",
+  "../src/node.js": "../src/node.js?v=20261230b",
+  "../src/occlusion.js": "../src/occlusion.js?v=20261230b",
+  "../src/particles.js": "../src/particles.js?v=20261230b",
+  "../src/pcss.js": "../src/pcss.js?v=20261230b",
+  "../src/physics-integration.js": "../src/physics-integration.js?v=20261230b",
+  "../src/physics-worker-client.js": "../src/physics-worker-client.js?v=20261230b",
+  "../src/physics-worker-entry.js": "../src/physics-worker-entry.js?v=20261230b",
+  "../src/physics.js": "../src/physics.js?v=20261230b",
+  "../src/postprocessing.js": "../src/postprocessing.js?v=20261230b",
+  "../src/presets.js": "../src/presets.js?v=20261230b",
+  "../src/profiler.js": "../src/profiler.js?v=20261230b",
+  "../src/quality.js": "../src/quality.js?v=20261230b",
+  "../src/rain.js": "../src/rain.js?v=20261230b",
+  "../src/raycast.js": "../src/raycast.js?v=20261230b",
+  "../src/reflection-probe.js": "../src/reflection-probe.js?v=20261230b",
+  "../src/render/backend-manager.js": "../src/render/backend-manager.js?v=20261230b",
+  "../src/render/backends/webgl2.js": "../src/render/backends/webgl2.js?v=20261230b",
+  "../src/render/backends/webgpu-shaders.js": "../src/render/backends/webgpu-shaders.js?v=20261230b",
+  "../src/render/backends/webgpu.js": "../src/render/backends/webgpu.js?v=20261230b",
+  "../src/render/capabilities.js": "../src/render/capabilities.js?v=20261230b",
+  "../src/render/compute.js": "../src/render/compute.js?v=20261230b",
+  "../src/render/index.js": "../src/render/index.js?v=20261230b",
+  "../src/render/interface.js": "../src/render/interface.js?v=20261230b",
+  "../src/render/resources.js": "../src/render/resources.js?v=20261230b",
+  "../src/renderer.js": "../src/renderer.js?v=20261230b",
+  "../src/resources.js": "../src/resources.js?v=20261230b",
+  "../src/rigid/constraints.js": "../src/rigid/constraints.js?v=20261230b",
+  "../src/rigid/index.js": "../src/rigid/index.js?v=20261230b",
+  "../src/rigid/inertia.js": "../src/rigid/inertia.js?v=20261230b",
+  "../src/rigid/manifold.js": "../src/rigid/manifold.js?v=20261230b",
+  "../src/rigid/world.js": "../src/rigid/world.js?v=20261230b",
+  "../src/save-load.js": "../src/save-load.js?v=20261230b",
+  "../src/scene-helpers.js": "../src/scene-helpers.js?v=20261230b",
+  "../src/scene-io.js": "../src/scene-io.js?v=20261230b",
+  "../src/shaders.js": "../src/shaders.js?v=20261230b",
+  "../src/skeleton.js": "../src/skeleton.js?v=20261230b",
+  "../src/sky-atmosphere.js": "../src/sky-atmosphere.js?v=20261230b",
+  "../src/soft-body-gpu.js": "../src/soft-body-gpu.js?v=20261230b",
+  "../src/soft-body.js": "../src/soft-body.js?v=20261230b",
+  "../src/ssr.js": "../src/ssr.js?v=20261230b",
+  "../src/taa.js": "../src/taa.js?v=20261230b",
+  "../src/volumetric.js": "../src/volumetric.js?v=20261230b",
+  "../src/sun.js": "../src/sun.js?v=20261230b",
+  "../src/texture.js": "../src/texture.js?v=20261230b",
+  "../src/timestep.js": "../src/timestep.js?v=20261230b",
+  "../src/transparent.js": "../src/transparent.js?v=20261230b",
+  "../src/util.js": "../src/util.js?v=20261230b",
+  "../src/voxel.js": "../src/voxel.js?v=20261230b",
+  "../src/water.js": "../src/water.js?v=20261230b",
+  "../src/world/chunk.js": "../src/world/chunk.js?v=20261230b",
+  "../src/world/culling.js": "../src/world/culling.js?v=20261230b",
+  "../src/world/entities.js": "../src/world/entities.js?v=20261230b",
+  "../src/world/index.js": "../src/world/index.js?v=20261230b",
+  "../src/world/loader.js": "../src/world/loader.js?v=20261230b",
+  "../src/world/lod.js": "../src/world/lod.js?v=20261230b",
+  "../src/world/memory.js": "../src/world/memory.js?v=20261230b",
+  "../src/world/monitor.js": "../src/world/monitor.js?v=20261230b",
+  "../src/world/noise.js": "../src/world/noise.js?v=20261230b",
+  "../src/world/origin.js": "../src/world/origin.js?v=20261230b",
+  "../src/world/physics.js": "../src/world/physics.js?v=20261230b",
+  "../src/world/pool.js": "../src/world/pool.js?v=20261230b",
+  "../src/world/props.js": "../src/world/props.js?v=20261230b",
+  "../src/world/stats.js": "../src/world/stats.js?v=20261230b",
+  "../src/world/streaming-world.js": "../src/world/streaming-world.js?v=20261230b",
+  "../src/world/terrain-job.js": "../src/world/terrain-job.js?v=20261230b",
+  "../src/world/terrain-worker-entry.js": "../src/world/terrain-worker-entry.js?v=20261230b",
+  "../src/world/terrain.js": "../src/world/terrain.js?v=20261230b",
+  "../src/world/worker-pool.js": "../src/world/worker-pool.js?v=20261230b"
  }
 }
 </script>
 <script type="module">
-import * as ME from '../src/index.js?v=20261230a';
-const engine = new ME.Engine({ canvas: document.getElementById('view'), controls: true, defaultLights: false, background: '#9fc3e0', antialias: true, shadows: true });
+import * as ME from '../src/index.js?v=20261230b';
+const engine = new ME.Engine({ canvas: document.getElementById('view'), controls: true, quality: window.__labMobile ? 'medium' : 'high', maxPixelRatio: window.__labMobile ? 1.5 : 2, adaptiveQuality: window.__labMobile ? { targetFps: 30, minScale: 0.5 } : false, defaultLights: false, background: '#9fc3e0', antialias: true, shadows: true });
 const scene = engine.scene;
 scene.environmentAuto = { intensity: 1.0 };
 scene.add(new ME.AmbientLight(0xdfeaf5, 0.35));

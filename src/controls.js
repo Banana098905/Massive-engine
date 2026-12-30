@@ -27,6 +27,8 @@ export class OrbitControls {
   frame(center, radius) { this.target.set(center); this.distance = clamp(radius * 2.4, this.minDistance, this.maxDistance); this.update(); }
   attach(canvas) {
     this.detach(); this._canvas = canvas; const h = this._h;
+    // スマホ: ブラウザのスクロール/ピンチズームに奪われず、1本指回転・2本指ピンチを効かせる
+    if (canvas.style) canvas.style.touchAction = 'none';
     h.down = e => {
       if (!this.enabled) return; this._ptr.set(e.pointerId, { x: e.clientX, y: e.clientY, button: e.button, shift: e.shiftKey });
       try { canvas.setPointerCapture(e.pointerId); } catch (_) { }
