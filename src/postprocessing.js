@@ -7,6 +7,7 @@ import {
 import { DEFAULT_SSR_SETTINGS } from './ssr.js';
 import { DEFAULT_TAA_SETTINGS } from './taa.js';
 import { DEFAULT_VOLUMETRIC_SETTINGS, VOLUMETRIC_QUALITIES } from './volumetric.js';
+import { DEFAULT_AO_SETTINGS, AO_MODES } from './gi.js';
 const EFFECT_DEFAULTS = {
   posterize: { enabled: false, levels: 6 },
   dithering: { enabled: false, strength: 0.12 },
@@ -16,8 +17,9 @@ const EFFECT_DEFAULTS = {
   toneMapping: { enabled: false, mode: 'aces', exposure: 1 },
   // P3: 明部抽出 + ぼかし + 合成。段階5: softKnee（抽出の膝）/ radius（ぼかし半径倍率）
   bloom: { enabled: false, threshold: 0.8, intensity: 0.6, iterations: 3, ...DEFAULT_BLOOM_FINISH_SETTINGS },
-  // 画面空間 AO（深度テクスチャから算出する近似。最終色に掛ける）
-  ao: { enabled: false, strength: 1, radius: 0.6 },
+  // R9: 画面空間 AO。mode:'indirect'（既定）は間接光だけを暗くし直接光は暗くしない。
+  // mode:'final' は従来どおり最終色全体に掛ける。
+  ao: { ...DEFAULT_AO_SETTINGS },
   // 段階5: カメラの仕上げ（既定はすべて OFF。設定の詳細は camera-finish.js）
   antialias: { ...DEFAULT_ANTIALIAS_SETTINGS },
   depthOfField: { ...DEFAULT_DEPTH_OF_FIELD_SETTINGS },
@@ -76,7 +78,8 @@ export class PostProcessPipeline {
       next.softKnee = clamp(finite(next.softKnee === undefined ? DEFAULT_BLOOM_FINISH_SETTINGS.softKnee : next.softKnee, 'softKnee'), 0, 1);
       next.radius = clamp(finite(next.radius === undefined ? DEFAULT_BLOOM_FINISH_SETTINGS.radius : next.radius, 'radius'), 0.25, 4);
     }
-    if (name === 'ao') { next.strength = clamp(finite(next.strength, 'strength'), 0, 3); next.radius = clamp(finite(next.radius, 'radius'), 0.05, 5); }
+    if (name === 'ao') { next.strength = clamp(finite(next.strength, 'strength'), 0, 3); next.radius = clamp(finite(next.radius, 'radius'), 0.05, 5);
+      if (!AO_MODES.includes(next.mode)) throw new RangeError('ao.mode must be one of ' + AO_MODES.join(', ')); }
     if (name === 'antialias') {
       if (!ANTIALIAS_MODES.includes(next.mode)) throw new RangeError('antialias.mode must be one of ' + ANTIALIAS_MODES.join(', '));
       next.samples = Math.max(2, Math.min(8, Math.round(finite(next.samples, 'samples'))));

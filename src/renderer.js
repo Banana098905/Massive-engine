@@ -13,6 +13,7 @@ import { normalizeSsrSettings } from './ssr.js';
 import { resolvePcssSettings } from './pcss.js';
 import { normalizeTaaSettings, taaJitter, jitteredViewProjection } from './taa.js';
 import { normalizeVolumetricSettings } from './volumetric.js';
+import { normalizeAoSettings } from './gi.js';
 
 const WRAP = g => ({ repeat: g.REPEAT, clamp: g.CLAMP_TO_EDGE, mirror: g.MIRRORED_REPEAT });
 const _f32 = new Float32Array(16), _n9 = new Float32Array(9);
@@ -69,6 +70,8 @@ export class WebGL2Renderer extends RendererBackend {
     this._taaProgram = null; this._taaKey = '';
     // R8: ボリュメトリクス（既定OFF。低解像度レイマーチ、MRT 2出力）
     this.stats.volumetric = 'off'; this._volTarget = null; this._volProgram = null;
+    // R9: GI（プローブ格子の間接光 + SSAO間接光化。既定OFF互換）
+    this.stats.giProbes = 0; this._aoIndirectTex = null; this._aoIndirectSize = [1, 1]; this._aoDepthTarget = null;
     this._volShadow = null; this._volTime = 0; this._volDummyArray = null;
     this._prevViewProjection = null; this._invViewProjection = mat4.create();
     // 解析環境（scene.environmentAuto）のキャッシュ。本格 IBL があれば使わない
@@ -707,8 +710,11 @@ void main(){
     if (this._taaOn) this.stats.antialias = 'taa' + (fxaaOn ? '+fxaa' : '') + (aa.enabled && aa.mode !== 'fxaa' ? ' (msaa disabled)' : '');
     this.stats.dof = !dof.enabled ? 'off' : perspective ? 'on' : 'unsupported (perspective camera only)';
     this.stats.motionBlur = !motion.enabled ? 'off' : !perspective ? 'unsupported (perspective camera only)' : this._prevViewProjection ? 'on (camera only)' : 'warming up (first frame)';
-    this.stats.ao = 'off';
-    if (ao.enabled && this._camera) { if (this._camera.fov) { aoTex = this._renderAO(t.depth, w, h, ao, this._camera); this.stats.ao = 'on'; } else this.stats.ao = 'unsupported (perspective camera only)'; }
+    // R9: mode:'indirect' は主パスで間接光へ適用済み。ここでは最終色に掛けない。
+    const aoNorm = normalizeAoSettings(ao);
+    if (!aoNorm.enabled) this.stats.ao = 'off';
+    else if (aoNorm.mode === 'indirect') { if (!String(this.stats.ao).startsWith('on')) this.stats.ao = this._aoIndirectTex ? 'on (indirect)' : 'unsupported (perspective camera only)'; }
+    else if (this._camera) { if (this._camera.fov) { aoTex = this._renderAO(t.depth, w, h, aoNorm, this._camera); this.stats.ao = 'on (final)'; } else this.stats.ao = 'unsupported (perspective camera only)'; }
     // R5: SSR（Gバッファが無いフレームでは実行しない。偽装しない）
     const ssr = normalizeSsrSettings(effect('ssr'));
     let ssrTex = null;
@@ -1213,7 +1219,9 @@ void main(){
   _flagsFor(mesh, geo, mat, instanced, shadowRecv) {
     const normalMap = !!(mat.normalMap && !mat.unlit);
     // R2: このオブジェクト位置で効く反射プローブ（最大2つ）。捕捉中は無効（再帰防止）。
-    const probeTarget = !mat.unlit && geo.mode !== 'lines' && (mat.pbr || (mat.surface && mat.surface.type === 'glass'));
+    // R9: プローブ間接光は PBR だけでなく非PBR拡散にも効く（色移り）。
+    // 水・鏡は専用反射のため対象外、ガラスは従来どおり対象。
+    const probeTarget = !mat.unlit && geo.mode !== 'lines' && (!mat.surface || mat.surface.type === 'glass');
     this._curProbes = (!this._capturingProbe && probeTarget && this._probes.length)
       ? selectReflectionProbes(this._probes, [mesh._world[12], mesh._world[13], mesh._world[14]])
       : [];
@@ -1221,6 +1229,7 @@ void main(){
     const lut = (this._env && this._env.brdfLut) || (hasProbe && this._curProbes[0].probe.environment.brdfLut);
     return { INSTANCED: instanced, MAP: !!(mat.map), VCOLOR: !!(mat.vertexColors && geo.colors), UNLIT: mat.unlit || geo.mode === 'lines', ALPHATEST: mat.alphaTest > 0, SHADOW_RECV: !!(shadowRecv && mesh.receiveShadow && !mat.unlit), CSM: !!(shadowRecv && mesh.receiveShadow && !mat.unlit && this._csmN > 1), MORPH: !!(geo.morph && mesh.morphRange), FADE: mesh.fade !== undefined && mesh.fade !== null && !mat.transparent, FOG: !!(this._fog && !mesh.skipFog), PBR: !!(mat.pbr && !mat.unlit), NORMALMAP: normalMap, TANGENT: !!(normalMap && geo.tangents), IBL: !!((this._env || hasProbe) && mat.pbr && !mat.unlit && geo.mode !== 'lines'), BRDFLUT: !!(lut && mat.pbr && !mat.unlit), PROBE: hasProbe, PBRMAPS: !!(mat.pbr && !mat.unlit && (mat.roughnessMap || mat.metallicMap || mat.aoMap || mat.emissiveMap)), SURFACE: !!(mat.surface && !mat.unlit), GERSTNER: !!(mat.surface && mat.surface.type === 'water' && !mat.unlit && (mat.surface.settings.gerstnerStrength ?? 1) > 0 && (mat.surface.settings.waveAmplitude ?? 0.08) > 0), SPOT: !!(this._nSpot && !mat.unlit && geo.mode !== 'lines'), LSHADOW: !!(this._localOn && mesh.receiveShadow && !mat.unlit && geo.mode !== 'lines'), SUNDISC: !!(mat.sunDisc && mat.sunDisc.enabled),
       SSR_GBUFFER: !!this._ssrActive,
+      AO_INDIRECT: !!(this._aoIndirectTex && !mat.unlit && !mat.transparent && geo.mode !== 'lines' && !mat.surface),
       PCSS: !!(shadowRecv && mesh.receiveShadow && !mat.unlit && this._pcssOn),
       LINEAR: !!this._linear,
       MAP_SRGB: !!(this._linear && mat.map && mat.map.colorSpace !== 'linear'),
@@ -1336,6 +1345,9 @@ void main(){
     if (p.flags.SURFACE && mat.surface) this._setSurface(p, mat);
     // R5: 水・ガラス・鏡は専用反射を持つため SSR マスク0。unlit も受けない。
     if (p.flags.SSR_GBUFFER) gl.uniform2f(L('u_ssrParams'), (mat.surface || mat.unlit) ? 0 : (mat.ssr ?? 0), mat.roughness ?? 0.5);
+    // R9: SSAO間接光マップは unit5。アップロードも unit5 を使うため、
+    // 材質設定の最後に張り直す（次のメッシュでも毎回張り直される）。
+    if (p.flags.AO_INDIRECT) { gl.uniform1i(L('u_ssaoMap'), 5); gl.uniform2f(L('u_ssaoSize'), this._aoIndirectSize[0], this._aoIndirectSize[1]); gl.activeTexture(gl.TEXTURE5); gl.bindTexture(gl.TEXTURE_2D, this._aoIndirectTex); }
   }
   /* R2: 反射プローブの uniform。ユニット14/15、最大2プローブ。 */
   _setProbes(p) {
@@ -1355,6 +1367,32 @@ void main(){
     gl.uniform3fv(L('u_probeHalf[0]'), half);
     gl.uniform4fv(L('u_probeParam[0]'), param);
     gl.uniform3fv(L('u_probeSh[0]'), sh);
+  }
+  /**
+   * R9: SSAO間接光化のための深度プリパス + AO計算。
+   * 不透明物だけを深度描画し（透明物・線は対象外。PARTIAL）、
+   * 既存の _renderAO（半解像度+深度考慮ぼかし）で AO マップを作る。
+   * 返り値は AO テクスチャ（主シェーダが間接光だけに掛ける）。
+   */
+  _renderAoIndirect(opaque, base, camera, ao, w, h) {
+    const gl = this.gl;
+    const target = this._ensureSurfaceTarget('_aoDepthTarget', w, h, { depthTexture: true });
+    if (!target || !target.depthTex) return null;
+    this._postVao = this._postVao || gl.createVertexArray();
+    gl.bindFramebuffer(gl.FRAMEBUFFER, target.fbo); gl.viewport(0, 0, w, h); this._pass++;
+    gl.colorMask(false, false, false, false);
+    gl.depthMask(true); this._st.depthWrite = true;
+    gl.enable(gl.DEPTH_TEST); this._st.depthTest = true;
+    gl.disable(gl.BLEND); this._st.blend = false;
+    gl.clear(gl.DEPTH_BUFFER_BIT);
+    const sphere = [base.cam[0], base.cam[1], base.cam[2], 1e9];
+    for (const o of opaque) {
+      if (o.geometry.mode !== 'triangles') continue;
+      this._renderState(o.material, false);
+      o.type === 'Mesh' ? this._drawMesh(o, base, true) : this._drawInstanced(o, base, true, sphere);
+    }
+    gl.colorMask(true, true, true, true);
+    return this._renderAO(target.depthTex, w, h, ao, camera);
   }
   /**
    * R2: プローブ位置から6方向を描画して環境を捕捉する。
@@ -1620,6 +1658,7 @@ void main(){
     this._updateAutoEnvironment(scene, dirs[0] || null);
     this._probes = (lists.probes || []).filter(pr => pr.enabled !== false);
     this.stats.reflectionProbes = this._probes.filter(pr => pr.environment).length;
+    this.stats.giProbes = this.stats.reflectionProbes;
     const ss = scene.shadowSettings || {};
     this._shadowSoft = Number.isFinite(ss.softness) ? Math.max(0, Math.min(4, ss.softness)) : 1;
     this._shadowDark = Number.isFinite(ss.darkness) ? Math.max(0, Math.min(1, ss.darkness)) : 1;
@@ -1824,6 +1863,24 @@ void main(){
     }
     // R7: ジッタは本パスだけ（影・補助パス・プローブ捕捉は無ジッタ）
     if (taaOn) base.vpF = Float32Array.from(jitteredViewProjection(camera.viewProjection, taaJitterPx, postW, postH));
+    // R9: SSAO間接光化（既定OFF。mode:'indirect' のときだけ深度プリパスで
+    // AOを先に計算し、主シェーダで間接光だけに掛ける。直接光は暗くしない）
+    const aoSettings = normalizeAoSettings(post && post.effects ? (post.effects.get('ao') || {}) : {});
+    this._aoIndirectTex = null;
+    if (aoSettings.enabled && aoSettings.mode === 'indirect') {
+      if (!camera.fov) this.stats.ao = 'unsupported (perspective camera only)';
+      else {
+        const aoTex = this._renderAoIndirect(opaque, base, camera, aoSettings, postW, postH);
+        if (aoTex) { this._aoIndirectTex = aoTex; this._aoIndirectSize = [postW, postH]; this.stats.ao = 'on (indirect)'; }
+        else this.stats.ao = 'unsupported (AO depth target unavailable)';
+        // 主パスの描画先へ戻す（色・深度は消さない。AO計算で変わった状態を戻す）
+        if (needPost) { const t = this._ensurePostTarget(postW, postH, hdr, ssrOn); gl.bindFramebuffer(gl.FRAMEBUFFER, msaa ? msaa.fbo : t.fbo); }
+        else gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+        gl.viewport(0, 0, postW, postH); this._pass++;
+        gl.enable(gl.DEPTH_TEST); gl.depthMask(true);
+        this._st.depthTest = null; this._st.depthWrite = null; this._st.blend = null;
+      }
+    } else if (!aoSettings.enabled) this.stats.ao = 'off';
     // R5: 本パスだけ Gバッファを書く（補助パス・プローブ捕捉では書かない）
     this._ssrActive = ssrOn;
     if (ssrOn) gl.clearBufferfv(gl.COLOR, 1, new Float32Array([0.5, 0.5, 1, 0]));
@@ -1884,7 +1941,7 @@ void main(){
       for (const r of Array.from(this._resources)) { if (r.positions) this._freeGeometry(r); else if (r.wrapS) this._freeTexture(r); else this._freeInstanced(r); }
       this._freeShadow(); this._freeLocal(); if (this._white) gl.deleteTexture(this._white);
       this._freePostTarget();if(this._postProgram)gl.deleteProgram(this._postProgram);if(this._postVao)gl.deleteVertexArray(this._postVao);
-      for (const t of [this._sceneColorTarget, this._reflectTarget, this._reflectTargetWater, this._reflectTargetMirror, this._probeTarget]) if (t) this._freeSurfaceTarget(t);
+      for (const t of [this._sceneColorTarget, this._reflectTarget, this._reflectTargetWater, this._reflectTargetMirror, this._probeTarget, this._aoDepthTarget]) if (t) this._freeSurfaceTarget(t);
       for (const t of [this._bloomA, this._bloomB, this._aoA, this._aoB, this._ssrTarget, this._taaHistoryA, this._taaHistoryB]) if (t) { gl.deleteFramebuffer(t.fbo); gl.deleteTexture(t.tex); }
       if (this._volTarget) { gl.deleteFramebuffer(this._volTarget.fbo); gl.deleteTexture(this._volTarget.tex); gl.deleteTexture(this._volTarget.texT); }
       if (this._volDummyArray) gl.deleteTexture(this._volDummyArray);

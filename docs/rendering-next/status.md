@@ -1,6 +1,28 @@
 # 状態・納品メモ（PHASE E 形式、段階ごとに更新）
 
-最終更新: 2026-12-30（実験場スマホ対応）
+最終更新: 2026-12-30（R9 GI近似）
+
+## 実装済み（今回 R9）
+
+- GI近似: `ME.createProbeGrid({origin, counts, spacing, resolution,
+  intensity, ...})` で反射プローブを格子状に並べ、場所ごとの間接光
+  （SH irradiance）を持つ。`scene.add(grid)` で有効、捕捉は1フレーム
+  最大2プローブずつ。`ME.invalidateProbeGrid(grid)` で全再捕捉。
+  影響箱は既定で間隔の1.6倍・ブレンドは最大間隔の0.75倍で、継ぎ目で
+  急に切り替わらない。総数上限96。
+- 非PBR拡散にもプローブ間接光をブレンドするよう拡大（従来はPBRと
+  ガラスだけ）。赤い壁・青い壁の色が白い床・球へ移る。水・鏡は対象外。
+- SSAO間接光化: `ao` 効果に `mode:'indirect'|'final'`（既定OFF、
+  mode既定indirect）。indirect は深度プリパスで AO を先に計算し、
+  間接光（IBL・環境光・aoMap）だけに掛ける。直接光は暗くしない。
+  final は従来の最終色掛け（互換）。状態は `stats.ao` / `stats.giProbes`。
+- 実験ページ: `lab/gi.html`（間接光だけ。格子・AO・太陽の切替、
+  スマホ対応維持）。全labページの import map 版を `20261230c` へ上げ、
+  新モジュール `src/gi.js` を追加した。
+- 制限（PARTIAL）: 静的近似（再捕捉まで動く物・光に追従しない）、
+  LDR捕捉、PBR・水・ガラス・鏡は捕捉に描かれない、最大2プローブ/
+  オブジェクト、SSAOは画面空間近似で透明物対象外、深度プリパス分の
+  描画増、ボリュメトリクス環境散乱は一様値のまま、WebGPU未対応。
 
 ## 実験場スマホ対応（2026-12-30、本人の指示）
 
@@ -231,7 +253,14 @@
 
 ## 検証
 
-- `npm test` 全件: **729 pass / 1 skip / 0 fail**（730件、R7時点718+新規11）。
+- `npm test` 全件: **738 pass / 1 skip / 0 fail**（739件、スマホ対応時点730+新規8）。
+  新規 `tests/unit/gi-r9.test.js` 8件: AO設定既定OFF・mode・クランプと
+  パイプライン検証、直接光が暗くならない数値、格子位置・重なり・上限、
+  Group/Scene.collect/invalidate、シェーダ構造（AOは間接光項だけ・
+  非PBR+PROBE未宣言なし）、レンダラ配線、公開API・状態区分。
+  シェーダ実コンパイル: フラグ単体・全ペア・代表フル等439組み合わせ
+  ×頂点/断片=878件を Mesa（llvmpipe、GL 4.5）で実コンパイルし失敗0。
+  （R8時点の記録）729 pass / 1 skip / 0 fail（730件、R7時点718+新規11）。
   新規 `tests/unit/volumetric-r8.test.js` 11件: 設定既定OFF・品質段・
   クランプ、位相関数（等方1・前方散乱の既知値）、高度霧の1/e点と単調性、
   雲スラブの内外・coverage/noise単調性、水中密度と赤優先吸収、
@@ -275,7 +304,6 @@
 
 ## 未実装（次段階）
 
-R9 GI近似拡張 /
 R10物理大気 / R11材質プリセット / R12品質・性能。詳細は `phase-b-design.md`。
 
 ## 制約・既知の問題
@@ -294,6 +322,10 @@ R10物理大気 / R11材質プリセット / R12品質・性能。詳細は `pha
 ## 動作確認方法（本人用、個別の枠）
 
 push後:
+- 間接光だけ: https://banana098905.github.io/Massive-engine/lab/gi.html?v=20261230c
+  白い床と球に、左の赤・右の青がうっすら移るか。格子を切ると色移りが
+  消えるか。AO「間接光だけ」で箱の隅は暗くなるが太陽の当たる面は
+  暗くならないか。「全体（従来）」だと直接光まで暗くなるか。
 - 霧と光だけ: https://banana098905.github.io/Massive-engine/lab/volumetric.html?v=20261230a
   地面近くの霧が奥ほど濃く、上ほど薄いか。太陽を低くしたとき箱の影の
   部分で光の筋が欠けるか。前方散乱を上げると太陽側だけ明るくなるか。
@@ -330,6 +362,12 @@ push後:
 
 ## 変更ファイル（今回）
 
+R9: src/gi.js（新規）, src/shaders.js, src/renderer.js,
+src/postprocessing.js, src/index.js, lab/gi.html（新規）, lab/*.html
+（import map版上げ+gi.js追加）, index.html,
+tests/unit/gi-r9.test.js（新規）, tests/unit/lab-pages.test.js（ページ一覧）,
+tests/unit/post-shader-decls.test.js（AO_INDIRECT追加）,
+docs/rendering-next/ 3文書
 R8: src/volumetric.js（新規）, src/postprocessing.js, src/renderer.js,
 src/index.js, lab/volumetric.html（新規）, lab/*.html
 （import map版上げ+volumetric.js追加）, index.html,

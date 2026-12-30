@@ -172,6 +172,7 @@ vec2 surfGrad(vec2 p){ float e = 0.22; float c = surfNoise(p);
 vec3 surfDesaturate(vec3 c, float amt){ float l = dot(c, vec3(0.299, 0.587, 0.114)); return mix(c, vec3(l), amt); }
 float surfFresnel(float cosT, float f0){ return f0 + (1.0 - f0) * pow(1.0 - clamp(cosT, 0.0, 1.0), 5.0); }` : ''}
 uniform vec3 u_ambient; uniform vec3 u_cam;
+${f.AO_INDIRECT ? 'uniform sampler2D u_ssaoMap; uniform vec2 u_ssaoSize;' : ''}
 ${f.FOG ? 'uniform vec3 u_fogColor; uniform vec2 u_fogRange; uniform float u_fogDensity; uniform float u_fogHeightFalloff; uniform float u_fogBaseHeight;' : ''}
 ${f.FADE ? `uniform float u_fade; uniform float u_fadeOut;
 float bayer4(vec2 p){ ivec2 q = ivec2(mod(p, 4.0)); int i = q.x + q.y * 4; float m[16] = float[16](0.0,8.0,2.0,10.0, 12.0,4.0,14.0,6.0, 3.0,11.0,1.0,9.0, 15.0,7.0,13.0,5.0); return (m[i] + 0.5) / 16.0; }` : ''}
@@ -343,14 +344,21 @@ ${f.UNLIT ? '  outColor = vec4(base.rgb + u_emissive, alpha);' : `  vec3 N = nor
   if (!gl_FrontFacing) N = -N;
 ${f.NORMALMAP ? '  N = perturbNormal(N);' : ''}
   vec3 V = normalize(u_cam - v_world);
-${f.PBR ? `  float metallicF = u_metallic; float roughnessF = u_roughness; float aoF = 1.0; vec3 emissiveF = u_emissive;
-${f.PBRMAPS ? `  roughnessF *= texture(u_roughnessMap, v_uv).g; metallicF *= texture(u_metallicMap, v_uv).b; aoF = texture(u_aoMap, v_uv).r; emissiveF *= ${f.EMISSIVE_SRGB ? 'meSrgbToLinear(texture(u_emissiveMap, v_uv).rgb)' : 'texture(u_emissiveMap, v_uv).rgb'};` : ''}
+  // R9: SSAO は間接光だけに掛ける。直接光（下の Lo / light の直接成分）は暗くしない。
+  float ssaoF = ${f.AO_INDIRECT ? 'texture(u_ssaoMap, gl_FragCoord.xy / max(u_ssaoSize, vec2(1.0))).r' : '1.0'};
+${f.PBR ? `  float metallicF = u_metallic; float roughnessF = u_roughness; float aoF = ssaoF; vec3 emissiveF = u_emissive;
+${f.PBRMAPS ? `  roughnessF *= texture(u_roughnessMap, v_uv).g; metallicF *= texture(u_metallicMap, v_uv).b; aoF *= texture(u_aoMap, v_uv).r; emissiveF *= ${f.EMISSIVE_SRGB ? 'meSrgbToLinear(texture(u_emissiveMap, v_uv).rgb)' : 'texture(u_emissiveMap, v_uv).rgb'};` : ''}
   roughnessF = clamp(roughnessF, 0.0, 1.0); metallicF = clamp(metallicF, 0.0, 1.0);
   float a = max(0.04, roughnessF * roughnessF);
   vec3 F0 = mix(vec3(0.04), base.rgb, metallicF);
   vec3 diffCol = base.rgb * (1.0 - metallicF);
   vec3 Lo = vec3(0.0);` : ''}
-  vec3 light = u_ambient; vec3 spec = vec3(0.0);
+  vec3 giAmbient = u_ambient;
+${f.PROBE && !f.PBR ? `  // R9: 非PBR拡散にもプローブ格子の間接光（色移り）をブレンドする。
+  // SH irradiance は pi 倍の規約なので pi で割って環境光の単位へ戻す。
+  for (int pi = 0; pi < 2; pi++) { if (pi >= u_probeCount) break; float pw = probeWeight(pi); if (pw <= 0.001) continue;
+    giAmbient = mix(giAmbient, max(probeShEval(pi, N), vec3(0.0)) / 3.14159265 * u_probeParam[pi].x, pw); }
+` : ''}  vec3 light = giAmbient * ssaoF; vec3 spec = vec3(0.0);
   for (int i = 0; i < ${MAX_DIR}; i++) {
     if (i >= u_numDir) break;
     vec3 L = u_dirDir[i]; float nl = max(dot(N, L), 0.0);

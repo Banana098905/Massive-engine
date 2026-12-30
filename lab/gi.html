@@ -1,0 +1,265 @@
+<!doctype html><html lang="ja"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>間接光だけ — MASSIVE ENGINE 実験場</title><style>html,body{margin:0;height:100%;background:#0b1220;color:#e8f0f8;font:14px system-ui}canvas{width:100vw;height:100vh;display:block}
+.panel{position:fixed;top:12px;left:12px;background:rgba(14,21,34,.92);border:1px solid #1d2b3f;border-radius:10px;padding:12px;width:300px}
+.panel h1{font-size:15px;margin:0 0 8px}.row{display:flex;gap:8px;align-items:center;margin:6px 0}
+.row label{flex:1;color:#9fb6cc;font-size:12px}input[type=range]{flex:1.2;accent-color:#5aa6e8}
+.val{width:44px;text-align:right;font-family:ui-monospace,monospace;font-size:12px}
+select,button{background:#16233a;color:#cfe2f5;border:1px solid #2a405f;border-radius:7px;padding:5px 8px;font-size:12px;cursor:pointer}
+a{color:#8fc3ff;font-size:12px}.note{color:#7f9ab5;font-size:11px;margin:8px 0}
+/* スマホ対応 (2026-12-30): 画面を塞がない下シート＋指で触れる大きさ */
+canvas{touch-action:none;width:100%;height:100dvh}
+.panel{box-sizing:border-box;max-width:calc(100vw - 24px);max-height:calc(100dvh - 24px);overflow-y:auto;-webkit-overflow-scrolling:touch}
+.panel-toggle{display:none}
+@media (max-width:720px),(max-height:500px){
+ .panel{top:auto;left:8px;right:8px;bottom:calc(8px + env(safe-area-inset-bottom));width:auto;max-width:none;max-height:46dvh;padding:12px 14px;border-radius:14px}
+ .panel.collapsed{display:none}
+ .panel-toggle{display:block;position:fixed;top:calc(8px + env(safe-area-inset-top));right:8px;z-index:50;min-width:88px;min-height:44px;padding:10px 14px;border-radius:99px;border:1px solid #2b4a73;background:rgba(21,42,71,.94);color:#e8f0f8;font-size:14px}
+ .panel h1{font-size:16px;padding-right:4px}
+ .row{min-height:44px;margin:2px 0}
+ .row label{font-size:13px}
+ input[type=range]{height:36px;min-width:110px}
+ input[type=checkbox]{width:26px;height:26px;flex:none}
+ .btns button,button,select{min-height:44px;font-size:14px;padding:10px 12px}
+ .panel a{display:inline-flex;align-items:center;min-height:44px}
+ .legend{display:none}
+}
+</style></head><body>
+<canvas id="view"></canvas>
+<div class="panel"><h1>間接光だけ（GI）</h1>
+<div class="row"><label>プローブ格子（色移り）</label><input id="gi" type="checkbox" checked></div>
+<div class="row"><label>間接光の強さ</label><input id="giI" type="range" min="0" max="3" step="0.05" value="1.4"><span class="val" id="giIV">1.4</span></div>
+<div class="row"><label>格子の間隔</label><input id="spacing" type="range" min="3" max="10" step="0.5" value="6"><span class="val" id="spacingV">6</span></div>
+<div class="row"><label>AO（隅の暗さ）</label><select id="aoMode"><option value="off">切る</option><option value="indirect" selected>間接光だけ</option><option value="final">全体（従来）</option></select></div>
+<div class="row"><label>AOの強さ</label><input id="aoS" type="range" min="0" max="3" step="0.05" value="1.2"><span class="val" id="aoSV">1.2</span></div>
+<div class="row"><label>太陽の強さ（直接光）</label><input id="sun" type="range" min="0" max="3" step="0.05" value="1.2"><span class="val" id="sunV">1.2</span></div>
+<div class="row"><button id="recap">格子を捕捉し直す</button><span class="val" id="stat" style="flex:1"></span></div>
+<p class="note">主役は白い床と白い球への色移りだけ。左の赤い壁・右の青い壁は色の源の最小限。格子を切ると色移りが消えて一様な環境光に戻る。AO「間接光だけ」では箱の隅は暗くなるが、太陽が当たる面は暗くならない。「全体（従来）」と比べると直接光まで暗くなる。ドラッグで回転、スマホは指ドラッグ。</p>
+<a href="../index.html">実験場トップへ戻る</a></div>
+<script>
+// スマホ対応: 調整パネルは最初閉じて主役を見せ、ボタンで開閉。スマホ判定は品質既定にも使う
+(function(){
+  var mq=window.matchMedia('(max-width:720px),(max-height:500px)');
+  window.__labMobile = mq.matches || window.matchMedia('(pointer:coarse)').matches;
+  var panel=document.querySelector('.panel'); if(!panel) return;
+  var btn=document.createElement('button'); btn.type='button'; btn.className='panel-toggle';
+  function sync(){ btn.textContent=panel.classList.contains('collapsed')?'調整を開く':'調整を閉じる'; btn.setAttribute('aria-expanded',String(!panel.classList.contains('collapsed'))); }
+  if(mq.matches) panel.classList.add('collapsed');
+  btn.addEventListener('click',function(){ panel.classList.toggle('collapsed'); sync(); });
+  document.body.appendChild(btn); sync();
+})();
+</script>
+<script>
+// 実験場: エラーを画面に出す（真っ黒で原因不明、を防ぐ）
+(function(){
+  function show(msg){
+    var d=document.getElementById('lab-error');
+    if(!d){ d=document.createElement('div'); d.id='lab-error';
+      d.style.cssText='position:fixed;left:12px;right:12px;bottom:12px;z-index:99;background:#3a1020;color:#ffd7e0;border:1px solid #a33;border-radius:10px;padding:12px;font:12px ui-monospace,monospace;white-space:pre-wrap;max-height:40vh;overflow:auto';
+      (document.body||document.documentElement).appendChild(d); }
+    d.textContent='エラーが出ています（この文をそのまま伝えてください）:\n'+msg;
+  }
+  window.addEventListener('error',function(e){ show((e.message||'error')+(e.filename?'\n'+e.filename+':'+e.lineno:'')); });
+  window.addEventListener('unhandledrejection',function(e){ var r=e.reason; show(r instanceof Error?(r.name+': '+r.message+(r.stack?'\n'+r.stack:'')):String(r)); });
+  var ce=console.error.bind(console);
+  console.error=function(){ try{ show(Array.prototype.map.call(arguments,function(a){return a instanceof Error?(a.name+': '+a.message+(a.stack?'\n'+a.stack:'')):String(a)}).join(' ')); }catch(_){} ce.apply(null,arguments); };
+})();
+</script>
+<script type="importmap">
+{
+ "imports": {
+  "../src/advanced-rendering.js": "../src/advanced-rendering.js?v=20261230c",
+  "../src/animation.js": "../src/animation.js?v=20261230c",
+  "../src/assets.js": "../src/assets.js?v=20261230c",
+  "../src/audio.js": "../src/audio.js?v=20261230c",
+  "../src/camera-finish.js": "../src/camera-finish.js?v=20261230c",
+  "../src/character-controller.js": "../src/character-controller.js?v=20261230c",
+  "../src/cloud.js": "../src/cloud.js?v=20261230c",
+  "../src/collision/broadphase.js": "../src/collision/broadphase.js?v=20261230c",
+  "../src/collision/flags.js": "../src/collision/flags.js?v=20261230c",
+  "../src/collision/heightfield.js": "../src/collision/heightfield.js?v=20261230c",
+  "../src/collision/index.js": "../src/collision/index.js?v=20261230c",
+  "../src/collision/narrowphase.js": "../src/collision/narrowphase.js?v=20261230c",
+  "../src/collision/shapes.js": "../src/collision/shapes.js?v=20261230c",
+  "../src/collision/world.js": "../src/collision/world.js?v=20261230c",
+  "../src/color-space.js": "../src/color-space.js?v=20261230c",
+  "../src/controls.js": "../src/controls.js?v=20261230c",
+  "../src/core/config.js": "../src/core/config.js?v=20261230c",
+  "../src/core/index.js": "../src/core/index.js?v=20261230c",
+  "../src/core/logger.js": "../src/core/logger.js?v=20261230c",
+  "../src/core/module-manager.js": "../src/core/module-manager.js?v=20261230c",
+  "../src/core/version.js": "../src/core/version.js?v=20261230c",
+  "../src/debug.js": "../src/debug.js?v=20261230c",
+  "../src/engine.js": "../src/engine.js?v=20261230c",
+  "../src/environment.js": "../src/environment.js?v=20261230c",
+  "../src/fluid-gpu.js": "../src/fluid-gpu.js?v=20261230c",
+  "../src/fluid.js": "../src/fluid.js?v=20261230c",
+  "../src/fog-volume.js": "../src/fog-volume.js?v=20261230c",
+  "../src/formats/gltf.js": "../src/formats/gltf.js?v=20261230c",
+  "../src/formats/hdr.js": "../src/formats/hdr.js?v=20261230c",
+  "../src/formats/index.js": "../src/formats/index.js?v=20261230c",
+  "../src/formats/ply.js": "../src/formats/ply.js?v=20261230c",
+  "../src/formats/stl.js": "../src/formats/stl.js?v=20261230c",
+  "../src/game/ecs.js": "../src/game/ecs.js?v=20261230c",
+  "../src/game/game.js": "../src/game/game.js?v=20261230c",
+  "../src/game/index.js": "../src/game/index.js?v=20261230c",
+  "../src/game/input.js": "../src/game/input.js?v=20261230c",
+  "../src/game/loop.js": "../src/game/loop.js?v=20261230c",
+  "../src/game/objects.js": "../src/game/objects.js?v=20261230c",
+  "../src/game/scene.js": "../src/game/scene.js?v=20261230c",
+  "../src/generated/terrain-worker-source.js": "../src/generated/terrain-worker-source.js?v=20261230c",
+  "../src/generated/worker-source.js": "../src/generated/worker-source.js?v=20261230c",
+  "../src/geometry.js": "../src/geometry.js?v=20261230c",
+  "../src/gi.js": "../src/gi.js?v=20261230c",
+  "../src/glass.js": "../src/glass.js?v=20261230c",
+  "../src/gpu-broadphase-shaders.js": "../src/gpu-broadphase-shaders.js?v=20261230c",
+  "../src/gpu-collision.js": "../src/gpu-collision.js?v=20261230c",
+  "../src/gpu-contact-shaders.js": "../src/gpu-contact-shaders.js?v=20261230c",
+  "../src/gpu-culling-shaders.js": "../src/gpu-culling-shaders.js?v=20261230c",
+  "../src/gpu-culling.js": "../src/gpu-culling.js?v=20261230c",
+  "../src/gpu-driven-shaders.js": "../src/gpu-driven-shaders.js?v=20261230c",
+  "../src/gpu-driven.js": "../src/gpu-driven.js?v=20261230c",
+  "../src/gpu-particle-presets.js": "../src/gpu-particle-presets.js?v=20261230c",
+  "../src/gpu-particle-shaders.js": "../src/gpu-particle-shaders.js?v=20261230c",
+  "../src/gpu-particles.js": "../src/gpu-particles.js?v=20261230c",
+  "../src/gpu-physics-shaders.js": "../src/gpu-physics-shaders.js?v=20261230c",
+  "../src/gpu-physics.js": "../src/gpu-physics.js?v=20261230c",
+  "../src/gpu-skinning-shaders.js": "../src/gpu-skinning-shaders.js?v=20261230c",
+  "../src/gpu-skinning.js": "../src/gpu-skinning.js?v=20261230c",
+  "../src/handles.js": "../src/handles.js?v=20261230c",
+  "../src/hzb-shaders.js": "../src/hzb-shaders.js?v=20261230c",
+  "../src/hzb.js": "../src/hzb.js?v=20261230c",
+  "../src/ibl.js": "../src/ibl.js?v=20261230c",
+  "../src/ik.js": "../src/ik.js?v=20261230c",
+  "../src/index.js": "../src/index.js?v=20261230c",
+  "../src/input.js": "../src/input.js?v=20261230c",
+  "../src/material.js": "../src/material.js?v=20261230c",
+  "../src/math.js": "../src/math.js?v=20261230c",
+  "../src/meshlet-shaders.js": "../src/meshlet-shaders.js?v=20261230c",
+  "../src/meshlet.js": "../src/meshlet.js?v=20261230c",
+  "../src/mirror.js": "../src/mirror.js?v=20261230c",
+  "../src/navigation.js": "../src/navigation.js?v=20261230c",
+  "../src/node.js": "../src/node.js?v=20261230c",
+  "../src/occlusion.js": "../src/occlusion.js?v=20261230c",
+  "../src/particles.js": "../src/particles.js?v=20261230c",
+  "../src/pcss.js": "../src/pcss.js?v=20261230c",
+  "../src/physics-integration.js": "../src/physics-integration.js?v=20261230c",
+  "../src/physics-worker-client.js": "../src/physics-worker-client.js?v=20261230c",
+  "../src/physics-worker-entry.js": "../src/physics-worker-entry.js?v=20261230c",
+  "../src/physics.js": "../src/physics.js?v=20261230c",
+  "../src/postprocessing.js": "../src/postprocessing.js?v=20261230c",
+  "../src/presets.js": "../src/presets.js?v=20261230c",
+  "../src/profiler.js": "../src/profiler.js?v=20261230c",
+  "../src/quality.js": "../src/quality.js?v=20261230c",
+  "../src/rain.js": "../src/rain.js?v=20261230c",
+  "../src/raycast.js": "../src/raycast.js?v=20261230c",
+  "../src/reflection-probe.js": "../src/reflection-probe.js?v=20261230c",
+  "../src/render/backend-manager.js": "../src/render/backend-manager.js?v=20261230c",
+  "../src/render/backends/webgl2.js": "../src/render/backends/webgl2.js?v=20261230c",
+  "../src/render/backends/webgpu-shaders.js": "../src/render/backends/webgpu-shaders.js?v=20261230c",
+  "../src/render/backends/webgpu.js": "../src/render/backends/webgpu.js?v=20261230c",
+  "../src/render/capabilities.js": "../src/render/capabilities.js?v=20261230c",
+  "../src/render/compute.js": "../src/render/compute.js?v=20261230c",
+  "../src/render/index.js": "../src/render/index.js?v=20261230c",
+  "../src/render/interface.js": "../src/render/interface.js?v=20261230c",
+  "../src/render/resources.js": "../src/render/resources.js?v=20261230c",
+  "../src/renderer.js": "../src/renderer.js?v=20261230c",
+  "../src/resources.js": "../src/resources.js?v=20261230c",
+  "../src/rigid/constraints.js": "../src/rigid/constraints.js?v=20261230c",
+  "../src/rigid/index.js": "../src/rigid/index.js?v=20261230c",
+  "../src/rigid/inertia.js": "../src/rigid/inertia.js?v=20261230c",
+  "../src/rigid/manifold.js": "../src/rigid/manifold.js?v=20261230c",
+  "../src/rigid/world.js": "../src/rigid/world.js?v=20261230c",
+  "../src/save-load.js": "../src/save-load.js?v=20261230c",
+  "../src/scene-helpers.js": "../src/scene-helpers.js?v=20261230c",
+  "../src/scene-io.js": "../src/scene-io.js?v=20261230c",
+  "../src/shaders.js": "../src/shaders.js?v=20261230c",
+  "../src/skeleton.js": "../src/skeleton.js?v=20261230c",
+  "../src/sky-atmosphere.js": "../src/sky-atmosphere.js?v=20261230c",
+  "../src/soft-body-gpu.js": "../src/soft-body-gpu.js?v=20261230c",
+  "../src/soft-body.js": "../src/soft-body.js?v=20261230c",
+  "../src/ssr.js": "../src/ssr.js?v=20261230c",
+  "../src/taa.js": "../src/taa.js?v=20261230c",
+  "../src/volumetric.js": "../src/volumetric.js?v=20261230c",
+  "../src/sun.js": "../src/sun.js?v=20261230c",
+  "../src/texture.js": "../src/texture.js?v=20261230c",
+  "../src/timestep.js": "../src/timestep.js?v=20261230c",
+  "../src/transparent.js": "../src/transparent.js?v=20261230c",
+  "../src/util.js": "../src/util.js?v=20261230c",
+  "../src/voxel.js": "../src/voxel.js?v=20261230c",
+  "../src/water.js": "../src/water.js?v=20261230c",
+  "../src/world/chunk.js": "../src/world/chunk.js?v=20261230c",
+  "../src/world/culling.js": "../src/world/culling.js?v=20261230c",
+  "../src/world/entities.js": "../src/world/entities.js?v=20261230c",
+  "../src/world/index.js": "../src/world/index.js?v=20261230c",
+  "../src/world/loader.js": "../src/world/loader.js?v=20261230c",
+  "../src/world/lod.js": "../src/world/lod.js?v=20261230c",
+  "../src/world/memory.js": "../src/world/memory.js?v=20261230c",
+  "../src/world/monitor.js": "../src/world/monitor.js?v=20261230c",
+  "../src/world/noise.js": "../src/world/noise.js?v=20261230c",
+  "../src/world/origin.js": "../src/world/origin.js?v=20261230c",
+  "../src/world/physics.js": "../src/world/physics.js?v=20261230c",
+  "../src/world/pool.js": "../src/world/pool.js?v=20261230c",
+  "../src/world/props.js": "../src/world/props.js?v=20261230c",
+  "../src/world/stats.js": "../src/world/stats.js?v=20261230c",
+  "../src/world/streaming-world.js": "../src/world/streaming-world.js?v=20261230c",
+  "../src/world/terrain-job.js": "../src/world/terrain-job.js?v=20261230c",
+  "../src/world/terrain-worker-entry.js": "../src/world/terrain-worker-entry.js?v=20261230c",
+  "../src/world/terrain.js": "../src/world/terrain.js?v=20261230c",
+  "../src/world/worker-pool.js": "../src/world/worker-pool.js?v=20261230c"
+ }
+}
+</script>
+<script type="module">
+import * as ME from '../src/index.js?v=20261230c';
+const engine = new ME.Engine({ canvas: document.getElementById('view'), controls: true, quality: window.__labMobile ? 'medium' : 'high', maxPixelRatio: window.__labMobile ? 1.5 : 2, adaptiveQuality: window.__labMobile ? { targetFps: 30, minScale: 0.5 } : false, defaultLights: false, background: '#8fa8bd', antialias: true, shadows: true });
+const scene = engine.scene;
+scene.environmentAuto = { intensity: 0.55 };
+scene.add(new ME.AmbientLight(0xdfeaf5, 0.22));
+const sun = new ME.DirectionalLight(0xffe2bd, 1.2, { direction: [-0.35, -0.85, -0.25], castShadow: true });
+scene.add(sun);
+// 色移りの源と受け手は非PBR（プローブ捕捉はPBRと水・ガラス・鏡を描かない仕様）
+const floor = new ME.Mesh(ME.Geometry.box(30, 0.4, 22), new ME.Material({ color: '#e8e6e0', roughness: 0.95 }), { receiveShadow: true });
+floor.setPosition(0, -0.2, 0); scene.add(floor);
+const red = new ME.Mesh(ME.Geometry.box(0.4, 9, 18), new ME.Material({ color: '#c62f22', roughness: 0.9 }));
+red.setPosition(-7, 4.5, 0); scene.add(red);
+const blue = new ME.Mesh(ME.Geometry.box(0.4, 9, 18), new ME.Material({ color: '#2456c8', roughness: 0.9 }));
+blue.setPosition(7, 4.5, 0); scene.add(blue);
+const hero = new ME.Mesh(ME.Geometry.sphere(1.4, 48, 32),
+  new ME.Material({ color: '#f2f0ea', roughness: 0.9 }),
+  { castShadow: true, receiveShadow: true });
+hero.setPosition(0, 1.4, 2.2); scene.add(hero);
+const block = new ME.Mesh(ME.Geometry.box(2.2, 2.2, 2.2),
+  new ME.Material({ color: '#e2ded4', roughness: 0.9 }),
+  { castShadow: true, receiveShadow: true });
+block.setPosition(-2.6, 1.1, -1.5); scene.add(block);
+let grid = null;
+function buildGrid(spacing, intensity) {
+  if (grid) { scene.remove(grid); for (const p of grid.userData.probes) p.dispose(); }
+  grid = ME.createProbeGrid({ origin: [0, 2, 0], counts: [3, 1, 3], spacing: [spacing, 3, spacing], resolution: 64, intensity });
+  scene.add(grid);
+}
+buildGrid(6, 1.4);
+engine.camera.setPosition(0, 5.2, 15);
+engine.camera.lookAt(0, 1.2, 0);
+engine.postProcessing.setEffect('toneMapping', { enabled: true, mode: 'aces', exposure: 1.1 });
+function applyAo() {
+  const mode = document.getElementById('aoMode').value;
+  engine.postProcessing.setEffect('ao', mode === 'off'
+    ? { enabled: false }
+    : { enabled: true, mode, strength: +document.getElementById('aoS').value, radius: 0.7 });
+}
+applyAo();
+const $ = id => document.getElementById(id);
+$('gi').onchange = e => { grid.visible = e.target.checked; if (grid.visible) ME.invalidateProbeGrid(grid); };
+$('giI').oninput = e => { for (const p of grid.userData.probes) p.intensity = +e.target.value; $('giIV').textContent = e.target.value; };
+$('spacing').oninput = e => { $('spacingV').textContent = e.target.value; buildGrid(+e.target.value, +$('giI').value); grid.visible = $('gi').checked; };
+$('aoMode').onchange = applyAo;
+$('aoS').oninput = e => { $('aoSV').textContent = e.target.value; applyAo(); };
+$('sun').oninput = e => { sun.intensity = +e.target.value; $('sunV').textContent = e.target.value; };
+$('recap').onclick = () => ME.invalidateProbeGrid(grid);
+engine.addUpdate(() => {
+  const done = grid.userData.probes.filter(p => p.environment).length;
+  $('stat').textContent = `捕捉 ${done}/${grid.userData.probes.length}`;
+});
+engine.start();
+</script></body></html>

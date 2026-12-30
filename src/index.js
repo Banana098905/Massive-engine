@@ -127,6 +127,11 @@ import { DEFAULT_VOLUMETRIC_SETTINGS, VOLUMETRIC_STATUS, VOLUMETRIC_QUALITIES, V
 const VOLUMETRIC_R8 = { DEFAULT_VOLUMETRIC_SETTINGS, VOLUMETRIC_STATUS, VOLUMETRIC_QUALITIES, VOLUMETRIC_QUALITY_PRESETS, VOLUMETRIC_WATER_ABSORPTION, normalizeVolumetricSettings, volumetricQualityPreset, henyeyGreenstein, heightFogDensity, cloudSlabDensity, underwaterDensityAt, volumetricDensityAt, volumetricTransmittance, underwaterTransmittance, integrateVolumetricRay };
 Object.assign(EXTRA, VOLUMETRIC_R8);
 export { DEFAULT_VOLUMETRIC_SETTINGS, VOLUMETRIC_STATUS, VOLUMETRIC_QUALITIES, VOLUMETRIC_QUALITY_PRESETS, VOLUMETRIC_WATER_ABSORPTION, normalizeVolumetricSettings, volumetricQualityPreset, henyeyGreenstein, heightFogDensity, cloudSlabDensity, underwaterDensityAt, volumetricDensityAt, volumetricTransmittance, underwaterTransmittance, integrateVolumetricRay };
+// R9: GI近似（プローブ格子 + SSAO間接光化）
+import { DEFAULT_AO_SETTINGS, AO_MODES, GI_STATUS, MAX_PROBE_GRID_PROBES, normalizeAoSettings, aoIndirectFactor, applyAoIndirect, normalizeProbeGridOptions, probeGridPositions, createProbeGrid, invalidateProbeGrid } from './gi.js';
+const GI_R9 = { DEFAULT_AO_SETTINGS, AO_MODES, GI_STATUS, MAX_PROBE_GRID_PROBES, normalizeAoSettings, aoIndirectFactor, applyAoIndirect, normalizeProbeGridOptions, probeGridPositions, createProbeGrid, invalidateProbeGrid };
+Object.assign(EXTRA, GI_R9);
+export { DEFAULT_AO_SETTINGS, AO_MODES, GI_STATUS, MAX_PROBE_GRID_PROBES, normalizeAoSettings, aoIndirectFactor, applyAoIndirect, normalizeProbeGridOptions, probeGridPositions, createProbeGrid, invalidateProbeGrid };
 const API = Object.freeze({
   create, Engine, isSupported, version: VERSION, ENGINE_VERSION, API_VERSION, isApiCompatible, parseVersion, formatVersion, ModuleManager, MODULE_STATE, Config, Logger, LOG_LEVELS, MassiveEngineError, Pool, JobQueue, Emitter, RingStat, mat4, quat, vec3, Frustum, Geometry, Texture, Material,
   Node, Group, Scene, Mesh, InstancedMesh, Light, AmbientLight, DirectionalLight, PointLight, SpotLight, Camera, PerspectiveCamera, OrthographicCamera, createGridHelper,
